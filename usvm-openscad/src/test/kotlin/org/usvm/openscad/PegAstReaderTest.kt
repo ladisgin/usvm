@@ -77,6 +77,52 @@ class PegAstReaderTest {
     }
 
     @Test
+    fun readsBothHistoricalGetMinRadDeclarations() {
+        // Each fixture is the PEG export of the single declaration extracted from the corresponding YAPP revision.
+        for (variant in listOf("buggy", "fixed")) {
+            val json = resource("getMinRad.$variant.peg.json")
+            val function = assertIs<ScadStatement.Function>(PegAstReader.read(json, revision).statements.single())
+            assertEquals("getMinRad", function.name.name)
+            assertEquals(listOf("p1", "wall"), function.parameters.map { it.name })
+            assertEquals("getMinRad.$variant.scad", function.position.origin)
+
+            val body = assertIs<ScadExpression.Conditional>(function.body)
+            val below = assertIs<ScadExpression.LessThan>(body.condition)
+            assertEquals("p1", assertIs<ScadExpression.Identifier>(below.left).name)
+            assertEquals("wall", assertIs<ScadExpression.Identifier>(below.right).name)
+            assertEquals(1L, assertIs<ScadExpression.IntegerLiteral>(body.thenBranch).value)
+            val fallback = if (variant == "fixed") {
+                val boundary = assertIs<ScadExpression.Conditional>(body.elseBranch)
+                val equal = assertIs<ScadExpression.Equal>(boundary.condition)
+                assertEquals("p1", assertIs<ScadExpression.Identifier>(equal.left).name)
+                assertEquals("wall", assertIs<ScadExpression.Identifier>(equal.right).name)
+                assertEquals("p1", assertIs<ScadExpression.Identifier>(boundary.thenBranch).name)
+                boundary.elseBranch
+            } else {
+                body.elseBranch
+            }
+            val subtraction = assertIs<ScadExpression.Subtract>(fallback)
+            assertEquals("p1", assertIs<ScadExpression.Identifier>(subtraction.left).name)
+            assertEquals("wall", assertIs<ScadExpression.Identifier>(subtraction.right).name)
+        }
+    }
+
+    @Test
+    fun distinguishesDefaultedAndMalformedParameters() {
+        val json = resource("getMinRad.buggy.peg.json")
+        val position = """{"origin":"f.scad","line":1,"column":1,"start_offset":0,"end_offset":1}"""
+        val withDefault = json.replaceFirst(
+            "\"default\": null",
+            """"default": {"_type":"NumberLiteral","_position":$position,"val":0}""",
+        )
+        val statement = PegAstReader.read(withDefault, revision).statements.single()
+        assertIs<ScadStatement.Unsupported>(statement)
+        assertTrue(statement.reason.contains("p1"))
+        val malformed = json.replaceFirst("\"default\": null,", "")
+        assertFailsWith<PegAstException> { PegAstReader.read(malformed, revision) }
+    }
+
+    @Test
     fun enforcesExactIntegerProfileForPegNumbers() {
         fun value(literal: String): ScadExpression {
             val json = bushing.replaceFirst("30.0", literal)

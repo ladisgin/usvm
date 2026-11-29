@@ -1,0 +1,214 @@
+[
+  {
+    "_type": "FunctionDeclaration",
+    "_position": {
+      "origin": "getMinRad.fixed.scad",
+      "line": 1,
+      "column": 1,
+      "start_offset": 0,
+      "end_offset": 73
+    },
+    "name": {
+      "_type": "Identifier",
+      "_position": {
+        "origin": "getMinRad.fixed.scad",
+        "line": 1,
+        "column": 10,
+        "start_offset": 9,
+        "end_offset": 18
+      },
+      "name": "getMinRad"
+    },
+    "parameters": [
+      {
+        "_type": "ParameterDeclaration",
+        "_position": {
+          "origin": "getMinRad.fixed.scad",
+          "line": 1,
+          "column": 20,
+          "start_offset": 19,
+          "end_offset": 21
+        },
+        "name": {
+          "_type": "Identifier",
+          "_position": {
+            "origin": "getMinRad.fixed.scad",
+            "line": 1,
+            "column": 20,
+            "start_offset": 19,
+            "end_offset": 21
+          },
+          "name": "p1"
+        },
+        "default": null,
+        "leading_comments": [],
+        "trailing_comments": []
+      },
+      {
+        "_type": "ParameterDeclaration",
+        "_position": {
+          "origin": "getMinRad.fixed.scad",
+          "line": 1,
+          "column": 24,
+          "start_offset": 23,
+          "end_offset": 27
+        },
+        "name": {
+          "_type": "Identifier",
+          "_position": {
+            "origin": "getMinRad.fixed.scad",
+            "line": 1,
+            "column": 24,
+            "start_offset": 23,
+            "end_offset": 27
+          },
+          "name": "wall"
+        },
+        "default": null,
+        "leading_comments": [],
+        "trailing_comments": []
+      }
+    ],
+    "expr": {
+      "_type": "TernaryOp",
+      "_position": {
+        "origin": "getMinRad.fixed.scad",
+        "line": 1,
+        "column": 32,
+        "start_offset": 31,
+        "end_offset": 72
+      },
+      "condition": {
+        "_type": "LessThanOp",
+        "_position": {
+          "origin": "getMinRad.fixed.scad",
+          "line": 1,
+          "column": 32,
+          "start_offset": 31,
+          "end_offset": 38
+        },
+        "left": {
+          "_type": "Identifier",
+          "_position": {
+            "origin": "getMinRad.fixed.scad",
+            "line": 1,
+            "column": 32,
+            "start_offset": 31,
+            "end_offset": 33
+          },
+          "name": "p1"
+        },
+        "right": {
+          "_type": "Identifier",
+          "_position": {
+            "origin": "getMinRad.fixed.scad",
+            "line": 1,
+            "column": 35,
+            "start_offset": 34,
+            "end_offset": 38
+          },
+          "name": "wall"
+        }
+      },
+      "true_expr": {
+        "_type": "NumberLiteral",
+        "_position": {
+          "origin": "getMinRad.fixed.scad",
+          "line": 1,
+          "column": 42,
+          "start_offset": 41,
+          "end_offset": 42
+        },
+        "val": 1.0
+      },
+      "false_expr": {
+        "_type": "TernaryOp",
+        "_position": {
+          "origin": "getMinRad.fixed.scad",
+          "line": 1,
+          "column": 47,
+          "start_offset": 46,
+          "end_offset": 71
+        },
+        "condition": {
+          "_type": "EqualityOp",
+          "_position": {
+            "origin": "getMinRad.fixed.scad",
+            "line": 1,
+            "column": 47,
+            "start_offset": 46,
+            "end_offset": 54
+          },
+          "left": {
+            "_type": "Identifier",
+            "_position": {
+              "origin": "getMinRad.fixed.scad",
+              "line": 1,
+              "column": 47,
+              "start_offset": 46,
+              "end_offset": 48
+            },
+            "name": "p1"
+          },
+          "right": {
+            "_type": "Identifier",
+            "_position": {
+              "origin": "getMinRad.fixed.scad",
+              "line": 1,
+              "column": 51,
+              "start_offset": 50,
+              "end_offset": 54
+            },
+            "name": "wall"
+          }
+        },
+        "true_expr": {
+          "_type": "Identifier",
+          "_position": {
+            "origin": "getMinRad.fixed.scad",
+            "line": 1,
+            "column": 58,
+            "start_offset": 57,
+            "end_offset": 59
+          },
+          "name": "p1"
+        },
+        "false_expr": {
+          "_type": "SubtractionOp",
+          "_position": {
+            "origin": "getMinRad.fixed.scad",
+            "line": 1,
+            "column": 63,
+            "start_offset": 62,
+            "end_offset": 71
+          },
+          "left": {
+            "_type": "Identifier",
+            "_position": {
+              "origin": "getMinRad.fixed.scad",
+              "line": 1,
+              "column": 63,
+              "start_offset": 62,
+              "end_offset": 64
+            },
+            "name": "p1"
+          },
+          "right": {
+            "_type": "Identifier",
+            "_position": {
+              "origin": "getMinRad.fixed.scad",
+              "line": 1,
+              "column": 68,
+              "start_offset": 67,
+              "end_offset": 71
+            },
+            "name": "wall"
+          }
+        }
+      }
+    },
+    "pre_name_comments": [],
+    "post_name_comments": [],
+    "post_params_comments": []
+  }
+]

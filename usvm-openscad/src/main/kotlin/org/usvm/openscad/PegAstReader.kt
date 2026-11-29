@@ -49,10 +49,32 @@ private class PegNode(element: JsonElement, private val path: String) {
 
     fun statement(): ScadStatement = when (type) {
         "Assignment" -> ScadStatement.Assignment(child("name").identifier(), child("expr").expression(), position)
+        "FunctionDeclaration" -> function()
         "ModularAssert" -> assertion()
         "IncludeStatement" -> ScadStatement.Include(child("filepath").stringLiteral(), position)
         "UseStatement" -> ScadStatement.Use(child("filepath").stringLiteral(), position)
         else -> ScadStatement.Unsupported(type, position)
+    }
+
+    private fun function(): ScadStatement {
+        val name = child("name").identifier()
+        val body = child("expr").expression()
+        val parameters = children("parameters").map { parameter ->
+            if (parameter.type != "ParameterDeclaration") {
+                return ScadStatement.Unsupported(type, position, "Unsupported parameter type: ${parameter.type}")
+            }
+            val identifier = parameter.child("name").identifier()
+            val default = parameter.fields["default"] ?: throw PegAstException("${parameter.path}.default: missing field")
+            if (default !is JsonNull) {
+                parameter.child("default").expression()
+                return ScadStatement.Unsupported(type, position, "Default value for parameter ${identifier.name}")
+            }
+            identifier
+        }
+        if (parameters.distinctBy { it.name }.size != parameters.size) {
+            return ScadStatement.Unsupported(type, position, "Repeated parameter name")
+        }
+        return ScadStatement.Function(name, parameters, body, position)
     }
 
     private fun assertion(): ScadStatement {
@@ -74,6 +96,14 @@ private class PegNode(element: JsonElement, private val path: String) {
         "StringLiteral" -> stringLiteral()
         "Identifier" -> identifier()
         "LessThanOp" -> ScadExpression.LessThan(child("left").expression(), child("right").expression(), position)
+        "EqualityOp" -> ScadExpression.Equal(child("left").expression(), child("right").expression(), position)
+        "SubtractionOp" -> ScadExpression.Subtract(child("left").expression(), child("right").expression(), position)
+        "TernaryOp" -> ScadExpression.Conditional(
+            child("condition").expression(),
+            child("true_expr").expression(),
+            child("false_expr").expression(),
+            position,
+        )
         "LogicalAndOp" -> ScadExpression.LogicalAnd(child("left").expression(), child("right").expression(), position)
         else -> ScadExpression.Unsupported(type, position)
     }

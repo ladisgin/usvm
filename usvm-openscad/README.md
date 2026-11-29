@@ -25,5 +25,31 @@ On a syntax error the parser exits with a failure status and writes its diagnost
 to the redirected output. On success the frontend prints one Kotlin AST statement
 per line. The bushing yields three assignments and an assertion. Its condition
 and message are decoded, and its child geometry is represented by an
-`Unsupported` statement with the source location. The CLI inspects the AST.
-Symbolic execution and geometry evaluation are outside this frontend.
+`Unsupported` statement with the source location.
+
+## Finding the YAPP getMinRad regression
+
+The `check-equal-return` command checks a two-argument function over two inclusive
+integer ranges. Its contract is `a == b implies f(a, b) == b`. The input AST is a
+single function declaration. Parameters are bound by position. The analyzer
+translates its body to KSMT expressions and asks Z3 for a violation of the contract.
+
+From the USVM root, run the installed CLI against the two test fixtures:
+
+```sh
+cli=usvm-openscad/build/install/usvm-openscad/bin/usvm-openscad
+revision=086f3463b7a870f6a7d53bee79a5f4eef119b374
+for variant in buggy fixed; do
+  "$cli" check-equal-return "$revision" \
+    "usvm-openscad/src/test/resources/getMinRad.$variant.peg.json" getMinRad 1 96 9 64
+done
+```
+
+The buggy result has status `candidate` and includes positional arguments,
+the predicted return value and the source position of the function body.
+The fixed result has status `no_violation` for this contract and domain.
+An unsupported expression or a range that cannot guarantee exact integer
+subtraction gives `unsupported`. The translation checks both branches of each
+conditional. Solver timeouts and other inconclusive solver checks give `unknown`.
+Each completed check prints a JSON object. Invalid CLI syntax, unreadable files
+and invalid PEG documents give a nonzero exit code.

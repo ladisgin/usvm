@@ -1,0 +1,161 @@
+[
+  {
+    "_type": "FunctionDeclaration",
+    "_position": {
+      "origin": "getMinRad.buggy.scad",
+      "line": 1,
+      "column": 1,
+      "start_offset": 0,
+      "end_offset": 63
+    },
+    "name": {
+      "_type": "Identifier",
+      "_position": {
+        "origin": "getMinRad.buggy.scad",
+        "line": 1,
+        "column": 10,
+        "start_offset": 9,
+        "end_offset": 18
+      },
+      "name": "getMinRad"
+    },
+    "parameters": [
+      {
+        "_type": "ParameterDeclaration",
+        "_position": {
+          "origin": "getMinRad.buggy.scad",
+          "line": 1,
+          "column": 20,
+          "start_offset": 19,
+          "end_offset": 21
+        },
+        "name": {
+          "_type": "Identifier",
+          "_position": {
+            "origin": "getMinRad.buggy.scad",
+            "line": 1,
+            "column": 20,
+            "start_offset": 19,
+            "end_offset": 21
+          },
+          "name": "p1"
+        },
+        "default": null,
+        "leading_comments": [],
+        "trailing_comments": []
+      },
+      {
+        "_type": "ParameterDeclaration",
+        "_position": {
+          "origin": "getMinRad.buggy.scad",
+          "line": 1,
+          "column": 24,
+          "start_offset": 23,
+          "end_offset": 27
+        },
+        "name": {
+          "_type": "Identifier",
+          "_position": {
+            "origin": "getMinRad.buggy.scad",
+            "line": 1,
+            "column": 24,
+            "start_offset": 23,
+            "end_offset": 27
+          },
+          "name": "wall"
+        },
+        "default": null,
+        "leading_comments": [],
+        "trailing_comments": []
+      }
+    ],
+    "expr": {
+      "_type": "TernaryOp",
+      "_position": {
+        "origin": "getMinRad.buggy.scad",
+        "line": 1,
+        "column": 33,
+        "start_offset": 32,
+        "end_offset": 61
+      },
+      "condition": {
+        "_type": "LessThanOp",
+        "_position": {
+          "origin": "getMinRad.buggy.scad",
+          "line": 1,
+          "column": 34,
+          "start_offset": 33,
+          "end_offset": 42
+        },
+        "left": {
+          "_type": "Identifier",
+          "_position": {
+            "origin": "getMinRad.buggy.scad",
+            "line": 1,
+            "column": 34,
+            "start_offset": 33,
+            "end_offset": 35
+          },
+          "name": "p1"
+        },
+        "right": {
+          "_type": "Identifier",
+          "_position": {
+            "origin": "getMinRad.buggy.scad",
+            "line": 1,
+            "column": 38,
+            "start_offset": 37,
+            "end_offset": 41
+          },
+          "name": "wall"
+        }
+      },
+      "true_expr": {
+        "_type": "NumberLiteral",
+        "_position": {
+          "origin": "getMinRad.buggy.scad",
+          "line": 1,
+          "column": 47,
+          "start_offset": 46,
+          "end_offset": 47
+        },
+        "val": 1.0
+      },
+      "false_expr": {
+        "_type": "SubtractionOp",
+        "_position": {
+          "origin": "getMinRad.buggy.scad",
+          "line": 1,
+          "column": 52,
+          "start_offset": 51,
+          "end_offset": 60
+        },
+        "left": {
+          "_type": "Identifier",
+          "_position": {
+            "origin": "getMinRad.buggy.scad",
+            "line": 1,
+            "column": 52,
+            "start_offset": 51,
+            "end_offset": 53
+          },
+          "name": "p1"
+        },
+        "right": {
+          "_type": "Identifier",
+          "_position": {
+            "origin": "getMinRad.buggy.scad",
+            "line": 1,
+            "column": 57,
+            "start_offset": 56,
+            "end_offset": 60
+          },
+          "name": "wall"
+        }
+      }
+    },
+    "pre_name_comments": [],
+    "post_name_comments": [],
+    "post_params_comments": []
+  }
+]

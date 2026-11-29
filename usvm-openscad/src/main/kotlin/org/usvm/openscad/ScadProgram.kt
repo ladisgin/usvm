@@ -20,6 +20,13 @@ sealed interface ScadStatement {
         override val position: SourcePosition,
     ) : ScadStatement
 
+    data class Function(
+        val name: ScadExpression.Identifier,
+        val parameters: List<ScadExpression.Identifier>,
+        val body: ScadExpression,
+        override val position: SourcePosition,
+    ) : ScadStatement
+
     data class Assert(
         val condition: ScadExpression,
         val message: ScadExpression?,
@@ -48,6 +55,25 @@ sealed interface ScadExpression {
     data class LessThan(
         val left: ScadExpression,
         val right: ScadExpression,
+        override val position: SourcePosition,
+    ) : ScadExpression
+
+    data class Equal(
+        val left: ScadExpression,
+        val right: ScadExpression,
+        override val position: SourcePosition,
+    ) : ScadExpression
+
+    data class Subtract(
+        val left: ScadExpression,
+        val right: ScadExpression,
+        override val position: SourcePosition,
+    ) : ScadExpression
+
+    data class Conditional(
+        val condition: ScadExpression,
+        val thenBranch: ScadExpression,
+        val elseBranch: ScadExpression,
         override val position: SourcePosition,
     ) : ScadExpression
 
