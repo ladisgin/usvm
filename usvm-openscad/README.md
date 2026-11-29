@@ -1,5 +1,67 @@
 # OpenSCAD frontend
 
+## Analyze an OpenSCAD program or library
+
+Build the distribution from the USVM root with JDK 11. Source analysis requires Python 3.11+ and the OpenSCAD CLI on your PATH (tested with 2021.01). The distribution includes the pinned PEG parser, Arpeggio and their licenses. You can move the entire distribution to another directory. Set `USVM_OPENSCAD_PYTHON` to select a Python executable.
+
+```sh
+./gradlew :usvm-openscad:installDist
+cli="$PWD/usvm-openscad/build/install/usvm-openscad/bin/usvm-openscad"
+```
+
+For a first run, save this model as `bushing.scad`. The integer Customizer annotation supplies the search domain for `hole`.
+
+```openscad
+outer = 12;
+hole = 8; // [8:2:12]
+assert(hole < outer, "hole must be smaller than outer diameter")
+    difference() {
+        cylinder(d=outer, h=10);
+        cylinder(d=hole, h=10);
+    }
+```
+
+```sh
+"$cli" inspect bushing.scad
+"$cli" analyze bushing.scad
+```
+
+The second command returns `confirmed` and exit code 1. The JSON report gives the failing input `hole=12`, the assertion location, machine metrics and the native OpenSCAD observation. For your own model, pass its path directly. To inspect a directory tree and select the main file of a multi-file project, use:
+
+```sh
+"$cli" inspect ./project
+"$cli" inspect ./project --entry models/main.scad -I ./libraries
+"$cli" analyze ./project --entry models/main.scad -I ./libraries --inputs @domains.json
+```
+
+Paths in `include <…>` and `use <…>` are resolved relative to the importing file, then against the supplied library roots and `OPENSCADPATH`. Repeat `-I` for multiple roots. A project directory is also a search root. Inspecting a file lists visible globals, functions and modules with source locations and defaults.
+
+Use any of these entry points:
+
+| Invocation after `analyze FILE` | Property checked |
+| --- | --- |
+| No entry flag | Assertions reached while executing the top level of the model. Inputs override globals. |
+| `--function f` | Assertions reached while evaluating `f` with named arguments. |
+| `--module m` | Assertions reached while invoking `m` with named arguments and no children. |
+| `--contract check` | Assertions reached during evaluation, and the Boolean return value of `check`. A return value of `false` violates the contract. |
+
+For example, a separate harness can contain `use <parts.scad>` and `function check(r) = diameter(r) >= 2;`. Here `r` names an argument of the harness function.
+
+```sh
+"$cli" analyze check.scad -I ./libraries --contract check --inputs '{"r":{"min":0,"max":10}}'
+```
+
+An input JSON object maps names to nonempty arrays of choices (including vectors, strings and `null` for `undef`), or to integer ranges with inclusive `min`, `max` and an optional positive `step`. With no `--inputs`, model mode uses integer literal assignments annotated in the entry file with `// [min:max]` or `// [min:step:max]`. Other values retain their source defaults. Named entries use their parameter defaults. An explicit object replaces the inferred domains, so `--inputs '{}'` checks a single default configuration.
+
+| Exit code | Result |
+| --- | --- |
+| 0 | Successful inspection, or `no_violation` for the specified domain and checked assertions or contract. |
+| 1 | OpenSCAD independently `confirmed` the machine's witness on the source files. |
+| 2 | Invalid invocation, invalid source/input, or a required tool failed. |
+| 3 | Inconclusive, including `unsupported`, `budget_exhausted`, `no_assertions_reached` and `unconfirmed`. |
+
+The source pipeline checks program assertions and Boolean functions over the machine’s finite value/operation profile. For supported geometry constructors and transforms it follows the evaluation relevant to assertions. Mesh validity, collisions and wall thickness require explicit properties and a suitable geometry model. Set `--max-steps`, `--max-nodes`, `--max-call-depth` and `--timeout` to bound search and replay. Run `./gradlew :usvm-openscad:test :usvm-openscad:sourceTest` for machine, frontend and source-to-native integration tests.
+
 ## Running the symbolic machine
 
 Build with `./gradlew :usvm-openscad:installDist`. The `machine` subcommand reads a JSON program and checks its goal across finite input domains:
@@ -17,7 +79,7 @@ For example, this program asks whether every diameter exceeds the hole diameter:
 }
 ```
 
-The answer is `candidate` with both inputs equal to 12. For real sources, the PEG compiler in the companion thesis repository builds the same IR from OpenSCAD functions, modules and their dependencies. Its corpus runner checks candidates using the native OpenSCAD CLI.
+The answer is `candidate` with both inputs equal to 12. The source commands above compile to the same IR and replay symbolic candidates using the OpenSCAD CLI.
 
 The interpreter uses USVM's exploration loop and depth-first path selector. A state holds pending instructions, the value stack, the environment and a path condition. Reduced ordered multi-valued decision diagrams represent values and path conditions. Branches restrict the current diagram to feasible choices. A failed assertion or postcondition supplies a concrete assignment. Metrics include the domain size, completed models, steps, forks, maximum call depth and diagram nodes.
 

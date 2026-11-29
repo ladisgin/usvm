@@ -89,6 +89,7 @@ private class Executor(private val program: JsonObject) : UInterpreter<MachineSt
     private lateinit var diagrams: DecisionDiagrams
     private var steps = 0
     private var forks = 0
+    private var assertionChecks = 0
     private var completed = BigInteger.ZERO
     private var depthReached = 0
     private var incomplete: Outcome? = null
@@ -156,6 +157,7 @@ private class Executor(private val program: JsonObject) : UInterpreter<MachineSt
         add("metrics", JsonObject().apply {
             addProperty("steps", steps)
             addProperty("forks", forks)
+            addProperty("assertionChecks", assertionChecks)
             addProperty("completedModels", completed)
             addProperty("domainModels", axes.fold(BigInteger.ONE) { n, axis -> n * axis.choices.size().toBigInteger() })
             addProperty("diagramNodes", if (::diagrams.isInitialized) diagrams.nodeCount else 0)
@@ -238,6 +240,7 @@ private class Executor(private val program: JsonObject) : UInterpreter<MachineSt
             }
             "assert" -> {
                 state.todo.addLast { s ->
+                    assertionChecks++
                     val falseModel = firstFalse(s, s.pop())
                     if (falseModel != null) {
                         candidate = Outcome("candidate", "assertion", node.getOrNull(3) ?: s.source, falseModel)

@@ -2,9 +2,13 @@ package org.usvm.openscad
 
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.pow
+import kotlin.math.round
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** Scalar and finite aggregate operations shared by the paths of the OpenSCAD machine.
@@ -86,11 +90,33 @@ object ValueOperations {
                 Math.copySign(if (magnitude - integral >= 0.5) integral + 1 else integral, x)
             }
             "sqrt" -> (a as? Number)?.toDouble()?.let(::sqrt)
+            "acos" -> (args.singleOrNull() as? Number)?.toDouble()?.let(::acosDegrees)
             "norm" -> (a as? List<*>)?.let { dot(it, it) }?.let(::sqrt)
             "sign" -> (a as? Number)?.toDouble()?.let { if (it > 0) 1.0 else if (it < 0) -1.0 else 0.0 }
             "search" -> search(args)
             else -> throw UnsupportedOperationException("Unknown OpenSCAD primitive '$name'")
         }
+    }
+
+    private fun acosDegrees(x: Double): Double {
+        val degrees = acos(x) * (180.0 / Math.PI)
+        if (!degrees.isFinite()) return degrees
+        // OpenSCAD returns an exact integer angle if its degree cosine gives
+        // back the input. For instance acos(0.5) compares equal to 60.
+        val whole = round(degrees)
+        val acute = minOf(whole, 180.0 - whole)
+        val magnitude = when (acute) {
+            30.0 -> sqrt(0.75)
+            45.0 -> sqrt(0.5)
+            60.0 -> 0.5
+            else -> if (acute < 45.0) {
+                cos(acute * (Math.PI / 180.0))
+            } else {
+                sin((90.0 - acute) * (Math.PI / 180.0))
+            }
+        }
+        val recovered = if (whole > 90.0) -magnitude else magnitude
+        return if (recovered == x) whole else degrees
     }
 
     /** Position of an observed 3D child in the supported translation-only geometry profile. */

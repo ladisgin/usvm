@@ -1,0 +1,185 @@
+"""Recheck a symbolic witness using the original OpenSCAD files and the native CLI."""
+
+import math
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import tempfile
+import time
+
+
+_IDENTIFIER = re.compile(r"\$?[A-Za-z_][A-Za-z_0-9]*")
+_ASSERTION = re.compile(r"ERROR: Assertion .* failed(?:: .*)? in file (.+), line (\d+)")
+_LOAD_FAILURE = re.compile(
+    r"can't open|cannot open|could not open|unable to open|can't read|cannot find|"
+    r"not found|ignoring unknown (?:module|function)", re.I,
+)
+
+
+def _identifier(value):
+    if not isinstance(value, str) or not _IDENTIFIER.fullmatch(value):
+        raise ValueError(f"Invalid OpenSCAD identifier: {value!r}")
+    return value
+
+
+def _literal(value):
+    """Serialize data as a single OpenSCAD expression, including undef inside vectors."""
+    if value is None:
+        return "undef"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        escapes = {'"': r'\"', "\\": r"\\", "\n": r"\n", "\r": r"\r", "\t": r"\t"}
+        if any(ord(c) < 32 and c not in escapes for c in value):
+            raise ValueError("Unsupported control character in an OpenSCAD string")
+        return '"' + "".join(escapes.get(c, c) for c in value) + '"'
+    if isinstance(value, (int, float)) and math.isfinite(value):
+        return repr(value)
+    if isinstance(value, list):
+        return "[" + ",".join(_literal(item) for item in value) + "]"
+    raise ValueError(f"Unsupported OpenSCAD literal: {value!r}")
+
+
+def _dependencies(depfile):
+    # OpenSCAD 2021.01 writes one absolute dependency per continued makefile line.
+    # Do not split on whitespace; spaces in a filename are escaped by the exporter.
+    paths = set()
+    for line in depfile.read_text(encoding="utf-8").splitlines()[1:]:
+        if not line.startswith("\t"):
+            raise ValueError("Unexpected OpenSCAD dependency file")
+        name = line[1:].removesuffix(" \\").replace("\\ ", " ")
+        path = Path(name)
+        if not path.is_absolute():
+            raise ValueError("Expected absolute OpenSCAD dependency")
+        paths.add(path.resolve())
+    return paths
+
+
+def _matches_file(name, expected, dependencies, cwd):
+    reported = Path(name)
+    if reported.is_absolute():
+        matches = dependencies & {reported.resolve()}
+    elif ".." in reported.parts:
+        matches = dependencies & {(cwd / reported).resolve()}
+    else:
+        # For runtime errors 2021.01 often prints only the basename, even in
+        # another library. That spelling must identify one loaded file uniquely.
+        matches = {p for p in dependencies if p.parts[-len(reported.parts):] == reported.parts}
+    return matches == {expected}
+
+
+def _unconfirmed(reason, diagnostics=()):
+    return {"status": "unconfirmed", "reason": reason, "diagnostics": list(diagnostics)}
+
+
+def _count_assertions_at(source, line):
+    # OpenSCAD reports a line but no column. When two assertions share a line,
+    # native diagnostics alone cannot distinguish their source locations.
+    from peg_machine import TOKEN
+
+    text = source.read_text(encoding="utf-8")
+    lines = text.splitlines(keepends=True)
+    start = sum(map(len, lines[:line-1]))
+    end = start + len(lines[line-1]) if 1 <= line <= len(lines) else start
+    return sum(token[0] == "assert" and start <= token.start() < end for token in TOKEN.finditer(text))
+
+
+def replay(source, inputs, analysis, *, libraries=(), function=None, contract=None, module=None, timeout=30):
+    """Replay one candidate. Source positions in analysis use canonical absolute origins."""
+    if analysis.get("status") != "candidate":
+        return _unconfirmed("Expected a candidate")
+    reason = analysis.get("reason")
+    if reason not in ("assertion", "postcondition") or (reason == "postcondition" and contract is None):
+        return _unconfirmed("No corresponding native assertion or Boolean contract")
+
+    try:
+        from peg_machine import entry_file, library_paths
+
+        source = Path(source).resolve(strict=True)
+        if sum(entry is not None for entry in (function, contract, module)) > 1:
+            return _unconfirmed("Conflicting entry points")
+        roots = library_paths(source, libraries)
+        env = os.environ | {"LC_ALL": "C", "OPENSCADPATH": os.pathsep.join(map(str, roots))}
+        overrides = {_identifier(k): _literal(v) for k, v in inputs.items()}
+        deadline = time.monotonic() + timeout
+        with tempfile.TemporaryDirectory(prefix="usvm-openscad-") as tmp:
+            work = Path(tmp)
+            native_input = source
+            defs = []
+            marker = "USVM_POSTCONDITION_" + secrets.token_hex(16)
+            target = next((v for v in (function, contract, module) if v is not None), None)
+            if target is None:
+                for name, expr in overrides.items():
+                    defs.extend(("-D", f"{name}={expr}"))
+            else:
+                # A wrapper cannot call a function through transitive use. Load
+                # the translation unit that exports it, preserving include scope.
+                kind = "module" if module is not None else "function"
+                owner = entry_file(source, kind, target, libraries)
+                if any(ch in str(owner) for ch in ">\r\n"):
+                    return _unconfirmed("Source path cannot be represented in a use directive")
+                args = ",".join(f"{key}={value}" for key, value in overrides.items())
+                call = f"{_identifier(target)}({args})"
+                if contract is not None:
+                    # OpenSCAD equality is type sensitive. Only the Boolean false
+                    # reaches this unique assertion, even if the function returns undef.
+                    action = f'assert({call} != false, "{marker}");'
+                elif function is not None:
+                    action = f"echo({call});"
+                else:
+                    action = call + ";"
+                native_input = work / "witness.scad"
+                native_input.write_text(f"use <{owner}>\n{action}\n", encoding="utf-8")
+
+            depfile = work / "loaded.d"
+            command = ["openscad", "-o", work / "result.csg", "-d", depfile, *defs, native_input]
+
+            def invoke(quiet):
+                result = subprocess.run(
+                    [command[0], *(["--quiet"] if quiet else []), *command[1:]],
+                    cwd=work, env=env, capture_output=True, text=True, errors="replace",
+                    timeout=max(0.0, deadline - time.monotonic()),
+                )
+                return result.returncode, (result.stderr + result.stdout).splitlines()
+
+            # Normal mode exposes load failures, including warnings that return 0.
+            # Quiet mode removes all user echo (even multiline text resembling an
+            # error) so confirmation is based exclusively on native diagnostics.
+            code, normal = invoke(False)
+            diagnostics = [line for line in normal if line.startswith(("WARNING:", "DEPRECATED:", "ERROR:"))]
+            if code or any((line.startswith("WARNING:") and _LOAD_FAILURE.search(line)) or
+                           (line.startswith("ERROR:") and not line.startswith("ERROR: Assertion "))
+                           for line in diagnostics):
+                return _unconfirmed("Native execution failed or a dependency could not be loaded", diagnostics)
+
+            code, lines = invoke(True)
+            if code or len(lines) != 1 or not (match := _ASSERTION.fullmatch(lines[0])):
+                return _unconfirmed("Native execution did not report the predicted assertion", diagnostics)
+            filename, line = match[1], int(match[2])
+            loaded = _dependencies(depfile)
+            if reason == "postcondition":
+                expected, expected_line = native_input, 2
+                if f'failed: "{marker}" in file ' not in lines[0]:
+                    return _unconfirmed("The Boolean contract did not return false", diagnostics)
+            else:
+                pos = analysis.get("source")
+                if not isinstance(pos, dict) or not isinstance(pos.get("origin"), str) or type(pos.get("line")) is not int:
+                    return _unconfirmed("Missing source position for the symbolic assertion")
+                expected, expected_line = Path(pos["origin"]), pos["line"]
+                if not expected.is_absolute():
+                    return _unconfirmed("Expected a canonical absolute assertion origin")
+
+            if expected_line != line or not _matches_file(filename, expected.resolve(), loaded, work):
+                return _unconfirmed("Native assertion location differs or is ambiguous", diagnostics)
+            if reason == "postcondition":
+                return {"status": "confirmed", "reason": "postcondition", "observed": False}
+            if _count_assertions_at(expected, line) != 1:
+                return _unconfirmed("Native line does not uniquely identify the assertion", diagnostics)
+            return {"status": "confirmed", "reason": "assertion", "source": {"origin": str(expected), "line": line},
+                    "diagnostics": [lines[0]]}
+    except subprocess.TimeoutExpired:
+        return _unconfirmed("Native replay timed out")
+    except (OSError, ValueError, OverflowError) as error:
+        return _unconfirmed(str(error))

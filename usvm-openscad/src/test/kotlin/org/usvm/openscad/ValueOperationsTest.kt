@@ -24,6 +24,18 @@ class ValueOperationsTest {
     }
 
     @Test
+    fun acosReturnsDegreesAndPreservesTheDistinctionBetweenNanAndUndef() {
+        assertEquals(60.0, op("acos", 0.5))
+        assertEquals(120.0, op("acos", -0.5))
+        assertEquals(90.0, op("acos", 0))
+        assertEquals(180.0, op("acos", -1))
+        assertEquals(0.0, op("acos", 1))
+        assertTrue((op("acos", 2) as Double).isNaN())
+        assertNull(op("acos", true))
+        assertNull(op("acos", 0, 1))
+    }
+
+    @Test
     fun rangesPreserveTypeOrderAndStep() {
         val reverse = op("range", 3, 1)
         assertEquals(listOf(1.0, 2.0, 3.0), ValueOperations.iterate(reverse))
