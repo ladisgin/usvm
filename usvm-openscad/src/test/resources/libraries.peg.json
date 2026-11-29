@@ -1,0 +1,44 @@
+[
+  {
+    "_type": "IncludeStatement",
+    "_position": {
+      "origin": "entry.scad",
+      "line": 1,
+      "column": 1,
+      "start_offset": 0,
+      "end_offset": 23
+    },
+    "filepath": {
+      "_type": "StringLiteral",
+      "_position": {
+        "origin": "entry.scad",
+        "line": 1,
+        "column": 1,
+        "start_offset": 0,
+        "end_offset": 23
+      },
+      "val": "lib/util.scad"
+    }
+  },
+  {
+    "_type": "UseStatement",
+    "_position": {
+      "origin": "entry.scad",
+      "line": 2,
+      "column": 1,
+      "start_offset": 24,
+      "end_offset": 43
+    },
+    "filepath": {
+      "_type": "StringLiteral",
+      "_position": {
+        "origin": "entry.scad",
+        "line": 2,
+        "column": 1,
+        "start_offset": 24,
+        "end_offset": 43
+      },
+      "val": "lib/math.scad"
+    }
+  }
+]

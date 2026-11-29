@@ -1,0 +1,528 @@
+[
+  {
+    "_type": "Assignment",
+    "_position": {
+      "origin": "cases/bushing.scad",
+      "line": 1,
+      "column": 1,
+      "start_offset": 0,
+      "end_offset": 11
+    },
+    "name": {
+      "_type": "Identifier",
+      "_position": {
+        "origin": "cases/bushing.scad",
+        "line": 1,
+        "column": 1,
+        "start_offset": 0,
+        "end_offset": 5
+      },
+      "name": "outer"
+    },
+    "expr": {
+      "_type": "NumberLiteral",
+      "_position": {
+        "origin": "cases/bushing.scad",
+        "line": 1,
+        "column": 9,
+        "start_offset": 8,
+        "end_offset": 10
+      },
+      "val": 30.0
+    }
+  },
+  {
+    "_type": "Assignment",
+    "_position": {
+      "origin": "cases/bushing.scad",
+      "line": 2,
+      "column": 1,
+      "start_offset": 12,
+      "end_offset": 22
+    },
+    "name": {
+      "_type": "Identifier",
+      "_position": {
+        "origin": "cases/bushing.scad",
+        "line": 2,
+        "column": 1,
+        "start_offset": 12,
+        "end_offset": 16
+      },
+      "name": "hole"
+    },
+    "expr": {
+      "_type": "NumberLiteral",
+      "_position": {
+        "origin": "cases/bushing.scad",
+        "line": 2,
+        "column": 8,
+        "start_offset": 19,
+        "end_offset": 21
+      },
+      "val": 12.0
+    }
+  },
+  {
+    "_type": "Assignment",
+    "_position": {
+      "origin": "cases/bushing.scad",
+      "line": 3,
+      "column": 1,
+      "start_offset": 23,
+      "end_offset": 35
+    },
+    "name": {
+      "_type": "Identifier",
+      "_position": {
+        "origin": "cases/bushing.scad",
+        "line": 3,
+        "column": 1,
+        "start_offset": 23,
+        "end_offset": 29
+      },
+      "name": "height"
+    },
+    "expr": {
+      "_type": "NumberLiteral",
+      "_position": {
+        "origin": "cases/bushing.scad",
+        "line": 3,
+        "column": 10,
+        "start_offset": 32,
+        "end_offset": 34
+      },
+      "val": 10.0
+    }
+  },
+  {
+    "_type": "ModularAssert",
+    "_position": {
+      "origin": "cases/bushing.scad",
+      "line": 4,
+      "column": 1,
+      "start_offset": 36,
+      "end_offset": 217
+    },
+    "arguments": [
+      {
+        "_type": "PositionalArgument",
+        "_position": {
+          "origin": "cases/bushing.scad",
+          "line": 4,
+          "column": 8,
+          "start_offset": 43,
+          "end_offset": 67
+        },
+        "expr": {
+          "_type": "LogicalAndOp",
+          "_position": {
+            "origin": "cases/bushing.scad",
+            "line": 4,
+            "column": 8,
+            "start_offset": 43,
+            "end_offset": 67
+          },
+          "left": {
+            "_type": "LessThanOp",
+            "_position": {
+              "origin": "cases/bushing.scad",
+              "line": 4,
+              "column": 8,
+              "start_offset": 43,
+              "end_offset": 51
+            },
+            "left": {
+              "_type": "NumberLiteral",
+              "_position": {
+                "origin": "cases/bushing.scad",
+                "line": 4,
+                "column": 8,
+                "start_offset": 43,
+                "end_offset": 44
+              },
+              "val": 0.0
+            },
+            "right": {
+              "_type": "Identifier",
+              "_position": {
+                "origin": "cases/bushing.scad",
+                "line": 4,
+                "column": 12,
+                "start_offset": 47,
+                "end_offset": 51
+              },
+              "name": "hole"
+            }
+          },
+          "right": {
+            "_type": "LessThanOp",
+            "_position": {
+              "origin": "cases/bushing.scad",
+              "line": 4,
+              "column": 20,
+              "start_offset": 55,
+              "end_offset": 67
+            },
+            "left": {
+              "_type": "Identifier",
+              "_position": {
+                "origin": "cases/bushing.scad",
+                "line": 4,
+                "column": 20,
+                "start_offset": 55,
+                "end_offset": 59
+              },
+              "name": "hole"
+            },
+            "right": {
+              "_type": "Identifier",
+              "_position": {
+                "origin": "cases/bushing.scad",
+                "line": 4,
+                "column": 27,
+                "start_offset": 62,
+                "end_offset": 67
+              },
+              "name": "outer"
+            }
+          }
+        }
+      },
+      {
+        "_type": "PositionalArgument",
+        "_position": {
+          "origin": "cases/bushing.scad",
+          "line": 4,
+          "column": 34,
+          "start_offset": 69,
+          "end_offset": 94
+        },
+        "expr": {
+          "_type": "StringLiteral",
+          "_position": {
+            "origin": "cases/bushing.scad",
+            "line": 4,
+            "column": 34,
+            "start_offset": 69,
+            "end_offset": 94
+          },
+          "val": "THESIS_BUSHING_CONTRACT"
+        }
+      }
+    ],
+    "children": [
+      {
+        "_type": "ModularCall",
+        "_position": {
+          "origin": "cases/bushing.scad",
+          "line": 5,
+          "column": 5,
+          "start_offset": 100,
+          "end_offset": 217
+        },
+        "name": {
+          "_type": "Identifier",
+          "_position": {
+            "origin": "cases/bushing.scad",
+            "line": 5,
+            "column": 5,
+            "start_offset": 100,
+            "end_offset": 110
+          },
+          "name": "difference"
+        },
+        "arguments": [],
+        "children": [
+          {
+            "_type": "ModularCall",
+            "_position": {
+              "origin": "cases/bushing.scad",
+              "line": 6,
+              "column": 9,
+              "start_offset": 123,
+              "end_offset": 151
+            },
+            "name": {
+              "_type": "Identifier",
+              "_position": {
+                "origin": "cases/bushing.scad",
+                "line": 6,
+                "column": 9,
+                "start_offset": 123,
+                "end_offset": 131
+              },
+              "name": "cylinder"
+            },
+            "arguments": [
+              {
+                "_type": "NamedArgument",
+                "_position": {
+                  "origin": "cases/bushing.scad",
+                  "line": 6,
+                  "column": 18,
+                  "start_offset": 132,
+                  "end_offset": 139
+                },
+                "name": {
+                  "_type": "Identifier",
+                  "_position": {
+                    "origin": "cases/bushing.scad",
+                    "line": 6,
+                    "column": 18,
+                    "start_offset": 132,
+                    "end_offset": 133
+                  },
+                  "name": "d"
+                },
+                "expr": {
+                  "_type": "Identifier",
+                  "_position": {
+                    "origin": "cases/bushing.scad",
+                    "line": 6,
+                    "column": 20,
+                    "start_offset": 134,
+                    "end_offset": 139
+                  },
+                  "name": "outer"
+                }
+              },
+              {
+                "_type": "NamedArgument",
+                "_position": {
+                  "origin": "cases/bushing.scad",
+                  "line": 6,
+                  "column": 27,
+                  "start_offset": 141,
+                  "end_offset": 149
+                },
+                "name": {
+                  "_type": "Identifier",
+                  "_position": {
+                    "origin": "cases/bushing.scad",
+                    "line": 6,
+                    "column": 27,
+                    "start_offset": 141,
+                    "end_offset": 142
+                  },
+                  "name": "h"
+                },
+                "expr": {
+                  "_type": "Identifier",
+                  "_position": {
+                    "origin": "cases/bushing.scad",
+                    "line": 6,
+                    "column": 29,
+                    "start_offset": 143,
+                    "end_offset": 149
+                  },
+                  "name": "height"
+                }
+              }
+            ],
+            "children": []
+          },
+          {
+            "_type": "ModularCall",
+            "_position": {
+              "origin": "cases/bushing.scad",
+              "line": 7,
+              "column": 9,
+              "start_offset": 160,
+              "end_offset": 211
+            },
+            "name": {
+              "_type": "Identifier",
+              "_position": {
+                "origin": "cases/bushing.scad",
+                "line": 7,
+                "column": 9,
+                "start_offset": 160,
+                "end_offset": 169
+              },
+              "name": "translate"
+            },
+            "arguments": [
+              {
+                "_type": "PositionalArgument",
+                "_position": {
+                  "origin": "cases/bushing.scad",
+                  "line": 7,
+                  "column": 19,
+                  "start_offset": 170,
+                  "end_offset": 180
+                },
+                "expr": {
+                  "_type": "ListComprehension",
+                  "_position": {
+                    "origin": "cases/bushing.scad",
+                    "line": 7,
+                    "column": 19,
+                    "start_offset": 170,
+                    "end_offset": 180
+                  },
+                  "elements": [
+                    {
+                      "_type": "NumberLiteral",
+                      "_position": {
+                        "origin": "cases/bushing.scad",
+                        "line": 7,
+                        "column": 20,
+                        "start_offset": 171,
+                        "end_offset": 172
+                      },
+                      "val": 0.0
+                    },
+                    {
+                      "_type": "NumberLiteral",
+                      "_position": {
+                        "origin": "cases/bushing.scad",
+                        "line": 7,
+                        "column": 23,
+                        "start_offset": 174,
+                        "end_offset": 175
+                      },
+                      "val": 0.0
+                    },
+                    {
+                      "_type": "UnaryMinusOp",
+                      "_position": {
+                        "origin": "cases/bushing.scad",
+                        "line": 7,
+                        "column": 26,
+                        "start_offset": 177,
+                        "end_offset": 179
+                      },
+                      "expr": {
+                        "_type": "NumberLiteral",
+                        "_position": {
+                          "origin": "cases/bushing.scad",
+                          "line": 7,
+                          "column": 27,
+                          "start_offset": 178,
+                          "end_offset": 179
+                        },
+                        "val": 1.0
+                      }
+                    }
+                  ]
+                }
+              }
+            ],
+            "children": [
+              {
+                "_type": "ModularCall",
+                "_position": {
+                  "origin": "cases/bushing.scad",
+                  "line": 7,
+                  "column": 31,
+                  "start_offset": 182,
+                  "end_offset": 211
+                },
+                "name": {
+                  "_type": "Identifier",
+                  "_position": {
+                    "origin": "cases/bushing.scad",
+                    "line": 7,
+                    "column": 31,
+                    "start_offset": 182,
+                    "end_offset": 190
+                  },
+                  "name": "cylinder"
+                },
+                "arguments": [
+                  {
+                    "_type": "NamedArgument",
+                    "_position": {
+                      "origin": "cases/bushing.scad",
+                      "line": 7,
+                      "column": 40,
+                      "start_offset": 191,
+                      "end_offset": 197
+                    },
+                    "name": {
+                      "_type": "Identifier",
+                      "_position": {
+                        "origin": "cases/bushing.scad",
+                        "line": 7,
+                        "column": 40,
+                        "start_offset": 191,
+                        "end_offset": 192
+                      },
+                      "name": "d"
+                    },
+                    "expr": {
+                      "_type": "Identifier",
+                      "_position": {
+                        "origin": "cases/bushing.scad",
+                        "line": 7,
+                        "column": 42,
+                        "start_offset": 193,
+                        "end_offset": 197
+                      },
+                      "name": "hole"
+                    }
+                  },
+                  {
+                    "_type": "NamedArgument",
+                    "_position": {
+                      "origin": "cases/bushing.scad",
+                      "line": 7,
+                      "column": 48,
+                      "start_offset": 199,
+                      "end_offset": 209
+                    },
+                    "name": {
+                      "_type": "Identifier",
+                      "_position": {
+                        "origin": "cases/bushing.scad",
+                        "line": 7,
+                        "column": 48,
+                        "start_offset": 199,
+                        "end_offset": 200
+                      },
+                      "name": "h"
+                    },
+                    "expr": {
+                      "_type": "AdditionOp",
+                      "_position": {
+                        "origin": "cases/bushing.scad",
+                        "line": 7,
+                        "column": 50,
+                        "start_offset": 201,
+                        "end_offset": 209
+                      },
+                      "left": {
+                        "_type": "Identifier",
+                        "_position": {
+                          "origin": "cases/bushing.scad",
+                          "line": 7,
+                          "column": 50,
+                          "start_offset": 201,
+                          "end_offset": 207
+                        },
+                        "name": "height"
+                      },
+                      "right": {
+                        "_type": "NumberLiteral",
+                        "_position": {
+                          "origin": "cases/bushing.scad",
+                          "line": 7,
+                          "column": 57,
+                          "start_offset": 208,
+                          "end_offset": 209
+                        },
+                        "val": 2.0
+                      }
+                    }
+                  }
+                ],
+                "children": []
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

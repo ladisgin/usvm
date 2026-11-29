@@ -14,6 +14,7 @@ tasks.register("validateProjectList") {
             project(":usvm-util"),
             project(":usvm-dataflow"),
             project(":usvm-sample-language"),
+            project(":usvm-openscad"),
             project(":usvm-jvm"),
             project(":usvm-jvm:usvm-jvm-api"),
             project(":usvm-jvm:usvm-jvm-test-api"),

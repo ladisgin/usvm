@@ -5,6 +5,7 @@ import org.gradle.plugin.use.PluginDependenciesSpec
 object Versions {
     const val clikt = "5.0.0"
     const val detekt = "1.23.7"
+    const val gson = "2.13.2"
     const val ini4j = "0.5.4"
     const val jacodb = "4251d2023d"
     const val juliet = "1.3.2"
@@ -38,6 +39,13 @@ object Versions {
 fun dep(group: String, name: String, version: String): String = "$group:$name:$version"
 
 object Libs {
+    // https://github.com/google/gson
+    val gson = dep(
+        group = "com.google.code.gson",
+        name = "gson",
+        version = Versions.gson
+    )
+
     // https://github.com/junit-team/junit5
     const val junit_bom = "org.junit:junit-bom:${Versions.junit}"
     const val junit_jupiter = "org.junit.jupiter:junit-jupiter"
