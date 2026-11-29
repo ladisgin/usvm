@@ -1,5 +1,30 @@
 # OpenSCAD frontend
 
+## Running the symbolic machine
+
+Build with `./gradlew :usvm-openscad:installDist`. The `machine` subcommand reads a JSON program and checks its goal across finite input domains:
+
+```sh
+usvm-openscad/build/install/usvm-openscad/bin/usvm-openscad machine program.json
+```
+
+For example, this program asks whether every diameter exceeds the hole diameter:
+
+```json
+{
+  "inputs": {"diameter": [12, 16], "hole": [8, 12]},
+  "goal": ["op", ">", ["var", "diameter"], ["var", "hole"]]
+}
+```
+
+The answer is `candidate` with both inputs equal to 12. For real sources, the PEG compiler in the companion thesis repository builds the same IR from OpenSCAD functions, modules and their dependencies. Its corpus runner checks candidates using the native OpenSCAD CLI.
+
+The interpreter uses USVM's exploration loop and depth-first path selector. A state holds pending instructions, the value stack, the environment and a path condition. Reduced ordered multi-valued decision diagrams represent values and path conditions. Branches restrict the current diagram to feasible choices. A failed assertion or postcondition supplies a concrete assignment. Metrics include the domain size, completed models, steps, forks, maximum call depth and diagram nodes.
+
+The supported profile covers function calls, defaults, recursion, lexical bindings, conditional expressions, short-circuit logic, comprehensions, binary64 arithmetic, vectors, ranges and the observed translations of module children. `no_violation` applies to the supplied finite domain and goal. Execution of an unsupported operation gives `unsupported`. `budget_exhausted` reports an incomplete search. The optional `limits` object accepts positive integers for `maxSteps` (default 1000000), `maxNodes` (150000), and `maxCallDepth` (128).
+
+### Inspecting a PEG export
+
 `PegAstReader.read(json, parserRevision)` imports a positional AST from
 [BelfrySCAD's PEG parser](https://github.com/BelfrySCAD/openscad_parser/tree/086f3463b7a870f6a7d53bee79a5f4eef119b374).
 The raw JSON has no schema version, so pass the revision of the checkout that produced it.

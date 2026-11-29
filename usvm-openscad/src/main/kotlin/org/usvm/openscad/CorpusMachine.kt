@@ -1,0 +1,356 @@
+package org.usvm.openscad
+
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import org.usvm.StepResult
+import org.usvm.UInterpreter
+import org.usvm.runSymbolicMachine
+import org.usvm.statistics.UMachineObserver
+import org.usvm.stopstrategies.StopStrategy
+import org.usvm.ps.DfsPathSelector
+import java.math.BigInteger
+
+/** Symbolic execution over finite input domains. Values and path conditions are handles
+ * in the same reduced ordered multi-valued decision diagram. */
+object CorpusMachine {
+    fun analyze(program: JsonObject): JsonObject {
+        validateMachineIr(program)
+        return Executor(program).run()
+    }
+}
+
+private fun JsonElement.text(): String {
+    require(isJsonPrimitive && asJsonPrimitive.isString) { "Expected an IR string, got $this" }
+    return asString
+}
+
+private fun literal(value: JsonElement): Any? = when {
+    value.isJsonNull -> null
+    value.isJsonArray -> value.asJsonArray.map(::literal)
+    value.isJsonPrimitive && value.asJsonPrimitive.isBoolean -> value.asBoolean
+    value.isJsonPrimitive && value.asJsonPrimitive.isNumber -> value.asDouble.also {
+        require(it.isFinite()) { "Input number is outside binary64 range" }
+    }
+    else -> value.text()
+}
+
+private typealias SymbolicValue = Int
+private typealias Environment = Map<String, SymbolicValue>
+private typealias Action = (MachineState) -> Unit
+
+/** Values and pending actions are immutable across forks. Each fork owns its stacks and refers to a distinct symbolic path condition. */
+private class MachineState(
+    var path: Int,
+    var env: Environment,
+    val todo: ArrayDeque<Action> = ArrayDeque(),
+    val stack: ArrayDeque<SymbolicValue> = ArrayDeque(),
+    var depth: Int = 0,
+    var source: JsonElement? = null,
+) {
+    fun fork(mask: Int) = MachineState(mask, env, ArrayDeque(todo), ArrayDeque(stack), depth, source)
+    fun pop(): SymbolicValue = stack.removeLast()
+    fun pop(count: Int): List<SymbolicValue> = List(count) { pop() }.asReversed()
+}
+
+/** Reversed immutable prefix of a comprehension, shared when paths fork. */
+private class Item(val previous: Item?, val value: Any?) {
+    fun collect(): List<Any?> {
+        val result = mutableListOf<Any?>()
+        var item: Item? = this
+        while (item != null) {
+            result.add(item.value)
+            item = item.previous
+        }
+        result.reverse()
+        return result
+    }
+}
+
+private data class InputAxis(val name: String, val choices: JsonArray)
+private data class Outcome(val status: String, val reason: String, val source: JsonElement?, val model: IntArray?)
+
+private class Executor(private val program: JsonObject) : UInterpreter<MachineState>() {
+    private val limits = program.getAsJsonObject("limits") ?: JsonObject()
+    private fun limit(key: String, default: Int): Int {
+        val value = limits[key] ?: return default
+        return value.asString.toIntOrNull()?.takeIf { it > 0 }
+            ?: throw IllegalArgumentException("Expected a positive integer for limits.$key")
+    }
+    private val maxNodes = limit("maxNodes", 150_000)
+    private val maxSteps = limit("maxSteps", 1_000_000)
+    private val maxCallDepth = limit("maxCallDepth", 128)
+    private val functions = program.getAsJsonObject("functions") ?: JsonObject()
+    private val axes = requireNotNull(program.getAsJsonObject("inputs")) { "Missing inputs" }.entrySet().map { (name, values) ->
+        require(values.isJsonArray && !values.asJsonArray.isEmpty) { "Expected nonempty choices for $name" }
+        InputAxis(name, values.asJsonArray)
+    }
+    private val globals = mutableMapOf<String, SymbolicValue>()
+    private lateinit var diagrams: DecisionDiagrams
+    private var steps = 0
+    private var forks = 0
+    private var completed = BigInteger.ZERO
+    private var depthReached = 0
+    private var incomplete: Outcome? = null
+    private var candidate: Outcome? = null
+    private var alternative: MachineState? = null
+
+    fun run(): JsonObject = try {
+        diagrams = DecisionDiagrams(axes.map { it.choices.size() }, maxNodes)
+        explore()
+    } catch (e: DiagramBudgetExceeded) {
+        report(Outcome("budget_exhausted", e.message ?: "Decision diagram budget exceeded", null, null))
+    }
+
+    private fun explore(): JsonObject {
+        for ((axis, input) in axes.withIndex()) {
+            globals[input.name] = diagrams.variable(axis, input.choices.map(::literal))
+        }
+        val goal = requireNotNull(program["goal"]) { "Missing goal" }
+        val initial = MachineState(diagrams.constant(true), globals)
+        initial.todo.addLast { state ->
+            val falseModel = firstFalse(state, state.pop())
+            if (falseModel != null) {
+                val at = goal.asJsonArray
+                val source = program["source"] ?: when (at[0].text()) {
+                    "at" -> at[1]
+                    "call" -> functions[at[1].text()]?.asJsonObject?.get("source")
+                    else -> null
+                }
+                candidate = Outcome("candidate", "postcondition", source, falseModel)
+            } else completed += diagrams.cardinality(state.path)
+        }
+        initial.todo.addLast(eval(goal))
+        val selector = DfsPathSelector<MachineState>()
+        selector.add(listOf(initial))
+        runSymbolicMachine(
+            interpreter = this,
+            pathSelector = selector,
+            observer = object : UMachineObserver<MachineState> {},
+            isStateTerminated = { it.todo.isEmpty() },
+            isStateSatisfiable = { it.path != diagrams.constant(false) },
+            stopStrategy = StopStrategy { candidate != null || steps >= maxSteps },
+        )
+        val outcome = candidate ?: if (!selector.isEmpty()) {
+            Outcome("budget_exhausted", "Instruction budget exceeded", selector.peek().source, null)
+        } else incomplete ?: Outcome("no_violation", "All input models satisfy the goal", null, null)
+        return report(outcome)
+    }
+
+    override fun step(state: MachineState): StepResult<MachineState> {
+        steps++
+        alternative = null
+        state.todo.removeLast().invoke(state)
+        return StepResult(listOfNotNull(alternative).asSequence(), state.path != diagrams.constant(false))
+    }
+
+    private fun report(outcome: Outcome) = JsonObject().apply {
+        addProperty("status", outcome.status)
+        addProperty("reason", outcome.reason)
+        outcome.source?.let { add("source", it) }
+        outcome.model?.let { model ->
+            add("inputs", JsonObject().apply {
+                for ((i, axis) in axes.withIndex()) add(axis.name, axis.choices[model[i]])
+            })
+        }
+        add("metrics", JsonObject().apply {
+            addProperty("steps", steps)
+            addProperty("forks", forks)
+            addProperty("completedModels", completed)
+            addProperty("domainModels", axes.fold(BigInteger.ONE) { n, axis -> n * axis.choices.size().toBigInteger() })
+            addProperty("diagramNodes", if (::diagrams.isInitialized) diagrams.nodeCount else 0)
+            addProperty("maxCallDepth", depthReached)
+        })
+    }
+
+    private fun stop(state: MachineState, reason: String, status: String = "unsupported") {
+        if (incomplete == null) incomplete = Outcome(status, reason, state.source, null)
+        state.path = diagrams.constant(false)
+    }
+
+    private data class UnsupportedLeaf(val reason: String)
+
+    /** Lift a primitive across only the feasible diagram leaves. A failed primitive
+     * removes exactly its part of the current path. Other models continue normally. */
+    private fun lift(state: MachineState, args: List<SymbolicValue>, op: (List<Any?>) -> Any?): SymbolicValue {
+        var hadFailure = false
+        val result = diagrams.lift(state.path, args) { leaves ->
+            try {
+                op(leaves)
+            } catch (e: UnsupportedOperationException) {
+                hadFailure = true
+                UnsupportedLeaf(e.message ?: "Unsupported primitive")
+            }
+        }
+        if (hadFailure) {
+            val failed = diagrams.lift(state.path, listOf(result)) { it.single() is UnsupportedLeaf }
+            val failedPath = diagrams.truth(state.path, failed)
+            if (incomplete == null) {
+                val model = requireNotNull(diagrams.witness(failedPath))
+                val error = diagrams.evaluate(result, model) as UnsupportedLeaf
+                incomplete = Outcome("unsupported", error.reason, state.source, null)
+            }
+            state.path = diagrams.and(state.path, diagrams.negate(failedPath))
+        }
+        return result
+    }
+
+    private fun firstFalse(state: MachineState, predicate: SymbolicValue): IntArray? {
+        val passing = diagrams.truth(state.path, predicate)
+        return diagrams.witness(diagrams.and(state.path, diagrams.negate(passing)))
+    }
+
+    private fun branch(state: MachineState, predicate: SymbolicValue, yes: Action, no: Action) {
+        val truePath = diagrams.truth(state.path, predicate)
+        if (truePath == diagrams.constant(false) || truePath == state.path) {
+            state.todo.addLast(if (truePath == state.path) yes else no)
+        } else {
+            val falsePath = diagrams.and(state.path, diagrams.negate(truePath))
+            alternative = state.fork(falsePath).also { it.todo.addLast(no) }
+            state.path = truePath
+            state.todo.addLast(yes)
+            forks++
+        }
+    }
+
+    private fun eval(expr: JsonElement): Action = { state ->
+        val node = expr.asJsonArray
+        when (val tag = node[0].text()) {
+            "lit" -> state.stack.addLast(diagrams.constant(literal(node[1])))
+            "var" -> {
+                val name = node[1].text()
+                val value = state.env[name]
+                if (value == null) stop(state, "Unresolved variable: $name") else state.stack.addLast(value)
+            }
+            "at" -> {
+                val old = state.source
+                state.source = node[1]
+                state.todo.addLast { it.source = old }
+                state.todo.addLast(eval(node[2]))
+            }
+            "unsupported" -> {
+                if (node.size() > 2) state.source = node[2]
+                stop(state, node[1].text())
+            }
+            "if" -> {
+                state.todo.addLast { branch(it, it.pop(), eval(node[2]), eval(node[3])) }
+                state.todo.addLast(eval(node[1]))
+            }
+            "assert" -> {
+                state.todo.addLast { s ->
+                    val falseModel = firstFalse(s, s.pop())
+                    if (falseModel != null) {
+                        candidate = Outcome("candidate", "assertion", node.getOrNull(3) ?: s.source, falseModel)
+                    } else s.todo.addLast(eval(node[2]))
+                }
+                state.todo.addLast(eval(node[1]))
+            }
+            "let" -> {
+                val outer = state.env
+                state.todo.addLast { it.env = outer }
+                state.todo.addLast(eval(node[2]))
+                for (binding in node[1].asJsonArray.asList().asReversed()) {
+                    val pair = binding.asJsonArray
+                    state.todo.addLast { it.env = it.env + (pair[0].text() to it.pop()) }
+                    state.todo.addLast(eval(pair[1]))
+                }
+            }
+            "call" -> {
+                val args = node[2].asJsonArray.map { it.asJsonArray }
+                state.todo.addLast { call(it, node[1].text(), args.map { a -> if (a[0].isJsonNull) null else a[0].text() }) }
+                for (arg in args.asReversed()) state.todo.addLast(eval(arg[1]))
+            }
+            "for" -> {
+                state.todo.addLast { s ->
+                    val iterable = lift(s, listOf(s.pop())) { ValueOperations.iterate(it.single()) }
+                    s.todo.addLast(iteration(node[1].text(), node[3], iterable, 0, diagrams.constant(null), s.env))
+                }
+                state.todo.addLast(eval(node[2]))
+            }
+            "vec", "op" -> {
+                val name = if (tag == "op") node[1].text() else null
+                val args = node.asList().drop(if (name == null) 1 else 2)
+                if (name == "&&" || name == "||") {
+                    require(args.size == 2) { "Expected two operands for $name" }
+                    state.todo.addLast { s ->
+                        val convert: Action = { v ->
+                            v.todo.addLast { t -> t.stack.addLast(lift(t, listOf(t.pop())) { ValueOperations.truth(it.single()) }) }
+                            v.todo.addLast(eval(args[1]))
+                        }
+                        val constant: Action = { it.stack.addLast(diagrams.constant(name == "||")) }
+                        if (name == "&&") branch(s, s.pop(), convert, constant) else branch(s, s.pop(), constant, convert)
+                    }
+                    state.todo.addLast(eval(args[0]))
+                } else {
+                    state.todo.addLast { s ->
+                        s.stack.addLast(lift(s, s.pop(args.size)) { values ->
+                            if (name == null) values else ValueOperations.apply(name, values)
+                        })
+                    }
+                    for (arg in args.asReversed()) state.todo.addLast(eval(arg))
+                }
+            }
+            else -> stop(state, "Unknown IR instruction: $tag")
+        }
+    }
+
+    private fun iteration(
+        name: String, body: JsonElement, sequence: SymbolicValue, index: Int, acc: SymbolicValue, outer: Environment,
+    ): Action = { state ->
+        val active = lift(state, listOf(sequence)) { index < (it.single() as List<*>).size }
+        branch(state, active, { live ->
+            val element = lift(live, listOf(sequence)) { (it.single() as List<*>)[index] }
+            live.env = outer + (name to element)
+            live.todo.addLast { s ->
+                val next = lift(s, listOf(acc, s.pop())) { Item(it[0] as Item?, it[1]) }
+                s.todo.addLast(iteration(name, body, sequence, index + 1, next, outer))
+            }
+            live.todo.addLast(eval(body))
+        }, { done ->
+            done.env = outer
+            done.stack.addLast(lift(done, listOf(acc)) { (it.single() as Item?)?.collect().orEmpty() })
+        })
+    }
+
+    private fun call(state: MachineState, name: String, names: List<String?>) {
+        val fn = functions[name]?.asJsonObject
+        if (fn == null) return stop(state, "Unresolved call: $name")
+        if (state.depth >= maxCallDepth) return stop(state, "Call-depth budget exceeded", "budget_exhausted")
+        val params = fn.getAsJsonArray("params").map { it.asJsonArray }
+        val paramNames = params.map { it[0].text() }
+        require(paramNames.distinct().size == paramNames.size) { "Repeated formal parameter in $name" }
+        val supplied = mutableMapOf<String, SymbolicValue>()
+        val arguments = state.pop(names.size)
+        var positional = 0
+        for ((i, argName) in names.withIndex()) {
+            val param = argName ?: paramNames.getOrNull(positional++)
+            if (param == null || param !in paramNames || supplied.put(param, arguments[i]) != null) {
+                return stop(state, "Unsupported argument binding for $name")
+            }
+        }
+        val caller = state.env
+        val oldSource = state.source
+        state.env = globals + caller.filterKeys { it.startsWith('$') }
+        state.source = fn["source"] ?: oldSource
+        state.depth++
+        depthReached = maxOf(depthReached, state.depth)
+        state.todo.addLast {
+            it.env = caller
+            it.source = oldSource
+            it.depth--
+        }
+        state.todo.addLast(eval(fn["body"]))
+        // OpenSCAD evaluates all defaults in the definition scope, even for
+        // overridden parameters. Formal arguments become visible together in the body.
+        state.todo.addLast { s ->
+            val defaults = s.pop(params.size)
+            s.env = s.env + paramNames.zip(defaults) + supplied
+        }
+        for (param in params.asReversed()) {
+            if (param[1].isJsonNull) state.todo.addLast { it.stack.addLast(diagrams.constant(null)) }
+            else state.todo.addLast(eval(param[1]))
+        }
+    }
+}
+
+private fun JsonArray.getOrNull(index: Int): JsonElement? = if (index < size()) get(index) else null

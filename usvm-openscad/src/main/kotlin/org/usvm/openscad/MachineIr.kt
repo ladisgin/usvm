@@ -1,0 +1,126 @@
+package org.usvm.openscad
+
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+
+/** Validate the instruction format separately from execution. An explicit unsupported
+ * operation is a well-formed instruction and is diagnosed only if its path is reachable. */
+internal fun validateMachineIr(program: JsonObject) {
+    fun array(value: JsonElement?, path: String): JsonArray {
+        require(value != null && value.isJsonArray) { "$path: expected an array" }
+        return value.asJsonArray
+    }
+
+    fun obj(value: JsonElement?, path: String): JsonObject {
+        require(value != null && value.isJsonObject) { "$path: expected an object" }
+        return value.asJsonObject
+    }
+
+    fun name(value: JsonElement?, path: String): String {
+        require(value != null && value.isJsonPrimitive && value.asJsonPrimitive.isString && value.asString.isNotBlank()) {
+            "$path: expected a nonempty name"
+        }
+        return value.asString
+    }
+
+    fun literal(value: JsonElement, path: String) {
+        val pending = ArrayDeque<JsonElement>()
+        pending.addLast(value)
+        while (pending.isNotEmpty()) {
+            val next = pending.removeLast()
+            when {
+                next.isJsonArray -> pending.addAll(next.asJsonArray.asList())
+                next.isJsonPrimitive && next.asJsonPrimitive.isNumber ->
+                    require(next.asDouble.isFinite()) { "$path: number is outside binary64 range" }
+                else -> require(next.isJsonNull || next.isJsonPrimitive) { "$path: invalid OpenSCAD literal" }
+            }
+        }
+    }
+
+    val inputs = obj(program["inputs"], "inputs")
+    for ((key, domain) in inputs.entrySet()) {
+        require(key.isNotBlank()) { "Empty input name" }
+        val choices = array(domain, "inputs.$key")
+        require(!choices.isEmpty) { "inputs.$key: empty domain" }
+        choices.forEach { literal(it, "inputs.$key") }
+    }
+    program["limits"]?.let { value ->
+        for ((key, limit) in obj(value, "limits").entrySet()) {
+            require(key in setOf("maxSteps", "maxNodes", "maxCallDepth")) { "limits.$key: unknown budget" }
+            require(limit.isJsonPrimitive && limit.asJsonPrimitive.isNumber &&
+                limit.asString.toIntOrNull()?.let { it > 0 } == true) { "limits.$key: expected a positive integer" }
+        }
+    }
+
+    val pending = ArrayDeque<Pair<JsonElement, String>>()
+    pending.addLast(requireNotNull(program["goal"]) { "Missing goal" } to "goal")
+    program["functions"]?.let { definitions ->
+        for ((key, value) in obj(definitions, "functions").entrySet()) {
+            require(key.isNotBlank()) { "Empty function name" }
+            val path = "functions.$key"
+            val fn = obj(value, path)
+            val names = hashSetOf<String>()
+            for ((i, declaration) in array(fn["params"], "$path.params").withIndex()) {
+                val p = "$path.params[$i]"
+                val pair = array(declaration, p)
+                require(pair.size() == 2) { "$p: expected [name, default]" }
+                require(names.add(name(pair[0], p))) { "$p: repeated formal parameter" }
+                if (!pair[1].isJsonNull) pending.addLast(pair[1] to "$p.default")
+            }
+            pending.addLast(requireNotNull(fn["body"]) { "$path: missing body" } to "$path.body")
+        }
+    }
+
+    while (pending.isNotEmpty()) {
+        val (value, path) = pending.removeLast()
+        val node = array(value, path)
+        require(!node.isEmpty) { "$path: empty instruction" }
+        val tag = name(node[0], path)
+        fun arity(min: Int, max: Int = min) {
+            require(node.size() - 1 in min..max) { "$path: invalid number of operands for $tag" }
+        }
+        fun child(i: Int) = pending.addLast(node[i] to "$path[$i]")
+        when (tag) {
+            "lit" -> { arity(1); literal(node[1], path) }
+            "var" -> { arity(1); name(node[1], path) }
+            "if" -> { arity(3); for (i in 1..3) child(i) }
+            "assert" -> { arity(2, 3); child(1); child(2) }
+            "at" -> { arity(2); child(2) }
+            "unsupported" -> { arity(1, 2); name(node[1], path) }
+            "for" -> { arity(3); name(node[1], path); child(2); child(3) }
+            "vec" -> for (i in 1 until node.size()) child(i)
+            "call", "let" -> {
+                arity(2)
+                val isCall = tag == "call"
+                if (isCall) name(node[1], path) else child(2)
+                val entries = array(node[if (isCall) 2 else 1], path)
+                for ((i, entry) in entries.withIndex()) {
+                    val pair = array(entry, "$path.$tag[$i]")
+                    require(pair.size() == 2) { "$path.$tag[$i]: expected a name and expression" }
+                    if (!isCall || !pair[0].isJsonNull) name(pair[0], path)
+                    pending.addLast(pair[1] to "$path.$tag[$i]")
+                }
+            }
+            "op" -> {
+                arity(1, Int.MAX_VALUE)
+                val op = name(node[1], path)
+                val operands = node.size() - 2
+                val counts = when (op) {
+                    "!", "len", "is_undef", "is_num", "is_string", "is_bool", "is_list", "abs", "floor",
+                    "ceil", "round", "sqrt", "norm", "sign", "flatten1" -> 1..1
+                    "==", "!=", "<", "<=", ">", ">=", "&&", "||", "*", "/", "%", "^", "pow",
+                    "index", "translate_point" -> 2..2
+                    "+", "-" -> 1..2
+                    "range" -> 2..3
+                    "search" -> 2..4
+                    "min", "max" -> 1..Int.MAX_VALUE
+                    else -> 0..Int.MAX_VALUE
+                }
+                require(operands in counts) { "$path: $op does not take $operands operands" }
+                for (i in 2 until node.size()) child(i)
+            }
+            else -> throw IllegalArgumentException("$path: unknown IR instruction $tag")
+        }
+    }
+}

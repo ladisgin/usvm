@@ -1,0 +1,312 @@
+package org.usvm.openscad
+
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.pow
+import kotlin.math.sqrt
+
+/** Scalar and finite aggregate operations shared by the paths of the OpenSCAD machine.
+ * Numbers follow OpenSCAD's binary64 semantics. Kotlin null represents undef.
+ */
+object ValueOperations {
+    // A range is a first-class [start : step : end] triple. It expands only during iteration.
+    private data class Range(val start: Double, val step: Double, val end: Double)
+
+    fun truth(value: Any?): Boolean = when (value) {
+        null -> false
+        is Boolean -> value
+        is Number -> value.toDouble() != 0.0
+        is String -> value.isNotEmpty()
+        is List<*> -> value.isNotEmpty()
+        else -> true
+    }
+
+    fun iterate(value: Any?): List<Any?> = when (value) {
+        null -> emptyList()
+        is List<*> -> value
+        is String -> codePoints(value)
+        is Range -> {
+            if (value.step == 0.0 || !value.step.isFinite()) emptyList()
+            else {
+                val intervals = (value.end - value.start) / value.step
+                if (intervals < 0 || intervals.isNaN()) emptyList()
+                else {
+                    // Preserve a final endpoint lost to binary64 rounding, e.g. [0:0.1:0.3].
+                    val count = floor(Math.nextUp(intervals)) + 1.0
+                    if (count > 100_000) throw UnsupportedOperationException("Range exceeds 100000 elements")
+                    List(count.toInt()) { value.start + it * value.step }
+                }
+            }
+        }
+        else -> listOf(value)
+    }
+
+    fun apply(name: String, args: List<Any?>): Any? {
+        val a = args.getOrNull(0)
+        val b = args.getOrNull(1)
+        return when (name) {
+            "==" -> equal(a, b)
+            "!=" -> !equal(a, b)
+            "<", ">", "<=", ">=" -> relation(name, a, b)
+            "!" -> !truth(a)
+            "&&" -> truth(a) && truth(b)
+            "||" -> truth(a) || truth(b)
+            "+" -> if (args.size == 1) a else add(a, b, subtract = false)
+            "-" -> if (args.size == 1) scale(a, -1.0) else add(a, b, subtract = true)
+            "*" -> multiply(a, b)
+            "/" -> divide(a, b)
+            "%" -> if (a is Number && b is Number) a.toDouble() % b.toDouble() else null
+            "^", "pow" -> if (a is Number && b is Number) a.toDouble().pow(b.toDouble()) else null
+            "index" -> index(a, b)
+            "translate_point" -> translatePoint(a, b)
+            "len" -> when (a) {
+                is String -> a.codePointCount(0, a.length).toDouble()
+                is List<*> -> a.size.toDouble()
+                else -> null
+            }
+            "range" -> makeRange(args)
+            "concat" -> args.flatMap { if (it is List<*>) it else listOf(it) }
+            "flatten1" -> (a as? List<*>)?.flatMap { if (it is List<*>) it else listOf(it) }
+            "str" -> args.joinToString("") { render(it) }
+            "is_undef" -> a == null
+            "is_num" -> a is Number && !a.toDouble().isNaN()
+            "is_string" -> a is String
+            "is_bool" -> a is Boolean
+            "is_list" -> a is List<*>
+            "min", "max" -> extremum(name, args)
+            "abs" -> (a as? Number)?.toDouble()?.let(::abs)
+            "floor" -> (a as? Number)?.toDouble()?.let(::floor)
+            "ceil" -> (a as? Number)?.toDouble()?.let(::ceil)
+            "round" -> (a as? Number)?.toDouble()?.let { x ->
+                // OpenSCAD rounds exact half-integers away from zero.
+                val magnitude = abs(x)
+                val integral = floor(magnitude)
+                Math.copySign(if (magnitude - integral >= 0.5) integral + 1 else integral, x)
+            }
+            "sqrt" -> (a as? Number)?.toDouble()?.let(::sqrt)
+            "norm" -> (a as? List<*>)?.let { dot(it, it) }?.let(::sqrt)
+            "sign" -> (a as? Number)?.toDouble()?.let { if (it > 0) 1.0 else if (it < 0) -1.0 else 0.0 }
+            "search" -> search(args)
+            else -> throw UnsupportedOperationException("Unknown OpenSCAD primitive '$name'")
+        }
+    }
+
+    /** Position of an observed 3D child in the supported translation-only geometry profile. */
+    private fun translatePoint(offset: Any?, point: Any?): List<Double> {
+        fun finiteVector(value: Any?, length: IntRange): List<Double> {
+            if (value !is List<*> || value.size !in length) {
+                throw UnsupportedOperationException("translate requires a finite vector of length $length")
+            }
+            return value.map {
+                (it as? Number)?.toDouble()?.takeIf(Double::isFinite)
+                    ?: throw UnsupportedOperationException("Non-numeric or non-finite translation")
+            }
+        }
+        val delta = finiteVector(offset, 2..3)
+        val child = finiteVector(point, 3..3)
+        return child.mapIndexed { axis, coordinate ->
+            (coordinate + (delta.getOrNull(axis) ?: 0.0)).takeIf(Double::isFinite)
+                ?: throw UnsupportedOperationException("Non-finite child position")
+        }
+    }
+
+    private fun makeRange(args: List<Any?>): Any? {
+        if (args.size !in 2..3 || args.any { it !is Number }) return null
+        val start = (args.first() as Number).toDouble()
+        val end = (args.last() as Number).toDouble()
+        if (args.size == 2) return Range(minOf(start, end), 1.0, maxOf(start, end))
+        return Range(start, (args[1] as Number).toDouble(), end)
+    }
+
+    private fun codePoints(s: String): List<String> = s.codePoints().toArray().map { String(Character.toChars(it)) }
+
+    private fun index(value: Any?, key: Any?): Any? {
+        val number = (key as? Number)?.toDouble() ?: return null
+        if (!number.isFinite()) return null
+        val i = number.toInt()
+        return when (value) {
+            is List<*> -> value.getOrNull(i)
+            is Range -> listOf(value.start, value.step, value.end).getOrNull(i)
+            is String -> codePoints(value).getOrNull(i)
+            else -> null
+        }
+    }
+
+    private fun equal(a: Any?, b: Any?): Boolean = when {
+        a is Number && b is Number -> a.toDouble() == b.toDouble()
+        a is List<*> && b is List<*> -> a.size == b.size && a.indices.all { equal(a[it], b[it]) }
+        else -> a == b
+    }
+
+    private fun relation(op: String, a: Any?, b: Any?): Boolean? {
+        if (a is Number && b is Number) {
+            val x = a.toDouble()
+            val y = b.toDouble()
+            return when (op) {
+                "<" -> x < y
+                ">" -> x > y
+                "<=" -> x <= y
+                else -> x >= y
+            }
+        }
+        val order = when {
+            a is Boolean && b is Boolean -> a.compareTo(b)
+            a is String && b is String -> compareCodePoints(a, b)
+            a is List<*> && b is List<*> -> {
+                for (i in 0 until minOf(a.size, b.size)) {
+                    val less = relation("<", a[i], b[i]) ?: return null
+                    val greater = relation("<", b[i], a[i]) ?: return null
+                    if (less || greater) return if (op == "<" || op == "<=") less else greater
+                }
+                a.size.compareTo(b.size)
+            }
+            else -> return null
+        }
+        return when (op) {
+            "<" -> order < 0
+            ">" -> order > 0
+            "<=" -> order <= 0
+            else -> order >= 0
+        }
+    }
+
+    private fun compareCodePoints(a: String, b: String): Int {
+        val x = a.codePoints().iterator()
+        val y = b.codePoints().iterator()
+        while (x.hasNext() && y.hasNext()) {
+            val comparison = x.nextInt().compareTo(y.nextInt())
+            if (comparison != 0) return comparison
+        }
+        return x.hasNext().compareTo(y.hasNext())
+    }
+
+    private fun add(a: Any?, b: Any?, subtract: Boolean): Any? = when {
+        a is Number && b is Number -> if (subtract) a.toDouble() - b.toDouble() else a.toDouble() + b.toDouble()
+        a is List<*> && b is List<*> -> a.zip(b) { x, y -> add(x, y, subtract) }
+        else -> null
+    }
+
+    private fun scale(value: Any?, scalar: Double): Any? = when (value) {
+        is Number -> value.toDouble() * scalar
+        is List<*> -> value.map { scale(it, scalar) }
+        else -> null
+    }
+
+    private fun divide(a: Any?, b: Any?): Any? = when {
+        a is Number && b is Number -> a.toDouble() / b.toDouble()
+        a is List<*> && b is Number -> a.map { divide(it, b) }
+        a is Number && b is List<*> -> b.map { divide(a, it) }
+        else -> null
+    }
+
+    private fun dot(a: List<*>, b: List<*>): Double? {
+        if (a.size != b.size) return null
+        var sum = 0.0
+        for (i in a.indices) {
+            val x = a[i] as? Number ?: return null
+            val y = b[i] as? Number ?: return null
+            sum += x.toDouble() * y.toDouble()
+        }
+        return sum
+    }
+
+    private fun multiply(a: Any?, b: Any?): Any? {
+        if (a is Number) return scale(b, a.toDouble())
+        if (b is Number) return scale(a, b.toDouble())
+        if (a !is List<*> || b !is List<*> || a.isEmpty() || b.isEmpty()) return null
+        val rows = if (a.first() is List<*>) a.map { it as? List<*> ?: return null } else listOf(a)
+        val columns = if (b.first() is List<*>) {
+            val matrix = b.map { it as? List<*> ?: return null }
+            if (matrix.any { it.size != matrix.first().size }) return null
+            matrix.first().indices.map { j -> matrix.map { it[j] } }
+        } else listOf(b)
+        val product = rows.map { row -> columns.map { col -> dot(row, col) ?: return null } }
+        return when {
+            a.first() !is List<*> && b.first() !is List<*> -> product.first().first()
+            a.first() !is List<*> -> product.first()
+            b.first() !is List<*> -> product.map { it.first() }
+            else -> product
+        }
+    }
+
+    private fun extremum(name: String, args: List<Any?>): Any? {
+        val values = if (args.size == 1 && args[0] is List<*>) args[0] as List<*>
+        else if (args.all { it is Number }) args else return null
+        var best = values.firstOrNull()
+        val op = if (name == "min") "<" else ">"
+        for (i in 1 until values.size) if (relation(op, values[i], best) == true) best = values[i]
+        return best
+    }
+
+    private fun search(args: List<Any?>): List<Any?>? {
+        val needle = args.getOrNull(0)
+        if (needle !is String && needle !is Number && needle !is List<*>) return null
+        val haystack = args.getOrNull(1)
+        val limit = (args.getOrNull(2) as? Number)?.toInt() ?: 1
+        val column = (args.getOrNull(3) as? Number)?.toInt() ?: 0
+        val values = when (haystack) {
+            is List<*> -> haystack
+            is String -> if (needle is String) codePoints(haystack) else emptyList()
+            else -> emptyList()
+        }
+        val needles = when (needle) {
+            is String -> codePoints(needle)
+            is List<*> -> needle
+            else -> listOf(needle)
+        }
+        val result = mutableListOf<Any?>()
+        for (key in needles) {
+            val matches = mutableListOf<Double>()
+            for ((i, entry) in values.withIndex()) {
+                val found = when {
+                    haystack is String && needle is String -> equal(key, entry)
+                    needle is String && haystack is List<*> -> {
+                        val row = entry as? List<*> ?: return emptyList()
+                        if (column !in row.indices) return emptyList()
+                        val text = row[column] as? String
+                        text != null && text.isNotEmpty() && key == index(text, 0)
+                    }
+                    column == 0 && equal(key, entry) -> true
+                    entry is List<*> && column in entry.indices -> equal(key, entry[column])
+                    else -> false
+                }
+                if (found) {
+                    matches.add(i.toDouble())
+                    if (limit > 0 && matches.size >= limit) break
+                }
+            }
+            if (needle !is String && needle !is List<*>) return matches
+            if (limit != 1) result.add(matches)
+            else if (matches.isNotEmpty()) result.add(matches.first())
+            else if (needle is List<*>) result.add(emptyList<Any?>())
+        }
+        return result
+    }
+
+    fun render(value: Any?): String = when (value) {
+        null -> "undef"
+        is List<*> -> value.joinToString(", ", "[", "]") { if (it is String) "\"$it\"" else render(it) }
+        is Range -> "[${render(value.start)} : ${render(value.step)} : ${render(value.end)}]"
+        is Number -> {
+            val n = value.toDouble()
+            when {
+                n.isNaN() -> "nan"
+                n == Double.POSITIVE_INFINITY -> "inf"
+                n == Double.NEGATIVE_INFINITY -> "-inf"
+                n == 0.0 -> "0"
+                else -> {
+                    val parts = String.format(Locale.ROOT, "%.6g", n).split('e')
+                    val mantissa = if ('.' in parts[0]) parts[0].trimEnd('0').trimEnd('.') else parts[0]
+                    when {
+                        parts.size == 1 -> mantissa
+                        parts[1].toInt() == -5 -> java.math.BigDecimal(parts.joinToString("e")).stripTrailingZeros().toPlainString()
+                        else -> mantissa + "e" + "%+d".format(Locale.ROOT, parts[1].toInt())
+                    }
+                }
+            }
+        }
+        else -> value.toString()
+    }
+}

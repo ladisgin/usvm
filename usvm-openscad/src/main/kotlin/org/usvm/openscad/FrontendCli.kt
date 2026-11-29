@@ -1,12 +1,38 @@
 package org.usvm.openscad
 
 import com.google.gson.Gson
+import com.google.gson.GsonBuilder
+import com.google.gson.JsonObject
+import com.google.gson.JsonParseException
+import com.google.gson.Strictness
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import kotlin.system.exitProcess
 
 fun main(args: Array<String>) {
-    if (args.firstOrNull() == "check-equal-return") {
+    if (args.firstOrNull() == "machine") {
+        if (args.size != 2) usage()
+        val input = File(args[1]).toPath()
+        val program = try {
+            Files.newBufferedReader(input).use {
+                GsonBuilder().setStrictness(Strictness.STRICT).create().fromJson(it, JsonObject::class.java)
+            } ?: throw JsonParseException("Expected an IR program")
+        } catch (error: IOException) {
+            System.err.println("Could not read $input: ${error.message}")
+            exitProcess(1)
+        } catch (error: JsonParseException) {
+            System.err.println("Invalid IR in $input: ${error.message}")
+            exitProcess(1)
+        }
+        val result = try {
+            CorpusMachine.analyze(program)
+        } catch (error: IllegalArgumentException) {
+            System.err.println("Invalid machine program in $input: ${error.message}")
+            exitProcess(1)
+        }
+        println(result)
+    } else if (args.firstOrNull() == "check-equal-return") {
         if (args.size != 8) usage()
         val first = domain(args[4], args[5])
         val second = domain(args[6], args[7])
@@ -21,6 +47,7 @@ fun main(args: Array<String>) {
 
 private fun usage(): Nothing {
     System.err.println("Usage: usvm-openscad <PEG revision> <AST JSON file>")
+    System.err.println("   or: usvm-openscad machine <finite-domain IR JSON file>")
     System.err.println("   or: usvm-openscad check-equal-return <PEG revision> <AST JSON file> " +
         "<function> <first min> <first max> <second min> <second max>")
     exitProcess(2)

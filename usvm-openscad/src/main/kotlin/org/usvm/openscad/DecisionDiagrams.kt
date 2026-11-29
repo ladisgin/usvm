@@ -1,0 +1,192 @@
+package org.usvm.openscad
+
+import java.math.BigInteger
+import java.util.ArrayDeque
+
+internal class DiagramBudgetExceeded(message: String) : RuntimeException(message)
+
+/**
+ * Reduced ordered multi-valued decision diagrams over finite input domains. A branch at
+ * axis i has one edge per input choice; children depend only on axes greater than i.
+ * Identical subgraphs have one handle and a branch with identical children disappears.
+ * Terminals may hold any immutable machine value. Path predicates have Boolean leaves.
+ */
+internal class DecisionDiagrams(domainSizes: List<Int>, private val maxNodes: Int) {
+    private val sizes = domainSizes.toList()
+    private sealed interface Node
+    private data class Leaf(val value: Any?) : Node
+    private data class Branch(val axis: Int, val children: List<Int>) : Node
+
+    private val nodes = mutableListOf<Node>()
+    private val unique = HashMap<Node, Int>()
+    val nodeCount: Int get() = nodes.size
+
+    init {
+        require(sizes.all { it > 0 }) { "A decision-diagram axis needs at least one choice" }
+        require(maxNodes > 0) { "maxNodes must be positive" }
+    }
+
+    private fun intern(node: Node): Int = unique.getOrPut(node) {
+        if (nodeCount >= maxNodes) throw DiagramBudgetExceeded("Decision diagram exceeds $maxNodes nodes")
+        nodes.add(node)
+        nodes.lastIndex
+    }
+
+    fun constant(value: Any?): Int = intern(Leaf(value))
+
+    private fun branch(axis: Int, edges: List<Int>): Int {
+        val first = edges.first()
+        return if (edges.all { it == first }) first else intern(Branch(axis, edges))
+    }
+
+    fun variable(axis: Int, choices: List<Any?>): Int {
+        require(axis in sizes.indices && choices.size == sizes[axis]) { "Wrong choices for axis $axis" }
+        return branch(axis, choices.map(::constant))
+    }
+
+    /** Invoke the primitive only on reachable terminal tuples. Outside the path its value is undef. */
+    fun lift(path: Int, args: List<Int>, op: (List<Any?>) -> Any?): Int =
+        applyOn(path, args, outside = null, op = op)
+
+    fun truth(path: Int, value: Int): Int {
+        val node = nodes[value]
+        if (node is Leaf) return if (ValueOperations.truth(node.value)) path else constant(false)
+        return applyOn(path, listOf(value), outside = false) { ValueOperations.truth(it.single()) }
+    }
+
+    fun and(left: Int, right: Int): Int = if (left == right) left else truth(left, right)
+
+    fun negate(path: Int): Int =
+        applyOn(constant(true), listOf(path), outside = false) { !ValueOperations.truth(it.single()) }
+
+    private data class Frame(
+        val tuple: List<Int>,
+        val axis: Int,
+        val results: MutableList<Int> = mutableListOf(),
+    )
+
+    /** Apply with a local computed table. Each distinct tuple of cofactors is visited once.
+     * Both traversals use explicit stacks so the number of symbolic inputs does not bound
+     * the JVM call stack. The first component is a Boolean guard, including at terminals.
+     */
+    private fun applyOn(path: Int, args: List<Int>, outside: Any?, op: (List<Any?>) -> Any?): Int {
+        val memo = HashMap<List<Int>, Int>()
+        val frames = ArrayDeque<Frame>()
+        var tuple = listOf(path) + args
+        while (true) {
+            var result = memo[tuple]
+            if (result == null) {
+                if (memo.size.toLong() + frames.size >= maxNodes) {
+                    throw DiagramBudgetExceeded("Decision diagram operation exceeds $maxNodes distinct subproblems")
+                }
+                val guard = nodes[tuple.first()]
+                if (guard is Leaf && !ValueOperations.truth(guard.value)) {
+                    result = constant(outside)
+                } else {
+                    val axis = tuple.minOf { (nodes[it] as? Branch)?.axis ?: sizes.size }
+                    if (axis == sizes.size) {
+                        val values = args.indices.map { (nodes[tuple[it + 1]] as Leaf).value }
+                        result = constant(op(values))
+                    } else {
+                        frames.addLast(Frame(tuple, axis))
+                    }
+                }
+                if (result != null) memo[tuple] = result
+            }
+            while (result != null) {
+                if (frames.isEmpty()) return result
+                val parent = frames.last
+                parent.results.add(result)
+                if (parent.results.size < sizes[parent.axis]) break
+                frames.removeLast()
+                result = branch(parent.axis, parent.results)
+                memo[parent.tuple] = result
+            }
+            val frame = frames.last
+            val choice = frame.results.size
+            tuple = frame.tuple.map { handle ->
+                val node = nodes[handle]
+                if (node is Branch && node.axis == frame.axis) node.children[choice] else handle
+            }
+        }
+    }
+
+    fun evaluate(node: Int, model: IntArray): Any? {
+        require(model.size == sizes.size)
+        var current = nodes[node]
+        while (current is Branch) current = nodes[current.children[model[current.axis]]]
+        return (current as Leaf).value
+    }
+
+    /** The first satisfying assignment in input order. Skipped axes can take any value. */
+    fun witness(path: Int): IntArray? {
+        val no = unique[Leaf(false)]
+        if (path == no) return null
+        val model = IntArray(sizes.size)
+        var current = nodes[path]
+        while (current is Branch) {
+            val choice = current.children.indexOfFirst { it != no }
+            model[current.axis] = choice
+            current = nodes[current.children[choice]]
+        }
+        check((current as Leaf).value == true) { "Expected a Boolean path" }
+        return model
+    }
+
+    // A product tree avoids storing a growing BigInteger suffix for every skipped axis.
+    private val products: Array<BigInteger> by lazy {
+        val tree = Array(2 * sizes.size) { BigInteger.ONE }
+        for (i in sizes.indices) tree[sizes.size + i] = sizes[i].toBigInteger()
+        for (i in sizes.size - 1 downTo 1) tree[i] = tree[2 * i] * tree[2 * i + 1]
+        tree
+    }
+    private val counts = HashMap<Int, BigInteger>()
+
+    private fun skipped(start: Int, end: Int): BigInteger {
+        var total = BigInteger.ONE
+        var left = start + sizes.size
+        var right = end + sizes.size
+        while (left < right) {
+            if (left % 2 == 1) total *= products[left++]
+            if (right % 2 == 1) total *= products[--right]
+            left /= 2
+            right /= 2
+        }
+        return total
+    }
+
+    /** Counts input assignments rather than leaves. Reduced diagrams may skip many axes. */
+    fun cardinality(path: Int): BigInteger {
+        fun axisOf(handle: Int) = (nodes[handle] as? Branch)?.axis ?: sizes.size
+
+        val pending = ArrayDeque<Int>().apply { addLast(path) }
+        while (pending.isNotEmpty()) {
+            val handle = pending.last
+            if (counts.containsKey(handle)) {
+                pending.removeLast()
+                continue
+            }
+            when (val node = nodes[handle]) {
+                is Leaf -> counts[handle] = when (node.value) {
+                    true -> BigInteger.ONE
+                    false -> BigInteger.ZERO
+                    else -> error("Expected a Boolean path")
+                }
+                is Branch -> {
+                    val missing = node.children.filterNot(counts::containsKey)
+                    if (missing.isNotEmpty()) {
+                        missing.distinct().forEach(pending::addLast)
+                        continue
+                    }
+                    var total = BigInteger.ZERO
+                    for (child in node.children) {
+                        total += skipped(node.axis + 1, axisOf(child)) * counts.getValue(child)
+                    }
+                    counts[handle] = total
+                }
+            }
+            pending.removeLast()
+        }
+        return skipped(0, axisOf(path)) * counts.getValue(path)
+    }
+}

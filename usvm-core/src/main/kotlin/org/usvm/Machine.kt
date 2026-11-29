@@ -36,66 +36,84 @@ abstract class UMachine<State : UState<*, *, *, *, *, State>> : AutoCloseable {
         isStateTerminated: (State) -> Boolean,
         stopStrategy: StopStrategy = StopStrategy { false }
     ) {
-        logger.debug().bracket("$this.run($interpreter, ${pathSelector::class.simpleName})") {
-            observer.onMachineStarted()
-            try {
-                while (!pathSelector.isEmpty() && !stopStrategy.shouldStop()) {
-                    val state = pathSelector.peek()
-                    observer.onStatePeeked(state)
-
-                    val (forkedStates, stateAlive) = try {
-                        interpreter.step(state)
-                    } catch (e: Throwable) {
-                        if (options.throwExceptionOnStepFailure) {
-                            throw e
-                        }
-
-                        logger.error(e) { "Step failed" }
-                        observer.onState(state, forks = emptySequence())
-                        pathSelector.remove(state)
-                        observer.onStateTerminated(state, stateReachable = false)
-                        continue
-                    }
-
-                    observer.onState(state, forkedStates)
-
-                    val originalStateAlive = stateAlive && !isStateTerminated(state)
-                    val aliveForkedStates = mutableListOf<State>()
-                    for (forkedState in forkedStates) {
-                        if (!isStateTerminated(forkedState)) {
-                            aliveForkedStates.add(forkedState)
-                        } else {
-                            // TODO: distinguish between states terminated by exception (runtime or user) and
-                            //  those which just exited
-                            if (forkedState.isSat()) {
-                                observer.onStateTerminated(forkedState, stateReachable = true)
-                            }
-                        }
-                    }
-
-                    if (originalStateAlive) {
-                        pathSelector.update(state)
-                    } else {
-                        pathSelector.remove(state)
-                        if (state.isSat()) {
-                            observer.onStateTerminated(state, stateReachable = stateAlive)
-                        }
-                    }
-
-                    if (aliveForkedStates.isNotEmpty()) {
-                        pathSelector.add(aliveForkedStates)
-                    }
-                }
-            } finally {
-                observer.onMachineStopped()
-            }
-
-            if (!pathSelector.isEmpty()) {
-                val stopReason = stopStrategy.stopReason()
-                logger.debug { stopReason }
-            }
-        }
+        runSymbolicMachine(
+            interpreter, pathSelector, observer, isStateTerminated,
+            isStateSatisfiable = { it.isSat() },
+            stopStrategy = stopStrategy,
+            throwExceptionOnStepFailure = options.throwExceptionOnStepFailure,
+        )
     }
 
     override fun toString(): String = this::class.simpleName?:"<empty>"
+}
+
+/** Shared exploration loop. Each backend supplies the satisfiability check for its path conditions. */
+fun <State> runSymbolicMachine(
+    interpreter: UInterpreter<State>,
+    pathSelector: UPathSelector<State>,
+    observer: UMachineObserver<State>,
+    isStateTerminated: (State) -> Boolean,
+    isStateSatisfiable: (State) -> Boolean,
+    stopStrategy: StopStrategy = StopStrategy { false },
+    throwExceptionOnStepFailure: Boolean = true,
+) {
+    logger.debug().bracket("runSymbolicMachine($interpreter, ${pathSelector::class.simpleName})") {
+        observer.onMachineStarted()
+        try {
+            while (!pathSelector.isEmpty() && !stopStrategy.shouldStop()) {
+                val state = pathSelector.peek()
+                observer.onStatePeeked(state)
+
+                val (forkedStates, stateAlive) = try {
+                    interpreter.step(state)
+                } catch (e: Throwable) {
+                    if (throwExceptionOnStepFailure) {
+                        throw e
+                    }
+
+                    logger.error(e) { "Step failed" }
+                    observer.onState(state, forks = emptySequence())
+                    pathSelector.remove(state)
+                    observer.onStateTerminated(state, stateReachable = false)
+                    continue
+                }
+
+                observer.onState(state, forkedStates)
+
+                val originalStateAlive = stateAlive && !isStateTerminated(state)
+                val aliveForkedStates = mutableListOf<State>()
+                for (forkedState in forkedStates) {
+                    if (!isStateTerminated(forkedState)) {
+                        aliveForkedStates.add(forkedState)
+                    } else {
+                        // TODO: distinguish between states terminated by exception (runtime or user) and
+                        //  those which just exited
+                        if (isStateSatisfiable(forkedState)) {
+                            observer.onStateTerminated(forkedState, stateReachable = true)
+                        }
+                    }
+                }
+
+                if (originalStateAlive) {
+                    pathSelector.update(state)
+                } else {
+                    pathSelector.remove(state)
+                    if (isStateSatisfiable(state)) {
+                        observer.onStateTerminated(state, stateReachable = stateAlive)
+                    }
+                }
+
+                if (aliveForkedStates.isNotEmpty()) {
+                    pathSelector.add(aliveForkedStates)
+                }
+            }
+        } finally {
+            observer.onMachineStopped()
+        }
+
+        if (!pathSelector.isEmpty()) {
+            val stopReason = stopStrategy.stopReason()
+            logger.debug { stopReason }
+        }
+    }
 }
