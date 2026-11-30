@@ -1,0 +1,353 @@
+"""Measure regularized OpenSCAD solids with the native final-render backend."""
+import argparse
+from collections import Counter
+import json
+import math
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def _number(value):
+    try:
+        valid = type(value) in (float, int) and math.isfinite(value)
+    except OverflowError:
+        valid = False
+    if not valid:
+        raise ValueError("Expected a finite number representable as a double")
+    return value
+
+
+def _dimension(q):
+    if q["kind"] == "volume":
+        return 3
+    if q["kind"] in ("empty", "nonempty"):
+        return q["dimension"]
+    if q["kind"] == "all":
+        return _dimension(q["checks"][0])
+    return len(q["min"])
+
+
+def validate_query(query):
+    if not isinstance(query, dict):
+        raise ValueError("Geometry query must be an object")
+    q = dict(query)
+    kind = q.get("kind")
+    if kind == "all":
+        if set(q) != {"kind", "checks"} or not isinstance(q["checks"], list) or not q["checks"]:
+            raise ValueError("all requires a nonempty checks array")
+        q["checks"] = [validate_query(check) for check in q["checks"]]
+        if len({_dimension(check) for check in q["checks"]}) != 1:
+            raise ValueError("all checks must use the same model dimension")
+    elif kind in ("empty", "nonempty"):
+        if set(q) != {"kind", "dimension"} or type(q["dimension"]) is not int or q["dimension"] not in (2, 3):
+            raise ValueError("empty and nonempty require dimension 2 or 3")
+    elif kind == "volume":
+        if set(q) != {"kind", "min", "max"} or not 0 <= _number(q["min"]) <= _number(q["max"]):
+            raise ValueError("volume requires an inclusive nonnegative min/max interval")
+    elif kind in ("bounds", "disjoint_box", "contains_box"):
+        if kind == "bounds":
+            if _number(q.setdefault("tolerance", 0)) < 0:
+                raise ValueError("bounds tolerance must be nonnegative")
+        fields = {"kind", "min", "max"} | ({"tolerance"} if kind == "bounds" else set())
+        if set(q) != fields or not all(isinstance(q[k], list) for k in ("min", "max")):
+            raise ValueError("Expected min and max coordinate arrays")
+        lo, hi = q["min"], q["max"]
+        if len(lo) != len(hi) or len(lo) not in ((2, 3) if kind == "bounds" else (3,)):
+            raise ValueError("bounds accepts 2D/3D coordinates and box checks require 3D")
+        for v in lo + hi:
+            if kind != "bounds" or v is not None:
+                _number(v)
+        if kind == "bounds":
+            if all(v is None for v in lo + hi) or any(a is not None and b is not None and a > b for a, b in zip(lo, hi)):
+                raise ValueError("bounds requires at least one coordinate and ordered endpoints")
+        elif any(a >= b or not math.isfinite(b - a) for a, b in zip(lo, hi)):
+            raise ValueError("box must have finite positive side lengths")
+    else:
+        raise ValueError(f"Unknown geometry query kind {kind!r}")
+    return q
+
+
+class _WrongDimension(ValueError):
+    pass
+
+
+def _render(source, output, *, env, deadline, definitions=(), fmt=None, nef=False):
+    args = ["openscad"]
+    if fmt:
+        args.extend(["--export-format", fmt])
+    for definition in definitions:
+        args.extend(["-D", definition])
+    args.extend(["-o", str(output), str(source)])
+    run = subprocess.run(args, cwd=source.parent, env=env, capture_output=True, text=True,
+                         errors="replace", timeout=max(0, deadline - time.monotonic()))
+    log = run.stderr.splitlines()
+    # 2021.01 also returns success after evaluation and CGAL errors. Only
+    # permit the known Nef contact warning and harmless assignment overrides.
+    for line in log:
+        if re.match(r"(?:ERROR:|WARNING:|EXPORT-(?:WARNING|ERROR):|CGAL (?:error|warning):|Can't open|Can't parse)", line, re.I):
+            if line.startswith("WARNING:") and " was overwritten in file " in line:
+                continue
+            if nef and line.startswith("WARNING: Object may not be a valid 2-manifold"):
+                continue
+            raise ValueError(line[:1500])
+    if run.returncode == 1 and log:
+        if log[-1] == "Current top level object is empty.":
+            return "empty"
+        if re.fullmatch(r"Current top level object is not a [23]D object\.", log[-1]):
+            raise _WrongDimension(log[-1])
+    if run.returncode != 0:
+        raise ValueError("OpenSCAD failed: " + "\n".join(log[-8:])[:1500])
+    if nef and "Not a CGALNefPoly. Add some CSG ops?" in log:
+        return "polyset"
+    if not output.is_file() or not output.stat().st_size:
+        raise ValueError("OpenSCAD produced no geometry artifact")
+    return "nonmanifold" if nef and any(re.fullmatch(r"\s*Simple:\s+no\s*", line) for line in log) else "ok"
+
+
+def _mesh(path):
+    """Decode native binary STL and validate its closed oriented boundary."""
+    triangles = []
+    edges = Counter()
+    with path.open("rb") as stream:
+        header = stream.read(84)
+        if len(header) != 84:
+            raise ValueError("Truncated binary STL header")
+        count, = struct.unpack_from("<I", header, 80)
+        if path.stat().st_size != 84 + count * 50 or not count:
+            raise ValueError("Invalid binary STL triangle count")
+        for _ in range(count):
+            xyz = struct.unpack("<12x9f2x", stream.read(50))
+            if not all(map(math.isfinite, xyz)):
+                raise ValueError("Nonfinite STL vertex")
+            a, b, c = xyz[:3], xyz[3:6], xyz[6:]
+            if len({a, b, c}) != 3:
+                raise ValueError("Collapsed STL triangle")
+            triangles.append((a, b, c))
+            edges.update(((a, b), (b, c), (c, a)))
+    if any(n != 1 or edges[(b, a)] != 1 for (a, b), n in edges.items()):
+        raise ValueError("STL is not a closed oriented manifold")
+    return triangles
+
+
+def _volume(triangles):
+    origin = triangles[0][0]
+    def tetrahedron(triangle):
+        (ax, ay, az), (bx, by, bz), (cx, cy, cz) = (
+            tuple(x - o for x, o in zip(vertex, origin)) for vertex in triangle)
+        return ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)
+    v = abs(math.fsum(map(tetrahedron, triangles))) / 6
+    if not math.isfinite(v) or v == 0:
+        raise ValueError("Degenerate or nonfinite STL volume")
+    return v
+
+
+def _dxf_vertices(path):
+    lines = path.read_text().splitlines()
+    if len(lines) % 2:
+        raise ValueError("Malformed DXF group pairs")
+    pairs = [(int(k), v.strip()) for k, v in zip(lines[::2], lines[1::2])]
+    vertices = []
+    in_entities = False
+    for i, (group, value) in enumerate(pairs):
+        if (group, value) == (2, "ENTITIES"):
+            in_entities = True
+        elif in_entities and group == 0:
+            if value == "ENDSEC":
+                break
+            if value != "LINE":
+                raise ValueError(f"Unsupported DXF entity {value}")
+            fields = {}
+            j = i + 1
+            while j < len(pairs) and pairs[j][0] != 0:
+                k, v = pairs[j]
+                fields[k] = v
+                j += 1
+            for x, y in ((10, 20), (11, 21)):
+                if x not in fields or y not in fields:
+                    raise ValueError("Incomplete DXF line")
+                vertices.append((_number(float(fields[x])), _number(float(fields[y]))))
+    if not in_entities:
+        raise ValueError("Missing DXF entities section")
+    return vertices
+
+
+def _nef(path):
+    """Read native homogeneous vertices and the marks of CGAL volume cells."""
+    with path.open() as f:
+        if f.readline().strip() != "Selective Nef Complex" or f.readline().strip() != "standard":
+            raise ValueError("Unsupported CGAL Nef representation")
+        counts = {}
+        for field in ("vertices", "halfedges", "facets", "volumes", "shalfedges", "shalfloops", "sfaces"):
+            name, count = f.readline().split()
+            if name != field:
+                raise ValueError("Malformed CGAL Nef header")
+            counts[name] = int(count)
+        vertices = []
+        for _ in range(counts["vertices"]):
+            coords = f.readline().partition("|")[2].partition("}")[0].split()
+            if len(coords) != 4:
+                raise ValueError("Malformed homogeneous vertex")
+            x, y, z, w = map(int, coords)
+            if not w:
+                raise ValueError("Unbounded Nef vertex")
+            vertices.append(tuple(_number(v / w) for v in (x, y, z)))
+        for _ in range(counts["halfedges"] + counts["facets"]):
+            if not f.readline():
+                raise ValueError("Truncated Nef boundary")
+        marks = []
+        for _ in range(counts["volumes"]):
+            mark = f.readline().rpartition("}")[2].strip()
+            if mark not in ("0", "1"):
+                raise ValueError("Malformed Nef volume mark")
+            marks.append(mark)
+        if not marks or marks[0] != "0":
+            raise ValueError("Missing unbounded exterior in native Nef")
+        return "1" in marks, vertices
+
+
+def observe(source, query, *, libraries=(), definitions=(), timeout=60):
+    q = validate_query(query)
+    if _number(timeout) <= 0:
+        raise ValueError("Geometry timeout must be positive")
+    source = Path(source).resolve(strict=True)
+    paths = [str(Path(root).resolve(strict=True)) for root in libraries]
+    if os.environ.get("OPENSCADPATH"):
+        paths.append(os.environ["OPENSCADPATH"])
+    settings = {"env": os.environ | {"OPENSCADPATH": os.pathsep.join(paths), "LC_ALL": "C"},
+                "deadline": time.monotonic() + timeout}
+    definitions = tuple(definitions)
+    with tempfile.TemporaryDirectory(prefix="usvm-geometry-") as tmp:
+        work = Path(tmp)
+        native = work / "shape.nef3"
+        mesh_path = work / "shape.stl"
+        mesh = None
+        if _dimension(q) == 2:
+            drawing = work / "shape.dxf"
+            try:
+                result = _render(source, drawing, definitions=definitions, **settings)
+            except _WrongDimension:
+                # The DXF exporter labels all empty shapes "not a 2D object".
+                # A second exporter distinguishes a 3D solid from an empty set.
+                if _render(source, mesh_path, fmt="binstl", definitions=definitions, **settings) != "empty":
+                    raise
+                result = "empty"
+            points = _dxf_vertices(drawing) if result != "empty" else []
+        else:
+            result = _render(source, native, definitions=definitions, nef=True, **settings)
+            points = []
+            if result == "polyset":
+                # A single primitive is a PolySet in 2021.01. Its Nef exporter
+                # emits an empty file, so preserve the native triangulation.
+                _render(source, mesh_path, fmt="binstl", definitions=definitions, **settings)
+                _mesh(mesh_path)
+                # Verify the mesh forms a CGAL solid as well. Edge incidence
+                # alone cannot detect an intersecting or inverted polyhedron.
+                wrapper = work / "normalize.scad"
+                wrapper.write_text('union(){import("shape.stl");import("shape.stl");}\n')
+                result = _render(wrapper, native, nef=True, **settings)
+                if result == "polyset":
+                    raise ValueError("Could not convert the primitive mesh into a CGAL solid")
+            if result != "empty":
+                interior, points = _nef(native)
+                if not interior:
+                    points = []
+                elif result == "nonmanifold":
+                    raise ValueError("Nonmanifold Nef")
+        box_index = 0
+        def measure(check):
+            nonlocal mesh, box_index
+            kind = check["kind"]
+            if kind == "all":
+                children = [measure(item) for item in check["checks"]]
+                return {"kind": kind, "passed": all(c["passed"] for c in children), "checks": children}
+            if kind in ("empty", "nonempty"):
+                return {"kind": kind, "passed": bool(points) == (kind == "nonempty"), "empty": not points}
+            if kind == "bounds":
+                low = [min(col) for col in zip(*points)] if points else None
+                high = [max(col) for col in zip(*points)] if points else None
+                passed = bool(points) and all(
+                    target is None or abs(actual - target) <= check["tolerance"]
+                    for expected, measured in ((check["min"], low), (check["max"], high))
+                    for target, actual in zip(expected, measured))
+                return {"kind": kind, "passed": passed, "min": low, "max": high}
+            if kind == "volume":
+                if points and mesh is None:
+                    wrapper = work / "measure-volume.scad"
+                    wrapper.write_text('import("shape.nef3");\n')
+                    _render(wrapper, mesh_path, fmt="binstl", **settings)
+                    mesh = _mesh(mesh_path)
+                value = _volume(mesh) if points else 0
+                return {"kind": kind, "passed": check["min"] <= value <= check["max"], "volume": value}
+            interior = False
+            if points:
+                box_index += 1
+                wrapper = work / f"probe-{box_index}.scad"
+                output = wrapper.with_suffix(".nef3")
+                sizes = [b - a for a, b in zip(check["min"], check["max"])]
+                # Apply the transform to a CGAL unit solid. Converting cube(sizes)
+                # to Nef afterwards can snap a narrow positive side to zero.
+                box_source = work / f"box-{box_index}.scad"
+                box_nef = box_source.with_suffix(".nef3")
+                # Anchor each face at its input coordinate. Using min + size
+                # for the far face does not round-trip for decimal endpoints.
+                reach = [2.0 * size for size in sizes]
+                if not all(map(math.isfinite, reach)):
+                    raise ValueError("Probe box exceeds representable dimensions")
+                forward = f'translate({json.dumps(check["min"])}) scale({json.dumps(reach)}) unit();'
+                backward = (f'translate({json.dumps(check["max"])}) scale({json.dumps(reach)}) '
+                            'translate([-1,-1,-1]) unit();')
+                box_source.write_text('module unit(){union(){cube();cube();}}\n'
+                                      f'intersection(){{{forward}{backward}}}\n')
+                if _render(box_source, box_nef, nef=True, **settings) != "ok":
+                    raise ValueError("CGAL could not represent the probe box")
+                has_interior, corners = _nef(box_nef)
+                if (not has_interior or not corners or
+                        any(min(col) != a or max(col) != b for col, a, b in
+                            zip(zip(*corners), check["min"], check["max"]))):
+                    raise ValueError("CGAL could not preserve the probe box extents")
+                box = f'import("{box_nef.name}");'
+                solid = f'import("{native.name}");'
+                expr = f"intersection(){{{solid}{box}}}" if kind == "disjoint_box" else f"difference(){{{box}{solid}}}"
+                wrapper.write_text(expr + "\n")
+                status = _render(wrapper, output, nef=True, **settings)
+                if status == "polyset":
+                    raise ValueError("Box Boolean produced no Nef complex")
+                interior = status != "empty" and _nef(output)[0]
+            elif kind == "contains_box":
+                interior = True
+            return {"kind": kind, "passed": not interior, "residual_has_interior": interior}
+        observation = measure(q)
+        if time.monotonic() > settings["deadline"]:
+            raise subprocess.TimeoutExpired("geometry measurement", timeout)
+        return observation
+
+
+def _unique_fields(pairs):
+    result = {}
+    for name, value in pairs:
+        if name in result:
+            raise ValueError(f"Duplicate query field {name}")
+        result[name] = value
+    return result
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser()
+    cli.add_argument("source", type=Path)
+    cli.add_argument("query", help="Geometry query as inline JSON")
+    cli.add_argument("--timeout", type=float, default=60)
+    args = cli.parse_args()
+    try:
+        result = observe(args.source, json.loads(args.query, object_pairs_hook=_unique_fields), timeout=args.timeout)
+        print(json.dumps(result, allow_nan=False))
+    except subprocess.TimeoutExpired as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(3)
+    except (ValueError, OSError, OverflowError) as exc:
+        sys.exit(str(exc))

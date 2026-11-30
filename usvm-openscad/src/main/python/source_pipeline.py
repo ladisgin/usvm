@@ -1,13 +1,16 @@
 """Inspect OpenSCAD sources or search a finite input domain and confirm violations."""
 import argparse
+import itertools
 import json
 import math
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 
 class InputError(ValueError):
@@ -134,8 +137,13 @@ def make_parser():
     mode.add_argument("--function", metavar="NAME", help="check assertions while evaluating a function")
     mode.add_argument("--module", metavar="NAME", help="check assertions while invoking a module")
     mode.add_argument("--contract", metavar="NAME", help="require a named function to return true")
+    analyze.add_argument("--geometry", metavar="JSON|@FILE", help="check a property of the final rendered geometry")
+    analyze.add_argument("--geometry-engine", choices=("symbolic", "native"),
+                         help="construct symbolic CSG (default), or render each input with OpenSCAD")
     analyze.add_argument("--inputs", metavar="JSON|@FILE",
                          help='finite choices, e.g. \'{"x":[1,2],"y":{"min":1,"max":10}}\'')
+    analyze.add_argument("--max-geometry-evaluations", type=positive_int,
+                         help="maximum distinct symbolic geometry observations (default: 512)")
     analyze.add_argument("--max-steps", type=positive_int)
     analyze.add_argument("--max-nodes", type=positive_int)
     analyze.add_argument("--max-call-depth", type=positive_int)
@@ -151,10 +159,90 @@ def run_machine(program, timeout):
     with tempfile.TemporaryDirectory(prefix="usvm-scad-") as tmp:
         file = Path(tmp) / "model.json"
         file.write_text(json.dumps(program, allow_nan=False, separators=(",", ":")), encoding="utf-8")
-        result = subprocess.run([exe, "machine", file], capture_output=True, text=True, timeout=timeout)
+        env = os.environ | {"USVM_OPENSCAD_GEOMETRY_KERNEL": str(Path(__file__).with_name("geometry_kernel.py").resolve()),
+                            "USVM_OPENSCAD_PYTHON": sys.executable, "USVM_OPENSCAD_GEOMETRY_TIMEOUT": str(timeout)}
+        with subprocess.Popen([exe, "machine", file], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, env=env, start_new_session=os.name == "posix") as result:
+            try:
+                stdout, stderr = result.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                if os.name == "posix":
+                    try:
+                        os.killpg(result.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                else:
+                    result.kill()
+                result.communicate()
+                raise
     if result.returncode:
-        raise InputError("Machine rejected the program: " + (result.stderr.strip() or str(result.returncode)))
-    return json.loads(result.stdout)
+        raise InputError("Machine rejected the program: " + (stderr.strip() or str(result.returncode)))
+    return json.loads(stdout)
+
+
+def read_json_argument(value):
+    text = Path(value[1:]).read_text(encoding="utf-8") if value.startswith("@") else value
+    return json.loads(text, object_pairs_hook=distinct_keys)
+
+
+class GeometryEntry:
+    """Render the original translation unit, or call one exported module in isolation."""
+
+    def __init__(self, source, libraries, module, domains):
+        from peg_machine import SourceProject, library_paths
+        from source_replay import _identifier
+
+        self.source = source
+        self.libraries = library_paths(source, libraries)
+        self.module = _identifier(module) if module is not None else None
+        for name in domains:
+            if _identifier(name).startswith("$"):
+                raise InputError("Input names must be ordinary OpenSCAD parameter names")
+        if module is not None:
+            project = SourceProject(source, libraries)
+            owner = project.scope(project.root).resolve("module", module)
+            if owner is None:
+                raise InputError(f"No visible module {module} in {source}")
+            node = project.node(owner.symbols["module", module])
+            unknown = domains.keys() - {p.name.name for p in node.parameters}
+            if unknown:
+                raise InputError(f"Unknown parameter(s) for {module}: {', '.join(sorted(unknown))}")
+            self.source = owner.path
+            if any(c in str(self.source) for c in ">\r\n"):
+                raise InputError("Source path cannot be represented in a use directive")
+
+    def observe(self, inputs, query, timeout):
+        from geometry_kernel import observe
+        from source_replay import _literal
+
+        bindings = [f"{key}={_literal(value)}" for key, value in inputs.items()]
+        if self.module is None:
+            return observe(self.source, query, libraries=self.libraries, definitions=bindings, timeout=timeout)
+        with tempfile.TemporaryDirectory(prefix="usvm-scad-entry-") as tmp:
+            wrapper = Path(tmp) / "entry.scad"
+            wrapper.write_text(f"use <{self.source}>\n{self.module}({','.join(bindings)});\n", encoding="utf-8")
+            return observe(wrapper, query, libraries=self.libraries, timeout=timeout)
+
+
+def enumerate_geometry(report, entry, domains, query, limit, timeout):
+    deadline = time.monotonic() + timeout
+    metrics = {"configurationsChecked": 0, "domainSize": math.prod(map(len, domains.values()))}
+    report["metrics"] = metrics
+    for index, values in enumerate(itertools.product(*domains.values())):
+        inputs = dict(zip(domains, values))
+        remaining = deadline - time.monotonic()
+        if index >= limit or remaining <= 0:
+            return {**report, "status": "budget_exhausted", "reason": "Native geometry search limit"}, 3
+        try:
+            measurement = entry.observe(inputs, query, remaining)
+        except subprocess.TimeoutExpired:
+            return {**report, "status": "budget_exhausted", "inputs": inputs, "reason": "Native geometry timeout"}, 3
+        except (OSError, ValueError, RuntimeError, OverflowError, subprocess.SubprocessError) as error:
+            return {**report, "status": "inconclusive", "inputs": inputs, "reason": str(error)}, 3
+        metrics["configurationsChecked"] += 1
+        if not measurement["passed"]:
+            return {**report, "status": "confirmed", "inputs": inputs, "observation": measurement}, 1
+    return {**report, "status": "no_violation"}, 0
 
 
 def execute(args):
@@ -175,14 +263,31 @@ def execute(args):
         specs = slider_domains(source) if mode == "model" else {}
         domain_source = "customizer" if specs else "defaults"
     else:
-        text = Path(args.inputs[1:]).read_text(encoding="utf-8") if args.inputs.startswith("@") else args.inputs
-        specs = json.loads(text, object_pairs_hook=distinct_keys)
+        specs = read_json_argument(args.inputs)
         domain_source = "explicit"
     domains = finite_domains(specs, args.max_nodes or 150_000)
     report = {"source": str(source), "mode": mode, "entry": target.get(mode),
               "inputDomains": specs, "domainSource": domain_source}
-    program = compile_source(source, domains, libraries=roots, **target)
+    geometry = None
+    if args.max_geometry_evaluations and (args.geometry is None or args.geometry_engine == "native"):
+        raise InputError("--max-geometry-evaluations requires symbolic geometry")
+    if args.geometry_engine and args.geometry is None:
+        raise InputError("--geometry-engine requires --geometry")
+    if args.geometry is not None:
+        from geometry_kernel import validate_query
+        if mode not in ("model", "module"):
+            raise InputError("--geometry requires a model or --module")
+        geometry = validate_query(read_json_argument(args.geometry))
+        engine = args.geometry_engine or "symbolic"
+        report.update(geometry=geometry, geometryEngine=engine)
+        if engine == "native":
+            if args.max_call_depth is not None:
+                raise InputError("--max-call-depth applies to symbolic execution")
+            entry = GeometryEntry(source, roots, args.module, domains)
+            return enumerate_geometry(report, entry, domains, geometry, args.max_steps or 1_000_000, args.timeout)
+    program = compile_source(source, domains, libraries=roots, geometry=geometry, **target)
     program["limits"] = {key: value for key, value in (("maxSteps", args.max_steps),
+                         ("maxGeometryEvaluations", args.max_geometry_evaluations),
                          ("maxNodes", args.max_nodes), ("maxCallDepth", args.max_call_depth)) if value is not None}
     try:
         analysis = run_machine(program, args.timeout)
@@ -191,11 +296,21 @@ def execute(args):
     status = analysis["status"]
     report.update(status=status, analysis=analysis)
     if status == "candidate":
-        concrete = replay(source, analysis["inputs"], analysis, libraries=roots, timeout=args.timeout, **target)
+        if geometry is not None and analysis.get("reason") == "postcondition":
+            try:
+                entry = GeometryEntry(source, roots, args.module, domains)
+                measurement = entry.observe(analysis["inputs"], geometry, args.timeout)
+                concrete = {"status": "unconfirmed" if measurement["passed"] else "confirmed",
+                            "reason": "geometry", "observation": measurement}
+            except (OSError, ValueError, RuntimeError, OverflowError, subprocess.SubprocessError) as error:
+                concrete = {"status": "unconfirmed", "reason": str(error)}
+        else:
+            concrete = replay(source, analysis["inputs"], analysis, libraries=roots, timeout=args.timeout,
+                              final_render=geometry is not None, **target)
         report.update(status=concrete["status"], replay=concrete)
         return report, 1 if concrete["status"] == "confirmed" else 3
     if status == "no_violation":
-        if mode != "contract" and analysis["metrics"]["assertionChecks"] == 0:
+        if geometry is None and mode != "contract" and analysis["metrics"]["assertionChecks"] == 0:
             report.update(status="no_assertions_reached",
                           reason="No assertion was reached. Inspect library entries or select a Boolean contract.")
             return report, 3

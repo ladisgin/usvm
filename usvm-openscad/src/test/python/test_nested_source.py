@@ -53,9 +53,16 @@ m(3);
             "confirmed",
         )
 
-    def test_deferred_children_have_explicit_result(self):
+    def test_nested_module_executes_selected_child(self):
         self.check(
             "module m() { module inner() { children(); } inner() assert(false); } m();",
+            "confirmed",
+        )
+
+    def test_recursive_deferred_children_have_explicit_result(self):
+        self.check(
+            "module m() { module inner(n) { if(n>0) inner(n-1) children(); else children(); }"
+            "inner(2) cube(); } m();",
             "unsupported",
         )
 

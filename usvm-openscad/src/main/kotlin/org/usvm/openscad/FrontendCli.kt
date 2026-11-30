@@ -5,10 +5,38 @@ import com.google.gson.GsonBuilder
 import com.google.gson.JsonObject
 import com.google.gson.JsonParseException
 import com.google.gson.Strictness
+import com.google.gson.stream.JsonToken
+import com.google.gson.stream.MalformedJsonException
 import java.io.File
 import java.io.IOException
+import java.io.Reader
 import java.nio.file.Files
 import kotlin.system.exitProcess
+
+// Declarative library modules can produce hundreds of nested let/at expressions in the IR.
+internal const val MACHINE_IR_NESTING_LIMIT = 1024
+
+internal class MachineIrDepthExceeded : RuntimeException("Machine IR exceeds $MACHINE_IR_NESTING_LIMIT JSON levels")
+
+internal fun readMachineIr(reader: Reader): JsonObject {
+    val gson = GsonBuilder().setStrictness(Strictness.STRICT).create()
+    val json = gson.newJsonReader(reader).apply { nestingLimit = MACHINE_IR_NESTING_LIMIT }
+    val program = try {
+        gson.fromJson<JsonObject>(json, JsonObject::class.java) ?: throw JsonParseException("Expected an IR program")
+    } catch (error: JsonParseException) {
+        val cause = error.cause
+        if (cause is MalformedJsonException && cause.message?.startsWith("Nesting limit $MACHINE_IR_NESTING_LIMIT reached") == true) {
+            throw MachineIrDepthExceeded()
+        }
+        throw error
+    }
+    try {
+        if (json.peek() != JsonToken.END_DOCUMENT) throw JsonParseException("Unexpected trailing data after machine IR")
+    } catch (error: MalformedJsonException) {
+        throw JsonParseException(error)
+    }
+    return program
+}
 
 fun main(args: Array<String>) {
     if (args.firstOrNull() in setOf("inspect", "analyze")) {
@@ -19,9 +47,10 @@ fun main(args: Array<String>) {
         if (args.size != 2) usage()
         val input = File(args[1]).toPath()
         val program = try {
-            Files.newBufferedReader(input).use {
-                GsonBuilder().setStrictness(Strictness.STRICT).create().fromJson(it, JsonObject::class.java)
-            } ?: throw JsonParseException("Expected an IR program")
+            Files.newBufferedReader(input).use(::readMachineIr)
+        } catch (error: MachineIrDepthExceeded) {
+            println(Gson().toJson(mapOf("status" to "budget_exhausted", "reason" to error.message)))
+            return
         } catch (error: IOException) {
             System.err.println("Could not read $input: ${error.message}")
             exitProcess(1)

@@ -1,0 +1,74 @@
+"""Check the rendered material of a parametric part through the installed distribution."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+class GeometryPipelineTest(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory(prefix="geometry project ")
+        self.addCleanup(work.cleanup)
+        self.work = Path(work.name)
+        self.model = self.work / "main.scad"
+        self.cli = os.environ["USVM_OPENSCAD_TEST_CLI"]
+
+    def analyze(self, code, status, query, *args):
+        spec = self.work / "property.json"
+        spec.write_text(json.dumps(query))
+        proc = subprocess.run([self.cli, "analyze", self.model, "--geometry", "@" + str(spec), *args],
+                              text=True, capture_output=True, timeout=90)
+        self.assertEqual(code, proc.returncode, (proc.stdout, proc.stderr))
+        report = json.loads(proc.stdout)
+        self.assertEqual(status, report["status"], report)
+        return report
+
+    def test_original_module_and_material(self):
+        self.model.write_text("use <sleeve.scad>\n")
+        (self.work / "sleeve.scad").write_text("""
+module sleeve(depth) {
+    difference() {
+        cylinder(h=10,r=10,$fn=32);
+        translate([0,0,-1]) cylinder(h=depth,r=4,$fn=32);
+    }
+}
+""")
+        query = {"kind": "all", "checks": [
+            {"kind": "disjoint_box", "min": [-1,-1,0], "max": [1,1,10]},
+            {"kind": "contains_box", "min": [6,-0.5,1], "max": [7,0.5,9]}]}
+        for engine in ("symbolic", "native"):
+            with self.subTest(engine=engine):
+                args = ("--module", "sleeve", "--geometry-engine", engine, "--inputs")
+                report = self.analyze(1, "confirmed", query, *args, '{"depth":[13,7]}')
+                self.assertEqual({"depth": 7}, report.get("analysis", report)["inputs"])
+                self.analyze(0, "no_violation", query, *args, '{"depth":[13]}')
+
+    def test_repeated_geometry_and_limit(self):
+        self.model.write_text("d=1; cube(d>0 ? 2 : 1);\n")
+        args = ("--inputs", '{"d":[1,2,3]}', "--max-geometry-evaluations", "1")
+        query = {"kind": "nonempty", "dimension": 3}
+        report = self.analyze(0, "no_violation", query, *args)
+        self.assertEqual(1, report["analysis"]["metrics"]["geometryEvaluations"])
+        self.analyze(3, "budget_exhausted", query, "--inputs", '{"d":[-1,1]}', *args[-2:])
+        self.analyze(3, "budget_exhausted", query, "--inputs", '{"d":[1,2]}',
+                     "--geometry-engine", "native", "--max-steps", "1")
+
+    def test_native_import_keeps_model_directory(self):
+        (self.work / "footprint.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="6mm" height="4mm" viewBox="0 0 6 4">'
+            '<rect width="6" height="4"/></svg>')
+        self.model.write_text('linear_extrude(2) import("footprint.svg");')
+        query = {"kind": "volume", "min": 47.99, "max": 48.01}
+        self.analyze(3, "unsupported", query)
+        self.analyze(0, "no_violation", query, "--geometry-engine", "native")
+        (self.work / "footprint.svg").unlink()
+        self.analyze(3, "inconclusive", query, "--geometry-engine", "native")
+
+    def test_render_mode_and_original_assertion(self):
+        for source in ("assert($preview);\ncube(4);", "$preview=true;\nassert(!$preview);\ncube(4);"):
+            with self.subTest(source=source):
+                self.model.write_text(source)
+                report = self.analyze(1, "confirmed", {"kind": "nonempty", "dimension": 3})
+                self.assertEqual("assertion", report["replay"]["reason"])

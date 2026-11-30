@@ -764,13 +764,15 @@ def enter_module(name, body):
 
 
 class SourceMachine:
-    def __init__(self, project, overrides):
+    def __init__(self, project, overrides, geometry=False):
         self.project = project
         self.overrides = overrides
+        self.geometry = geometry
         self.functions = {}
         self.pending = {}
         self.initializing = set()
         self.closure_globals = {}
+        self.nested_modules = {}
         self.inlining = set()
         self.serial = 0
 
@@ -870,7 +872,7 @@ class SourceMachine:
             if kind == "module":
                 # Calls carrying children are specialized at their call site.
                 env["$children"] = lit(0)
-                entry["body"] = compiler.block(node.children, env)
+                entry["body"] = compiler.group(compiler.block(node.children, env))
             else:
                 entry["body"] = compiler.expr(node.expr, env)
         return self.functions
@@ -883,6 +885,8 @@ class SourceCompiler(Compiler):
     PRIMITIVES = set("circle square polygon text sphere cube cylinder polyhedron import surface".split())
     GROUPS = set(("union difference intersection hull minkowski translate rotate scale resize mirror "
                   "multmatrix color offset linear_extrude rotate_extrude projection render").split())
+    FRAGMENT_VARIABLES = ("$fn", "$fa", "$fs")
+    TESSELLATED = {"circle", "sphere", "cylinder", "text", "offset", "linear_extrude", "rotate_extrude"}
 
     def __init__(self, machine, scope, span):
         super().__init__(None, span)
@@ -914,7 +918,9 @@ class SourceCompiler(Compiler):
             if name not in env and not name.startswith("$") and name != "PI":
                 # OpenSCAD reports an unknown lexical variable as undef.
                 return lit(None)
-        if kind == "PrimaryCall" and hasattr(n.left, "name"):
+        if kind == "PrimaryCall" and type(n.left).__name__ != "Identifier":
+            return ["invoke", self.expr(n.left, env), self.arguments(n.arguments, env)]
+        if kind == "PrimaryCall":
             name = n.left.name
             local = self.local_symbols.get(("function", name))
             if local is not None and name not in env:
@@ -1002,6 +1008,10 @@ class SourceCompiler(Compiler):
         return bindings, local
 
     def block(self, ns, env):
+        bindings, body = self.block_contents(ns, env)
+        return ["let", bindings, body] if bindings else body
+
+    def block_contents(self, ns, env):
         ns = ns if isinstance(ns, list) else [ns]
         # Reassignments replace the RHS in the first declaration's slot.
         assignments = {}
@@ -1019,7 +1029,7 @@ class SourceCompiler(Compiler):
             return self.declaration_block(assignments, declarations, statements, env)
         bindings, local = self.bind(assignments.values(), env)
         body = ["op", "concat", *[self.module(child, local) for child in statements]]
-        return ["let", bindings, body] if bindings else body
+        return bindings, body
 
     def declaration_block(self, assignments, declarations, statements, env):
         # A nested declaration sees its defining block, even when called through a
@@ -1034,7 +1044,7 @@ class SourceCompiler(Compiler):
         if any(isinstance(value, tuple) for value in env.values()) or any(
             type(node.expr).__name__ == "FunctionLiteral" for node in assignments.values()
         ):
-            return self.fail(next(iter(declarations.values())), "Nested closures capturing a function value")
+            return [], self.fail(next(iter(declarations.values())), "Nested closures capturing a function value")
 
         bindings = []
         closure = {}
@@ -1049,6 +1059,13 @@ class SourceCompiler(Compiler):
             bindings.append([slot, initial])
             closure[name] = ["var", slot]
 
+        # A sibling may instantiate any of these modules before its declaration.
+        # Retain its defining lexical slots for specializing a deferred child call.
+        for (kind, name), node in declarations.items():
+            if kind == "module":
+                key = compiler.local_symbols[kind, name]
+                self.machine.nested_modules[key] = node, compiler, closure.copy()
+
         for (kind, name), node in declarations.items():
             nested = SourceCompiler(self.machine, self.scope, self.span)
             nested.local_symbols = compiler.local_symbols
@@ -1060,7 +1077,7 @@ class SourceCompiler(Compiler):
                 local[pname] = ["var", pname]
             if kind == "module":
                 local["$children"] = lit(0)
-                body = nested.block(node.children, local)
+                body = nested.group(nested.block(node.children, local))
             else:
                 body = nested.expr(node.expr, local)
             self.machine.functions[compiler.local_symbols[kind, name]] = {
@@ -1074,7 +1091,7 @@ class SourceCompiler(Compiler):
             if name.startswith("$"):
                 closure[name] = ["var", name]
         body = ["op", "concat", *[compiler.module(child, closure) for child in statements]]
-        return ["let", bindings, body]
+        return bindings, body
 
     def loop_key(self, name):
         # A called function sees the current iteration's special variables.
@@ -1082,7 +1099,7 @@ class SourceCompiler(Compiler):
 
     def selected_children(self, n, env):
         if not n.arguments:
-            return ["op", "concat", *self.children]
+            return self.group(["op", "concat", *self.children]) if "$children" in env else lit([])
         if len(n.arguments) != 1 or hasattr(n.arguments[0], "name"):
             return self.fail(n, "Unsupported children selector")
         index = self.fresh("childIndex")
@@ -1095,16 +1112,36 @@ class SourceCompiler(Compiler):
         truncate = ["if", ["op", "<", value, lit(0)], ["op", "ceil", value], ["op", "floor", value]]
         number = ["let", [[rounded, truncate]], selected]
         select = ["if", ["op", "is_num", value], number, lit([])]
-        return ["op", "flatten1", ["for", index, self.expr(n.arguments[0].expr, env), select]]
+        selector = self.expr(n.arguments[0].expr, env)
+        if not self.machine.geometry:
+            return ["op", "flatten1", ["for", index, selector, select]]
+        if "$children" not in env:
+            return lit([])
+        # A numeric selector emits its child directly. Vector and range selectors
+        # emit a group, even when every index is out of bounds.
+        key = self.fresh("selector")
+        ref = ["var", key]
+        items = ["op", "flatten1", ["for", index, ref, select]]
+        compound = self.group(items)
+        for invalid in ("is_undef", "is_string", "is_bool", "is_function"):
+            compound = ["if", ["op", invalid, ref], lit([]), compound]
+        return ["let", [[key, selector]], ["if", ["op", "is_num", ref], ["let", [[index, ref]], number], compound]]
 
-    def with_children(self, n, env, target):
+    def with_children(self, n, env, target, nested_key=None):
         name = n.name.name
-        key = target.path, name
+        if nested_key is None:
+            span = target.symbols["module", name]
+            module = self.machine.project.node(span)
+            compiler = SourceCompiler(self.machine, target, span)
+            lexical = {}
+        else:
+            module, definition, lexical = self.machine.nested_modules[nested_key]
+            span = definition.span
+            compiler = SourceCompiler(self.machine, definition.scope, span)
+            compiler.local_symbols = definition.local_symbols
+        key = span.origin, span.start + module.position.start_offset
         if key in self.machine.inlining:
             return self.fail(n, "Recursive module calls with deferred children")
-        span = target.symbols["module", name]
-        module = self.machine.project.node(span)
-        compiler = SourceCompiler(self.machine, target, span)
         # Child expressions retain the caller's lexical names. Inlined formal
         # parameters below get fresh machine names, so they cannot capture them.
         if any(type(child).__name__ in ("FunctionDeclaration", "ModuleDeclaration") for child in n.children):
@@ -1112,7 +1149,7 @@ class SourceCompiler(Compiler):
         assignments = {child.name.name: child for child in n.children if type(child).__name__ == "Assignment"}
         bindings, child_env = self.bind(assignments.values(), env)
         compiler.children = [self.module(child, child_env) for child in n.children
-                             if type(child).__name__ not in ("Assignment", "ModularModifierDisable")]
+                             if type(child).__name__ not in ("Assignment", "ModularModifierDisable", "CommentLine", "CommentSpan")]
         self.machine.inlining.add(key)
         try:
             args = self.arguments(n.arguments, child_env)
@@ -1130,40 +1167,101 @@ class SourceCompiler(Compiler):
                 bound = self.fresh(label)
                 captured.append([bound, expr])
                 supplied[label] = ["var", bound]
-            defaults, local = [], {"$children": lit(len(compiler.children))}
+            defaults, local = [], lexical | {"$children": lit(len(compiler.children))}
             for param in module.parameters:
                 pname = param.name.name
                 if pname.startswith("$"):
                     return self.fail(n, "Dynamic parameter in a module with children")
                 bound = self.fresh(pname)
-                defaults.append([bound, compiler.expr(param.default, {})])
+                defaults.append([bound, compiler.expr(param.default, lexical)])
                 local[pname] = supplied.get(pname, ["var", bound])
-            body = ["let", defaults, compiler.block(module.children, local)]
+            body = ["let", defaults, compiler.group(compiler.block(module.children, local))]
             if target is not self.scope:
                 body = self.machine.initialize(target, body)
             return ["let", bindings, enter_module(name, ["let", captured, body])]
         finally:
             self.machine.inlining.remove(key)
 
+    @staticmethod
+    def geom_node(name, args, children):
+        return ["op", "geom_node", lit(name), lit([label for label, _ in args]),
+                ["vec", *[expr for _, expr in args]], children]
+
+    def group(self, children, name="union"):
+        return self.geom_node(name, [], children) if self.machine.geometry else children
+
+    def nonempty_group(self, children, name="union"):
+        key = self.fresh("children")
+        ref = ["var", key]
+        return ["let", [[key, children]], ["if", ["op", "len", ref], self.group(ref, name), lit([])]]
+
+    def geometry_builtin(self, n, env, name):
+        if name in ("import", "surface"):
+            return self.fail(n, "External geometry file in " + name)
+        if name in ("union", "difference", "intersection"):
+            # Native Boolean nodes ignore all actuals without evaluating them.
+            return self.group(self.block(n.children, env), name)
+        if name in self.PRIMITIVES and any(type(child).__name__ not in ("CommentLine", "CommentSpan")
+                                           for child in n.children):
+            return self.fail(n, "Primitive " + name + " does not support child modules")
+        args = self.arguments(n.arguments, env)
+        special = [label for label, _ in args if label and label.startswith("$")]
+        if len(set(special)) != len(special):
+            return self.fail(n, "Repeated special argument to " + name)
+        # Native built-ins bind actuals right-to-left. Earlier arguments see
+        # special variables supplied to their right. Ordinary arguments keep
+        # the caller's lexical scope.
+        bindings, refs = [], []
+        for label, expr in reversed(args):
+            if label in special:
+                bindings.append([label, expr])
+            else:
+                key = self.fresh("actual")
+                bindings.append([key, expr])
+                refs.append((label, ["var", key]))
+        args = list(reversed(refs))
+        children = lit([])
+        if name in self.GROUPS:
+            block_bindings, children = self.block_contents(n.children, env)
+            for key, value in block_bindings:
+                # Evaluate local initializers. An explicit special actual
+                # retains precedence over a same-named block assignment.
+                bindings.append([self.fresh("ignored") if key in special else key, value])
+        if name in self.TESSELLATED:
+            args = [*args, *[(label, ["dynamic", label]) for label in self.FRAGMENT_VARIABLES]]
+        result = self.geom_node(name, args, children)
+        return ["let", bindings, result] if bindings else result
+
     def module(self, n, env):
         kind = type(n).__name__
         if kind in ("CommentLine", "CommentSpan", "ModularModifierDisable"):
             return lit([])
+        if self.machine.geometry:
+            if kind == "ModularModifierBackground":
+                return self.nonempty_group(self.module(n.child, env), "background")
+            if kind in ("ModularIf", "ModularIfElse"):
+                no = self.group(self.block(n.false_branch, env)) if kind == "ModularIfElse" else lit([])
+                return ["if", self.expr(n.condition, env), self.group(self.block(n.true_branch, env)), no]
+            if kind == "ModularFor":
+                return self.group(self.loop(n.assignments, env, lambda local: self.block(n.body, local)))
+            if kind == "ModularAssert":
+                return self.assertion(n, env, self.nonempty_group(self.block(n.children, env)))
         if kind in ("ModularModifierHighlight", "ModularModifierBackground"):
             return self.module(n.child, env)
         if kind == "ModularLet":
             bindings, local = self.bind(n.assignments, env)
-            return ["let", bindings, self.block(n.children, local)]
+            return ["let", bindings, self.group(self.block(n.children, local))]
         if kind == "ModularEcho":
-            return self.evaluate_args(n.arguments, env, self.block(n.children, env))
+            children = self.block(n.children, env)
+            return self.evaluate_args(n.arguments, env, self.nonempty_group(children) if self.machine.geometry else children)
         if kind == "ModularIntersectionFor":
-            return self.loop(n.assignments, env, lambda local: self.block(n.body, local))
+            return self.group(self.loop(n.assignments, env, lambda local: self.block(n.body, local)), "intersection")
         if kind == "ModularCall":
             name = n.name.name
             local = self.local_symbols.get(("module", name))
             if local is not None:
                 if n.children:
-                    return self.fail(n, "Deferred children passed to a nested module")
+                    return self.with_children(n, env, self.scope, local)
                 return enter_module(name, ["call", local, self.arguments(n.arguments, env)])
             target = self.scope.resolve("module", name)
             if target is not None:
@@ -1172,6 +1270,8 @@ class SourceCompiler(Compiler):
                 return self.machine.call(self.scope, target, "module", name, self.arguments(n.arguments, env))
             if name == "children":
                 return self.selected_children(n, env)
+            if self.machine.geometry and (name in self.PRIMITIVES or name in self.GROUPS):
+                return self.geometry_builtin(n, env, name)
             if name in self.PRIMITIVES:
                 return self.evaluate_args(n.arguments, env, lit([]))
             if name in self.GROUPS:
@@ -1188,10 +1288,12 @@ class SourceCompiler(Compiler):
         return super().module(n, env)
 
 
-def compile_source(source, domains, *, libraries=(), function=None, module=None, contract=None):
+def compile_source(source, domains, *, libraries=(), function=None, module=None, contract=None, geometry=None):
     """Build a machine query from an OpenSCAD model or named library entry point."""
     if sum(entry is not None for entry in (function, module, contract)) > 1:
         raise ValueError("Select one function, module, or contract")
+    if geometry is not None and (function is not None or contract is not None):
+        raise ValueError("Geometry requires a model or module entry point")
     if not isinstance(domains, dict) or any(
         not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", name)
         or not isinstance(values, list) or not values for name, values in domains.items()
@@ -1203,13 +1305,18 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
     # Capture command-line inputs in dynamic machine bindings so a formal with
     # the same name cannot shadow an OpenSCAD -D override in another library.
     overrides = {param: "$#input:" + param for param in domains} if name is None else {}
-    machine = SourceMachine(project, overrides)
+    machine = SourceMachine(project, overrides, geometry is not None)
+    def postcondition(shapes):
+        if geometry is None:
+            return lit(True)
+        return ["op", "geom_check", lit(json.dumps(geometry, allow_nan=False, sort_keys=True)), shapes]
+
     if name is None:
         actions = []
         for span in scope.statements:
             compiler = SourceCompiler(machine, scope, span)
             actions.append([machine.fresh("statement"), compiler.module(project.node(span), {})])
-        goal = machine.initialize(scope, ["let", actions, lit(True)])
+        goal = machine.initialize(scope, ["let", actions, postcondition(["op", "concat", *[["var", key] for key, _ in actions]])])
         if overrides:
             goal = ["let", [[key, ["var", param]] for param, key in overrides.items()], goal]
     else:
@@ -1230,8 +1337,9 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
                      ["unsupported", "Contract must return a Boolean", span.position(node)]]
             goal = ["let", [["#result", call]], check]
         else:
-            goal = ["let", [["#result", call]], lit(True)]
-    config = [["$#moduleStack", lit([])], *[[key, lit(value)] for key, value in SourceCompiler.CONFIG_DEFAULTS.items()]]
+            goal = ["let", [["#result", call]], postcondition(["var", "#result"])]
+    defaults = SourceCompiler.CONFIG_DEFAULTS | {"$preview": geometry is None}
+    config = [["$#moduleStack", lit([])], *[[key, lit(value)] for key, value in defaults.items()]]
     program = {"inputs": domains, "functions": machine.definitions(), "goal": ["let", config, goal]}
     if name is not None:
         program["source"] = span.position(node)

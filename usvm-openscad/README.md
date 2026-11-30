@@ -60,7 +60,7 @@ An input JSON object maps names to nonempty arrays of choices (including vectors
 | 2 | Invalid invocation, invalid source/input, or a required tool failed. |
 | 3 | Inconclusive, including `unsupported`, `budget_exhausted`, `no_assertions_reached` and `unconfirmed`. |
 
-The source pipeline checks program assertions and Boolean functions over the machine’s finite value/operation profile. For supported geometry constructors and transforms it follows the evaluation relevant to assertions. Mesh validity, collisions and wall thickness require explicit properties and a suitable geometry model. Set `--max-steps`, `--max-nodes`, `--max-call-depth` and `--timeout` to bound search and replay. Run `./gradlew :usvm-openscad:test :usvm-openscad:sourceTest` for machine, frontend and source-to-native integration tests.
+The source pipeline checks assertions and Boolean functions over the machine’s finite value/operation profile. Supply a geometry property to check the rendered part. Set `--max-steps`, `--max-nodes`, `--max-call-depth` and `--timeout` to bound search and replay. Run `./gradlew :usvm-openscad:test :usvm-openscad:sourceTest` for machine, frontend and source-to-native integration tests.
 
 ## Running the symbolic machine
 
@@ -84,6 +84,31 @@ The answer is `candidate` with both inputs equal to 12. The source commands abov
 The interpreter uses USVM's exploration loop and depth-first path selector. A state holds pending instructions, the value stack, the environment and a path condition. Reduced ordered multi-valued decision diagrams represent values and path conditions. Branches restrict the current diagram to feasible choices. A failed assertion or postcondition supplies a concrete assignment. Metrics include the domain size, completed models, steps, forks, maximum call depth and diagram nodes.
 
 The source frontend supports nested functions and modules, lexical captures, function arguments, dynamic configuration variables and C-style list comprehensions with sequential updates. Numeric operations include degree-based trigonometry, logarithms, exponentials, cross products and scalar table interpolation with `lookup`. The machine also models defaults, recursion, short-circuit conditions, binary64 arithmetic, vectors, ranges and selected translations of module children. `no_violation` applies to the supplied finite domain and goal. Execution of an unsupported operation gives `unsupported`. `budget_exhausted` reports an incomplete search. The optional `limits` object accepts positive integers for `maxSteps` (default 1000000), `maxNodes` (150000), and `maxCallDepth` (128).
+
+### Checking rendered geometry
+
+The following property checks whether any material obstructs a rectangular passage in a 3D part. The same invocation accepts a project directory, library paths, or a named module via `--module`.
+
+```sh
+"$cli" analyze bushing.scad --inputs '{"hole":[4,8]}' \
+  --geometry '{"kind":"disjoint_box","min":[-2,-2,0],"max":[2,2,10]}'
+```
+
+The symbolic engine represents the ordered CSG tree as a value of the finite-domain machine. Parameters, branches, module calls and loops can change both the dimensions and the structure of the tree. The interpreter shares identical nodes. At the property check it uses OpenSCAD's final render and caches the result for each distinct tree and property. A failing input is checked again by rendering the original source or its named library module. The report includes both the witness and the measured result.
+
+| Query kind | Parameters and meaning |
+| --- | --- |
+| `empty`, `nonempty` | `dimension` of 2 or 3. Checks the rendered region or solid. |
+| `bounds` | Expected lower and upper coordinates in `min` and `max`. Use `null` to ignore individual coordinates. `tolerance` is absolute in model units and defaults to zero. |
+| `volume` | Inclusive lower and upper limits in cubic model units. Measured from a closed oriented binary STL triangle mesh. |
+| `disjoint_box`, `contains_box` | 3D axis-aligned box given by positive side lengths between `min` and `max`. Tests whether the intersection or the uncovered part of the box has interior. Contact at a face, edge or point alone has zero volume. |
+| `all` | Nonempty array `checks` of properties of the same dimension. Each measurement appears in the witness report. |
+
+Pass `--geometry @property.json` for a compound check. The result describes OpenSCAD's faceted geometry at the model's `$fn`, `$fa` and `$fs`. The backend measures OpenSCAD's exported DXF coordinates for planar boundaries and uses CGAL Nef for 3D Booleans. For a single PolySet, OpenSCAD 2021.01 can require a binary STL intermediate with float32 vertices. Allow for export precision when choosing thresholds.
+
+Symbolic geometry includes 2D and 3D primitives, union, difference, intersection, hull, Minkowski sum, affine transforms, projection, offsets and extrusions. File-backed geometry (`import`, `surface`) and source constructs outside the supported language profile require `--geometry-engine native`, which renders the original file separately for each configuration. This engine stops at the first failed geometric property and reports the number of configurations measured. An OpenSCAD evaluation error, including a source assertion, makes a native geometry run inconclusive. The symbolic engine also checks reachable source assertions.
+
+The symbolic backend accepts `--max-geometry-evaluations` (default 512 distinct observations). In native mode `--max-steps` limits the number of configurations. `--timeout` limits the complete enumeration after entry preparation. The reports distinguish `no_violation` on the specified finite domain (exit 0), a confirmed witness (1), invalid configuration (2), and incomplete analysis (3).
 
 ### Inspecting a PEG export
 

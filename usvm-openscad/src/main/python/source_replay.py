@@ -86,7 +86,8 @@ def _count_assertions_at(source, line):
     return sum(token[0] == "assert" and start <= token.start() < end for token in TOKEN.finditer(text))
 
 
-def replay(source, inputs, analysis, *, libraries=(), function=None, contract=None, module=None, timeout=30):
+def replay(source, inputs, analysis, *, libraries=(), function=None, contract=None, module=None, timeout=30,
+           final_render=False):
     """Replay one candidate. Source positions in analysis use canonical absolute origins."""
     if analysis.get("status") != "candidate":
         return _unconfirmed("Expected a candidate")
@@ -134,7 +135,7 @@ def replay(source, inputs, analysis, *, libraries=(), function=None, contract=No
                 native_input.write_text(f"use <{owner}>\n{action}\n", encoding="utf-8")
 
             depfile = work / "loaded.d"
-            command = ["openscad", "-o", work / "result.csg", "-d", depfile, *defs, native_input]
+            command = ["openscad", *(["--render=true"] if final_render else []), "-o", work / "result.csg", "-d", depfile, *defs, native_input]
 
             def invoke(quiet):
                 result = subprocess.run(

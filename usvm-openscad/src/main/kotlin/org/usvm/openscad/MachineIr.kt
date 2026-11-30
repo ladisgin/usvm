@@ -47,7 +47,7 @@ internal fun validateMachineIr(program: JsonObject) {
     }
     program["limits"]?.let { value ->
         for ((key, limit) in obj(value, "limits").entrySet()) {
-            require(key in setOf("maxSteps", "maxNodes", "maxCallDepth")) { "limits.$key: unknown budget" }
+            require(key in setOf("maxSteps", "maxNodes", "maxCallDepth", "maxGeometryEvaluations")) { "limits.$key: unknown budget" }
             require(limit.isJsonPrimitive && limit.asJsonPrimitive.isNumber &&
                 limit.asString.toIntOrNull()?.let { it > 0 } == true) { "limits.$key: expected a positive integer" }
         }
@@ -124,7 +124,8 @@ internal fun validateMachineIr(program: JsonObject) {
                     "ceil", "round", "sqrt", "ln", "log", "exp", "sin", "cos", "tan", "asin", "acos", "atan",
                     "is_function", "norm", "sign", "flatten1" -> 1..1
                     "==", "!=", "<", "<=", ">", ">=", "&&", "||", "*", "/", "%", "^", "pow",
-                    "atan2", "cross", "lookup", "index", "translate_point" -> 2..2
+                    "atan2", "cross", "lookup", "index", "translate_point", "geom_check" -> 2..2
+                    "geom_node" -> 4..4
                     "+", "-" -> 1..2
                     "range" -> 2..3
                     "search" -> 2..4

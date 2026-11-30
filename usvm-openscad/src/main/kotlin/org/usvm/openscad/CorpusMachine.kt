@@ -81,6 +81,7 @@ private class Executor(private val program: JsonObject) : UInterpreter<MachineSt
     private val maxNodes = limit("maxNodes", 150_000)
     private val maxSteps = limit("maxSteps", 1_000_000)
     private val maxCallDepth = limit("maxCallDepth", 128)
+    private val geometry = GeometryExecution(maxNodes, limit("maxGeometryEvaluations", 512))
     private val functions = program.getAsJsonObject("functions") ?: JsonObject()
     private val axes = requireNotNull(program.getAsJsonObject("inputs")) { "Missing inputs" }.entrySet().map { (name, values) ->
         require(values.isJsonArray && !values.asJsonArray.isEmpty) { "Expected nonempty choices for $name" }
@@ -156,6 +157,9 @@ private class Executor(private val program: JsonObject) : UInterpreter<MachineSt
             })
         }
         add("metrics", JsonObject().apply {
+            addProperty("geometryNodes", geometry.nodeCount)
+            addProperty("geometryEvaluations", geometry.evaluations)
+            addProperty("geometryCacheHits", geometry.cacheHits)
             addProperty("steps", steps)
             addProperty("forks", forks)
             addProperty("assertionChecks", assertionChecks)
@@ -300,7 +304,12 @@ private class Executor(private val program: JsonObject) : UInterpreter<MachineSt
                 } else {
                     state.todo.addLast { s ->
                         s.stack.addLast(lift(s, s.pop(args.size)) { values ->
-                            if (name == null) values else ValueOperations.apply(name, values)
+                            when (name) {
+                                null -> values
+                                "geom_node" -> geometry.node(values)
+                                "geom_check" -> geometry.check(values)
+                                else -> ValueOperations.apply(name, values)
+                            }
                         })
                     }
                     for (arg in args.asReversed()) state.todo.addLast(eval(arg))

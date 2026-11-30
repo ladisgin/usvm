@@ -1,5 +1,6 @@
 package org.usvm.openscad
 
+import com.google.gson.JsonParseException
 import com.google.gson.JsonParser
 import kotlin.test.Test
 import kotlin.test.assertFailsWith
@@ -9,6 +10,27 @@ import kotlin.test.assertTrue
 class CorpusMachineTest {
     private fun run(goal: String, inputs: String = """{"x":[0,1,2,3]}""", functions: String = "{}", limits: String = "{}") =
         CorpusMachine.analyze(JsonParser.parseString("""{"inputs":$inputs,"functions":$functions,"goal":$goal,"limits":$limits}""").asJsonObject)
+
+    @Test
+    fun machineInputAcceptsDeepLibraryExpressionsAndReportsItsOwnNestingBudget() {
+        fun document(depth: Int) = """{"inputs":{},"goal":""" + """["if",["lit",true],""".repeat(depth) +
+            """["lit",true]""" + """,["lit",false]]""".repeat(depth) + "}"
+        val program = readMachineIr(document(400).reader())
+        assertEquals("no_violation", CorpusMachine.analyze(program)["status"].asString)
+        assertFailsWith<MachineIrDepthExceeded> { readMachineIr(document(MACHINE_IR_NESTING_LIMIT + 1).reader()) }
+        assertFailsWith<JsonParseException> { readMachineIr((document(1) + "{}").reader()) }
+    }
+
+    @Test
+    fun unsupportedGeometryOnlyStopsItsFeasibleBranch() {
+        val shape = """["op","geom_node",["lit","import"],["lit",[]],["lit",[]],["lit",[]]]"""
+        val check = """["op","geom_check",["lit","{}"],$shape]"""
+        assertEquals("unsupported", run(check)["status"].asString)
+        val report = run("""["if",["op","==",["var","x"],["lit",0]],$check,["lit",false]]""")
+        assertEquals("candidate", report["status"].asString)
+        assertTrue(report["inputs"].asJsonObject["x"].asInt > 0)
+        assertEquals(0, report["metrics"].asJsonObject["geometryEvaluations"].asInt)
+    }
 
     @Test
     fun branchesAndKeepsAnAssertionSourceAndModel() {
