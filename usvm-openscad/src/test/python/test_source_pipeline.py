@@ -33,6 +33,20 @@ class InstalledPipelineTest(unittest.TestCase):
         self.assertEqual(status, report["status"], report)
         return report
 
+    def test_echo_and_faces_share_the_selected_call_arguments(self):
+        source = self.write("observations.scad", """
+module mesh(x) {
+    echo(selected=x, extra=extra);
+    polyhedron(points=[[0,0,0],[x,0,0],[0,extra,0]], faces=[[0,2,1]]);
+}
+mesh(x=echo("discarded") 1, 7, extra=3);
+""")
+        report = self.run_cli(0, "observed", "analyze", source, "--polyhedron-faces", "--observe-echo")
+        analysis = report["analysis"]
+        self.assertEqual({"points": [[0,0,0],[7,0,0],[0,3,0]], "faces": [[0,2,1]]}, analysis["polyhedron"])
+        self.assertEqual([[{"name": "selected", "value": 7}, {"name": "extra", "value": 3}]],
+                         [event["arguments"] for event in analysis["echoEvents"]])
+
     def test_path_specific_echo_order_and_expression_value(self):
         library = self.write("echo/lib.scad",
             'function select(x) = (echo("guard", x) x > 0) ? (echo(positive=x) x+1) : 9;\n')
