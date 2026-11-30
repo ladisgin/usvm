@@ -321,7 +321,7 @@ class Compiler:
 
     def fresh(self, name):
         self.serial += 1
-        return f"#{name}{self.serial}"
+        return f"#{name}:{self.serial}"
 
     def fail(self, n, message=None):
         return ["unsupported", message or type(n).__name__, self.span.position(n)]
@@ -526,8 +526,14 @@ class Compiler:
         if not assignments:
             return body(env)
         a, *rest = assignments
-        key = self.loop_key(a.name.name)
-        inner = self.loop(rest, env | {a.name.name: ["var", key]}, body)
+        if hasattr(a, "name"):
+            name = a.name.name
+            key = self.loop_key(name)
+            local = env | {name: ["var", key]}
+        else:
+            key = self.fresh("iterator")
+            local = env
+        inner = self.loop(rest, local, body)
         return ["op", "flatten1", ["for", key, self.expr(a.expr, env), inner]]
 
     def elements(self, n, env):

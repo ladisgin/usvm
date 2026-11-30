@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-from peg_machine import compile_source, discover
+from peg_machine import compile_source, discover, lower_assertion
 
 
 class SourceCompilerTest(unittest.TestCase):
@@ -27,6 +27,16 @@ class SourceCompilerTest(unittest.TestCase):
         run = subprocess.run([os.environ["USVM_OPENSCAD_TEST_CLI"], "machine", path],
                              capture_output=True, text=True, check=True)
         return json.loads(run.stdout)
+
+    def test_generated_loop_slot_cannot_capture_a_numbered_name(self):
+        # iterator1 at serial 2 and iterator at serial 12 used to both become #iterator12.
+        padding = "".join(f"b{i}=0;" for i in range(9))
+        source = f"a=0; iterator1=42; {padding} assert([for([7]) iterator1] == [42]);"
+        goal = lower_assertion(source, "iterators.scad", [])
+        path = self.write("program.json", json.dumps({"inputs": {}, "goal": goal}))
+        run = subprocess.run([os.environ["USVM_OPENSCAD_TEST_CLI"], "machine", path],
+                             capture_output=True, text=True, check=True)
+        self.assertEqual("no_violation", json.loads(run.stdout)["status"])
 
     def test_named_assert_bindings_and_native_string_escapes(self):
         src = self.write("escapes.scad", r"""

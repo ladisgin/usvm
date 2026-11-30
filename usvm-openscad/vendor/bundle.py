@@ -2,7 +2,7 @@
 
 Pass a Git checkout of https://github.com/BelfrySCAD/openscad_parser followed by
 https://files.pythonhosted.org/packages/source/A/Arpeggio/Arpeggio-2.0.3.tar.gz .
-The PEG bundle overrides the identifier and number tokens with the OpenSCAD 2021.01 lexer rules.
+The bundle applies OpenSCAD 2021.01 token rules and support for positional loop iterators.
 """
 import argparse
 import hashlib
@@ -10,6 +10,7 @@ import io
 from pathlib import Path, PurePosixPath
 import subprocess
 import tarfile
+import tempfile
 import zipfile
 
 PEG_REV = "086f3463b7a870f6a7d53bee79a5f4eef119b374"
@@ -25,11 +26,19 @@ def main():
     archive = subprocess.check_output([
         "git", "-C", args.peg_checkout, "archive", "--format=zip", PEG_REV, "src/openscad_parser", "LICENSE",
     ])
-    with zipfile.ZipFile(io.BytesIO(archive)) as source:
-        files = {name.removeprefix("src/"): source.read(name) for name in source.namelist() if name.endswith(".py")}
-        files["openscad_parser/LICENSE"] = source.read("LICENSE")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with zipfile.ZipFile(io.BytesIO(archive)) as source:
+            source.extractall(root)
+        patch = Path(__file__).with_name("loop-iterators.patch").resolve()
+        # TMPDIR may be inside another checkout. Apply paths from the archive root.
+        subprocess.run(["git", "--git-dir=.git", "--work-tree=.", "apply", str(patch)], cwd=root, check=True)
+        files = {
+            path.relative_to(root / "src").as_posix(): path.read_bytes()
+            for path in (root / "src").rglob("*.py")
+        }
+        files["openscad_parser/LICENSE"] = (root / "LICENSE").read_bytes()
 
-    # Keep the pinned AST and grammar. Replace only the two lexical rules.
     path = "openscad_parser/grammar.py"
     grammar = files[path].decode()
     start, end = grammar.index("def TOK_ID():"), grammar.index("def TOK_DQUOTE():")

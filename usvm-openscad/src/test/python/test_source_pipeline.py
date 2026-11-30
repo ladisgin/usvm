@@ -33,6 +33,24 @@ class InstalledPipelineTest(unittest.TestCase):
         self.assertEqual(status, report["status"], report)
         return report
 
+    def test_positional_for_iterators(self):
+        source = self.write("iterators.scad", """
+iterator = 42;
+function heights(n, h) = [for ([0:n]) h];
+assert(heights(2, iterator) == [42, 42, 42]);
+assert([for ([]) iterator] == [] && [for (7) iterator] == [42]);
+assert([for (i=[2,1], [1:i], j=[1,2]) [i,j]] ==
+       [[2,1], [2,2], [2,1], [2,2], [1,1], [1,2]]);
+module repeat(n) { for ([0:n]) assert(iterator == 42); }
+repeat(2);
+for ([]) assert(false);
+for (7) assert(iterator == 42);
+for (i=[2,1], [1:i]) assert(i == 1 || i == 2);
+""")
+        report = self.run_cli(0, "no_violation", "analyze", source)
+        # Three list checks and 3 + 0 + 1 + 3 module iterations.
+        self.assertEqual(10, report["analysis"]["metrics"]["assertionChecks"])
+
     def test_native_multiline_string_keeps_literal_cr(self):
         source = self.root / "multiline.scad"
         for separator in (b"\r\n", b"\\\r\n"):

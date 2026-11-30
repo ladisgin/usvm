@@ -1,0 +1,152 @@
+diff --git a/src/openscad_parser/ast/builder.py b/src/openscad_parser/ast/builder.py
+index a649b5d..0e7720f 100644
+--- a/src/openscad_parser/ast/builder.py
++++ b/src/openscad_parser/ast/builder.py
+@@ -1033,7 +1033,10 @@ class ASTBuilderVisitor(PTNodeVisitor):
+         return ListCompEach(body=children[0], position=self._get_node_position(node))
+
++    def visit_iterators(self, node, children):
++        return [c for c in children if isinstance(c, (Assignment, PositionalArgument))]
++
+     def visit_listcomp_for(self, node, children):
+         body = children[-1]
+-        assignments = [c for c in children[:-1] if isinstance(c, Assignment)]
++        assignments = list(children.get_rule('iterators') or [])
+         return ListCompFor(
+             assignments=assignments,
+@@ -1109,5 +1112,5 @@ class ASTBuilderVisitor(PTNodeVisitor):
+
+     def visit_modular_for(self, node, children):
+-        assignments = self._header_assignments(children)
++        assignments = list(children.get_rule('iterators') or [])
+         body = children.get_rule('child_statement')
+         return ModularFor(
+@@ -1118,5 +1121,5 @@ class ASTBuilderVisitor(PTNodeVisitor):
+
+     def visit_modular_intersection_for(self, node, children):
+-        assignments = self._header_assignments(children)
++        assignments = list(children.get_rule('iterators') or [])
+         body = children.get_rule('child_statement')
+         return ModularIntersectionFor(assignments=assignments, body=body, position=self._get_node_position(node))
+diff --git a/src/openscad_parser/ast/nodes.py b/src/openscad_parser/ast/nodes.py
+index a55bd0e..f1c9619 100644
+--- a/src/openscad_parser/ast/nodes.py
++++ b/src/openscad_parser/ast/nodes.py
+@@ -1346,4 +1346,16 @@ class ListCompEach(VectorElement):
+
+
++def _iterator_scope(iterators, parent_scope):
++    scope = parent_scope
++    for iterator in iterators:
++        iterator.expr.build_scope(scope)
++        if isinstance(iterator, Assignment):
++            scope = scope.child_scope()
++            scope.define_variable(iterator.name.name, iterator)
++            iterator.name.build_scope(scope)
++        _set_scope(iterator, scope)
++    return scope.child_scope()
++
++
+ @dataclass
+ class ListCompFor(VectorElement):
+@@ -1362,5 +1374,5 @@ class ListCompFor(VectorElement):
+         body: The expression to evaluate for each iteration.
+     """
+-    assignments: list[Assignment]
++    assignments: list[Assignment | PositionalArgument]
+     body: VectorElement
+
+@@ -1370,11 +1382,5 @@ class ListCompFor(VectorElement):
+     def build_scope(self, parent_scope: "Scope") -> None:
+         _set_scope(self, parent_scope)
+-        for_scope = parent_scope.child_scope()
+-        for assignment in self.assignments:
+-            _set_scope(assignment, for_scope)
+-            for_scope.define_variable(assignment.name.name, assignment)
+-            assignment.name.build_scope(for_scope)
+-            # Loop range is evaluated in the enclosing scope
+-            assignment.expr.build_scope(parent_scope)
++        for_scope = _iterator_scope(self.assignments, parent_scope)
+         self.body.build_scope(for_scope)
+
+@@ -1635,5 +1641,5 @@ class ModularFor(ModuleInstantiation):
+         body: The module instantiation to execute for each iteration.
+     """
+-    assignments: list[Assignment]
++    assignments: list[Assignment | PositionalArgument]
+     body: ModuleInstantiation
+
+@@ -1643,11 +1649,5 @@ class ModularFor(ModuleInstantiation):
+     def build_scope(self, parent_scope: "Scope") -> None:
+         _set_scope(self, parent_scope)
+-        for_scope = parent_scope.child_scope()
+-        for assignment in self.assignments:
+-            _set_scope(assignment, for_scope)
+-            for_scope.define_variable(assignment.name.name, assignment)
+-            assignment.name.build_scope(for_scope)
+-            # Loop range is evaluated in the enclosing scope
+-            assignment.expr.build_scope(parent_scope)
++        for_scope = _iterator_scope(self.assignments, parent_scope)
+         body = self.body if isinstance(self.body, list) else [self.body]
+         _collect_hoisted_declarations(body, for_scope)
+@@ -1670,5 +1670,5 @@ class ModularIntersectionFor(ModuleInstantiation):
+         body: The module instantiation to execute for each iteration.
+     """
+-    assignments: list[Assignment]
++    assignments: list[Assignment | PositionalArgument]
+     body: ModuleInstantiation
+
+@@ -1678,10 +1678,5 @@ class ModularIntersectionFor(ModuleInstantiation):
+     def build_scope(self, parent_scope: "Scope") -> None:
+         _set_scope(self, parent_scope)
+-        for_scope = parent_scope.child_scope()
+-        for assignment in self.assignments:
+-            _set_scope(assignment, for_scope)
+-            for_scope.define_variable(assignment.name.name, assignment)
+-            assignment.name.build_scope(for_scope)
+-            assignment.expr.build_scope(parent_scope)
++        for_scope = _iterator_scope(self.assignments, parent_scope)
+         body = self.body if isinstance(self.body, list) else [self.body]
+         _collect_hoisted_declarations(body, for_scope)
+diff --git a/src/openscad_parser/ast/pretty_print.py b/src/openscad_parser/ast/pretty_print.py
+index 98a070e..45a10f7 100644
+--- a/src/openscad_parser/ast/pretty_print.py
++++ b/src/openscad_parser/ast/pretty_print.py
+@@ -257,4 +257,6 @@ def _fmt_multiline_args(head: str, args: list, indent: int, w: int, fmt_fn=str)
+
+ def _fmt_assign(assign, indent: int, w: int) -> str:
++    if isinstance(assign, PositionalArgument):
++        return _fmt_expr(assign.expr, indent, w)
+     return f"{assign.name} = {_fmt_expr(assign.expr, indent, w)}"
+
+diff --git a/src/openscad_parser/grammar.py b/src/openscad_parser/grammar.py
+index c997ef9..54aa50b 100644
+--- a/src/openscad_parser/grammar.py
++++ b/src/openscad_parser/grammar.py
+@@ -451,6 +451,10 @@ def child_statement():
+ # --- Modules and Module Control Structures ---
+
++def iterators():
++    return (_comma_list([assignment_expr, positional_argument], not _STRICT_COMMAS.get()),)
++
++
+ def modular_for():
+-    return (KWD_FOR, TOK_PAREN, assignments_expr, TOK_ENDPAREN, child_statement)
++    return (KWD_FOR, TOK_PAREN, iterators, TOK_ENDPAREN, child_statement)
+
+
+@@ -464,5 +468,5 @@ def c_for_incrs():
+
+ def modular_intersection_for():
+-    return (KWD_INTERSECTION_FOR, TOK_PAREN, assignments_expr, TOK_ENDPAREN, child_statement)
++    return (KWD_INTERSECTION_FOR, TOK_PAREN, iterators, TOK_ENDPAREN, child_statement)
+
+
+@@ -743,6 +747,6 @@ def listcomp_each():
+
+ def listcomp_for():
+-    return (KWD_FOR, TOK_PAREN, assignments_expr, TOK_ENDPAREN, vector_element)
++    return (KWD_FOR, TOK_PAREN, iterators, TOK_ENDPAREN, vector_element)
+
+
+ def listcomp_c_for():
