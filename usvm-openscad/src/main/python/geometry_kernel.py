@@ -88,10 +88,15 @@ def _render(source, output, *, env, deadline, definitions=(), fmt=None, nef=Fals
                          errors="replace", timeout=max(0, deadline - time.monotonic()))
     log = run.stderr.splitlines()
     # 2021.01 also returns success after evaluation and CGAL errors. Only
-    # permit the known Nef contact warning and harmless assignment overrides.
+    # permit diagnostics with known evaluation semantics. An unlisted named
+    # argument is handled by OpenSCAD itself on both the CSG and source replay.
     for line in log:
         if re.match(r"(?:ERROR:|WARNING:|EXPORT-(?:WARNING|ERROR):|CGAL (?:error|warning):|Can't open|Can't parse)", line, re.I):
             if line.startswith("WARNING:") and " was overwritten in file " in line:
+                continue
+            if re.fullmatch(r"WARNING: variable [a-zA-Z_][a-zA-Z_0-9]* not specified as parameter in file .+, line \d+", line):
+                continue
+            if line == "WARNING: Scaling a 2D object with 0 - removing object":
                 continue
             if nef and line.startswith("WARNING: Object may not be a valid 2-manifold"):
                 continue

@@ -35,6 +35,21 @@ class NativeGeometryTests(unittest.TestCase):
         self.path.write_text(code)
         return observe(self.path, query, **kwargs)
 
+    def test_unlisted_named_argument_preserves_native_geometry(self):
+        self.assertTrue(self.check(
+            "linear_extrude(2) polygon([[0,0],[3,0],[0,4]],path=[[0,2]]);",
+            {"kind": "volume", "min": 11.99, "max": 12.01})["passed"])
+        self.assertTrue(self.check(
+            "circle(r=2,center=false,$fn=4);",
+            {"kind": "bounds", "min": [-2, -2], "max": [2, 2]})["passed"])
+        with self.assertRaisesRegex(ValueError, "Unable to convert"):
+            self.check("cube(size=[1,undef,2],unlisted=1);", {"kind": "nonempty", "dimension": 3})
+
+    def test_zero_width_2d_projection_contributes_no_area(self):
+        self.assertTrue(self.check(
+            "linear_extrude(1) union(){ rotate([90,0,0]) square(8); square(2); }",
+            {"kind": "volume", "min": 4, "max": 4})["passed"])
+
     def test_regularized_bushing_queries(self):
         self.path.write_text("difference(){ cylinder(r=5,h=4,$fn=64); translate([0,0,-1]) cylinder(r=2,h=6,$fn=64); }")
         checks = [

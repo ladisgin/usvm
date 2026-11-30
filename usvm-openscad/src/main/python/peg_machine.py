@@ -1429,7 +1429,7 @@ class SourceCompiler(Compiler):
                 bindings.append([self.fresh("ignored") if key in special else key, value])
         if name in self.TESSELLATED:
             args = [*args, *[(label, ["dynamic", label]) for label in self.FRAGMENT_VARIABLES]]
-        result = self.geom_node(name, args, children)
+        result = self.geom_node(name, args, children) if self.machine.geometry else children
         return ["let", bindings, result] if bindings else result
 
     def module(self, n, env):
@@ -1491,11 +1491,17 @@ class SourceCompiler(Compiler):
             if self.machine.observe_echo and name in ("union", "difference", "intersection"):
                 return self.block(n.children, env)
             if name in self.PRIMITIVES or name in self.GROUPS:
+                specials = [arg.name.name for arg in n.arguments
+                            if hasattr(arg, "name") and arg.name.name.startswith("$")]
+                # The OpenSCAD 2021.01 binding order was checked for one
+                # fragment variable and at most one ordinary argument.
+                if (name == "offset" and len(n.arguments) <= 2
+                        and len(specials) == 1 and specials[0] in self.FRAGMENT_VARIABLES):
+                    return self.geometry_builtin(n, env, name)
                 args = self.builtin_arguments(n, env)
                 slots = [[self.fresh("arg"), expr] for _, expr in args]
                 if name in self.PRIMITIVES:
                     return ["let", slots, lit([])] if slots else lit([])
-                specials = [arg.name.name for arg in n.arguments if hasattr(arg, "name") and arg.name.name.startswith("$")]
                 if specials:
                     if name not in ("rotate_extrude", "linear_extrude") or specials != ["$fn"]:
                         return self.fail(n, "Special arguments to built-in geometry modules")

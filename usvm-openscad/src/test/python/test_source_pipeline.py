@@ -123,6 +123,26 @@ union(echo("unused union operand") 1) echo("union child");
         lines = [line.removeprefix("ECHO: ") for line in native.read_text().splitlines() if line.startswith("ECHO: ")]
         self.assertEqual(values, [json.loads(line) for line in lines])
 
+    def test_offset_fragment_argument_scope_matches_openscad(self):
+        source = self.write("offset.scad", """
+$fa=12;
+offset(r=echo($fa) 1, $fa=45) { $fa=99; echo($fa); square(1); }
+offset($fa=45, r=echo($fa) 1) { echo($fa); square(1); }
+""")
+        report = self.run_cli(0, "observed", "analyze", source, "--observe-echo")
+        observed = [event["arguments"][0]["value"] for event in report["analysis"]["echoEvents"]]
+        native = self.cwd / "offset.echo"
+        subprocess.run(["openscad", "-o", native, source], check=True)
+        self.assertEqual([45, 45, 12, 45], observed)
+        self.assertEqual(observed, [int(line.removeprefix("ECHO: ")) for line in native.read_text().splitlines()])
+
+    def test_extrude_does_not_apply_offset_argument_order(self):
+        source = self.write("extrude.scad", """
+$fn=12;
+linear_extrude(center=true, height=assert($fn==45) 2, $fn=45) square(1);
+""")
+        self.run_cli(1, "confirmed", "analyze", source)
+
     def test_echo_special_and_discarded_actuals(self):
         source = self.write("actuals.scad", """function f(x)=x;
 cube(echo($fn) 1, $fn=42);
