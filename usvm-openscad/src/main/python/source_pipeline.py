@@ -165,6 +165,8 @@ def make_parser():
     mode.add_argument("--function", metavar="NAME", help="check assertions while evaluating a function")
     mode.add_argument("--module", metavar="NAME", help="check assertions while invoking a module")
     mode.add_argument("--contract", metavar="NAME", help="require a named function to return true")
+    analyze.add_argument("--observe-echo", action="store_true", help="record ordered echo events for finite inputs")
+    analyze.add_argument("--max-echo-records", type=positive_int, help="maximum event/input records (default: 10000)")
     analyze.add_argument("--geometry", metavar="JSON|@FILE", help="check a property of the final rendered geometry")
     analyze.add_argument("--geometry-engine", choices=("symbolic", "native"),
                          help="construct symbolic CSG (default), or render each input with OpenSCAD")
@@ -331,6 +333,10 @@ def execute(args):
         raise InputError("--trig-check requires --trig-mode interval or taylor")
     if args.interval_max_boxes and not continuous:
         raise InputError("--interval-max-boxes requires --trig-mode interval or taylor")
+    if args.max_echo_records and not args.observe_echo:
+        raise InputError("--max-echo-records requires --observe-echo")
+    if args.observe_echo and (continuous or args.geometry_engine == "native"):
+        raise InputError("--observe-echo requires finite symbolic execution")
     if continuous and args.geometry_engine == "native":
         raise InputError("Native enumeration requires finite domains")
     report = {"source": str(source), "mode": mode, "entry": target.get(mode),
@@ -359,7 +365,7 @@ def execute(args):
                 raise InputError("--max-call-depth applies to symbolic execution")
             entry = GeometryEntry(source, roots, args.module, domains)
             return enumerate_geometry(report, entry, domains, geometry, args.max_steps or 1_000_000, args.timeout)
-    program = compile_source(source, domains, libraries=roots, geometry=geometry, **target)
+    program = compile_source(source, domains, libraries=roots, geometry=geometry, observe_echo=args.observe_echo, **target)
     if continuous:
         program["continuousInputs"] = continuous
         if args.trig_mode == "taylor":
@@ -371,7 +377,7 @@ def execute(args):
             program["intervalMaxBoxes"] = args.interval_max_boxes
     program["limits"] = {key: value for key, value in (("maxSteps", args.max_steps),
                          ("maxGeometryEvaluations", args.max_geometry_evaluations),
-                         ("maxNodes", args.max_nodes), ("maxCallDepth", args.max_call_depth)) if value is not None}
+                         ("maxEchoRecords", args.max_echo_records), ("maxNodes", args.max_nodes), ("maxCallDepth", args.max_call_depth)) if value is not None}
     try:
         analysis = run_machine(program, args.timeout)
     except subprocess.TimeoutExpired:
@@ -394,6 +400,8 @@ def execute(args):
         return report, 1 if concrete["status"] == "confirmed" else 3
     if status == "no_violation":
         if geometry is None and mode != "contract" and analysis["metrics"]["assertionChecks"] == 0:
+            if args.observe_echo:
+                return {**report, "status": "observed"}, 0
             report.update(status="no_assertions_reached",
                           reason="No assertion was reached. Inspect library entries or select a Boolean contract.")
             return report, 3

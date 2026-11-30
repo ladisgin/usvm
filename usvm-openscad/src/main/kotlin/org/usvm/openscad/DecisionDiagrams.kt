@@ -118,6 +118,27 @@ internal class DecisionDiagrams(domainSizes: List<Int>, private val maxNodes: In
         return (current as Leaf).value
     }
 
+    /** Visit the input choices allowed by a Boolean guard, including reduced (skipped) axes. */
+    fun forEachModel(path: Int, visit: (IntArray) -> Unit) {
+        val model = IntArray(sizes.size)
+        val guards = IntArray(sizes.size + 1)
+        guards[0] = path
+        val no = constant(false)
+        var axis = 0
+        while (axis >= 0) {
+            if (guards[axis] == no || axis == sizes.size || model[axis] == sizes[axis]) {
+                if (axis == sizes.size && guards[axis] != no) visit(model)
+                if (axis < sizes.size) model[axis] = 0
+                axis--
+                if (axis >= 0) model[axis]++
+            } else {
+                val node = nodes[guards[axis]]
+                guards[axis + 1] = if (node is Branch && node.axis == axis) node.children[model[axis]] else guards[axis]
+                axis++
+            }
+        }
+    }
+
     /** The first satisfying assignment in input order. Skipped axes can take any value. */
     fun witness(path: Int): IntArray? {
         val no = unique[Leaf(false)]

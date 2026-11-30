@@ -486,29 +486,8 @@ class Compiler:
             if len(args) not in (3, 4):
                 return self.fail(n, "rands expects three or four arguments")
             return ["op", name, *[value for _, value in args]]
-        if name == "search" and any(k is not None for k, _ in args):
-            labels = [
-                "match_value",
-                "string_or_vector",
-                "num_returns_per_match",
-                "index_col_num",
-            ]
-            slots = [None, None, lit(1), lit(0)]
-            used = set()
-            positional = 0
-            for k, v in args:
-                if k is not None and k not in labels:
-                    return self.fail(n, "Unsupported search argument")
-                index = positional if k is None else labels.index(k)
-                if index >= len(labels) or index in used:
-                    return self.fail(n, "Ambiguous search argument")
-                slots[index] = v
-                used.add(index)
-                positional += k is None
-            if slots[0] is None or slots[1] is None:
-                return self.fail(n, "Missing search argument")
-            return ["op", name, *slots]
-        if name in BUILTINS and all(k is None for k, _ in args):
+        # OpenSCAD's function builtins consume search operands by position, even with labels.
+        if name in BUILTINS and (name == "search" or all(k is None for k, _ in args)):
             if name == "search":
                 valid = 2 <= len(args) <= 4
             elif name in {"atan2", "cross", "lookup", "pow"}:
@@ -819,8 +798,20 @@ def enter_module(name, body):
     return ["let", [[stack, pushed], ["$parent_modules", ["op", "len", ["var", stack]]]], body]
 
 
+def may_observe(node):
+    """A call or assertion in a default/initializer may have effects before native argument binding."""
+    if isinstance(node, list):
+        return any(may_observe(item) for item in node)
+    if node is None or not hasattr(node, "position") or type(node).__name__ == "FunctionLiteral":
+        return False
+    if type(node).__name__ in ("EchoOp", "PrimaryCall", "AssertOp"):
+        return True
+    return any(may_observe(child) for field, child in vars(node).items() if field != "position")
+
+
 class SourceMachine:
-    def __init__(self, project, overrides, geometry=False):
+    def __init__(self, project, overrides, geometry=False, observe_echo=False):
+        self.observe_echo = observe_echo
         self.project = project
         self.overrides = overrides
         self.geometry = geometry
@@ -833,12 +824,59 @@ class SourceMachine:
         self.pending_lambdas = {}
         self.expressions = []
         self.nested_modules = {}
+        self.nested_parameters = {}
         self.inlining = set()
         self.serial = 0
 
     def fresh(self, name):
         self.serial += 1
         return f"#src{self.serial}:{name}"
+
+    def binding_effects(self, params, caller, target):
+        if not self.observe_echo:
+            return False
+        return (any(may_observe(p.default) for p in params)
+                or (caller is not target and any(may_observe(self.project.node(span).expr)
+                                                  for span in target.globals.values())))
+
+    def user_arguments(self, args, params, caller, target):
+        if not self.observe_echo or not args:
+            return args
+        # Resolve positional names before dropping overwritten and excess operands.
+        positional = iter(p.name.name for p in params)
+        supplied = {}
+        for i, (label, value) in enumerate(args):
+            name = label if label is not None else next(positional, None)
+            if name is not None:
+                supplied[name] = (i, name, value)
+        retained = [[name, value] for _, name, value in sorted(supplied.values())]
+        # A special formal's default can be visible in the caller while native
+        # OpenSCAD evaluates an actual. The ordinary call frame evaluates actuals first.
+        if any(p.name.name.startswith("$") for p in params) and any(v[0] != "lit" for _, v in retained):
+            return [[name, ["unsupported", "Computed argument with a special formal during echo observation"]]
+                    for name, _ in retained]
+        return self.binding_arguments(retained, other_bindings=self.binding_effects(params, caller, target))
+
+    def binding_arguments(self, args, *, other_bindings=False):
+        # Native user calls evaluate defaults before actuals, then bind supplied
+        # parameters through an unordered map. Guard only evaluation of the actuals.
+        if not self.observe_echo:
+            return args
+        specials = [(i, name, expr) for i, (name, expr) in enumerate(args) if name and name.startswith("$")]
+        if specials and len(args) > 1 and not all(v[0] == "lit" for _, v in args):
+            if len(args) != 2 or len(specials) != 1 or specials[0][2][0] != "lit":
+                return [[label, ["unsupported", "Dynamic argument binding order during echo observation"]]
+                        for label, _ in args]
+            # In a two-element binding map the second actual is evaluated first.
+            # Its special value is visible to the first actual, including called functions.
+            index, name, value = specials[0]
+            if index == 1:
+                label, first = args[0]
+                args = [[label, ["let", [[name, value]], first]], args[1]]
+        if not other_bindings and sum(not pure_value(v) for _, v in args) < 2:
+            return args
+        return [[label, value if pure_value(value) else
+                 ["let", [["$#echoBindingOrder", lit(True)]], value]] for label, value in args]
 
     def share_argument(self, value):
         # The closure and named fallback consume the same syntax in the caller.
@@ -919,6 +957,9 @@ class SourceMachine:
         key = f"{kind}:{target.path}:{name}"
         if key not in self.functions:
             self.pending[key] = target, kind, name
+        if self.observe_echo and args:
+            params = self.project.node(target.symbols[kind, name]).parameters
+            args = self.user_arguments(args, params, caller, target)
         if target is caller:
             call = ["call", key, args]
             return enter_module(name, call) if kind == "module" else call
@@ -994,7 +1035,8 @@ class SourceCompiler(Compiler):
                 # OpenSCAD reports an unknown lexical variable as undef.
                 return lit(None)
         if kind == "PrimaryCall" and type(n.left).__name__ != "Identifier":
-            return ["invoke", self.expr(n.left, env), self.arguments(n.arguments, env)]
+            return ["invoke", self.expr(n.left, env), self.machine.binding_arguments(
+                self.arguments(n.arguments, env))]
         if kind == "PrimaryCall":
             name = n.left.name
             args = self.arguments(n.arguments, env)
@@ -1008,12 +1050,12 @@ class SourceCompiler(Compiler):
                 if (name in BUILTINS or ("function", name) in self.local_symbols
                         or self.scope.resolve("function", name) is not None):
                     args = [[label, self.machine.share_argument(expr)] for label, expr in args]
-                invoke = ["invoke", value, args]
+                invoke = ["invoke", value, self.machine.binding_arguments(args)]
             else:
                 return self.named_call(n, env, args)
             return ["if", ["op", "is_function", value], invoke, self.named_call(n, env, args)]
         if kind == "EchoOp":
-            return self.evaluate_args(n.arguments, env, self.expr(n.body, env))
+            return self.echo(n, env, self.expr(n.body, env))
         if kind == "CommentedExpr":
             return self.expr(n.expr, env)
         return super().expr(n, env)
@@ -1022,6 +1064,7 @@ class SourceCompiler(Compiler):
         name = n.left.name
         local = self.local_symbols.get(("function", name))
         if local is not None:
+            args = self.machine.user_arguments(args, self.machine.nested_parameters[local], self.scope, self.scope)
             return ["call", local, args]
         target = self.scope.resolve("function", name)
         if target is not None:
@@ -1074,6 +1117,13 @@ class SourceCompiler(Compiler):
             local[name] = ["var", name]
         self.machine.functions[key] = {"params": params, "body": self.expr(node.body, local),
                                        "source": self.span.position(node)}
+        if self.machine.binding_effects(node.parameters, self.scope, self.scope):
+            self.machine.functions[key]["effectfulDefaults"] = True
+
+    def echo(self, node, env, body):
+        if self.machine.observe_echo:
+            return ["echo", self.span.position(node), self.arguments(node.arguments, env), body]
+        return self.evaluate_args(node.arguments, env, body)
 
     def evaluate_args(self, arguments, env, body):
         bindings = [[self.fresh("argument"), value] for _, value in self.arguments(arguments, env)]
@@ -1133,7 +1183,8 @@ class SourceCompiler(Compiler):
         compiler.children = self.children
         compiler.local_symbols = self.local_symbols.copy()
         for (kind, name), node in declarations.items():
-            compiler.local_symbols[kind, name] = self.fresh(kind + ":" + name)
+            key = compiler.local_symbols[kind, name] = self.fresh(kind + ":" + name)
+            self.machine.nested_parameters[key] = node.parameters
 
         if any(isinstance(value, tuple) for value in env.values()) or any(
             type(node.expr).__name__ == "FunctionLiteral" for node in assignments.values()
@@ -1251,6 +1302,7 @@ class SourceCompiler(Compiler):
         self.machine.inlining.add(key)
         try:
             args = self.arguments(n.arguments, child_env)
+            args = self.machine.user_arguments(args, module.parameters, self.scope, target)
             params = [p.name.name for p in module.parameters]
             captured, supplied = [], {}
             positional = 0
@@ -1293,6 +1345,33 @@ class SourceCompiler(Compiler):
         ref = ["var", key]
         return ["let", [[key, children]], ["if", ["op", "len", ref], self.group(ref, name), lit([])]]
 
+    # OpenSCAD 2021.01 discards excess positional arguments before evaluating them.
+    POSITIONAL_COUNTS = {
+        "circle": 1, "square": 2, "polygon": 3, "text": 3, "sphere": 1, "cube": 2,
+        "cylinder": 4, "polyhedron": 3, "import": 5, "surface": 3, "hull": 0, "minkowski": 1,
+        "translate": 1, "rotate": 2, "scale": 1, "resize": 3, "mirror": 1, "multmatrix": 1,
+        "color": 2, "offset": 1, "linear_extrude": 8, "rotate_extrude": 4, "projection": 1, "render": 1,
+    }
+
+    def builtin_arguments(self, n, env):
+        args = self.arguments(n.arguments, env)
+        if not self.machine.observe_echo:
+            return args
+        bound = []
+        positional = 0
+        last = {name: i for i, (name, _) in enumerate(args) if name is not None}
+        for i, (name, value) in enumerate(args):
+            if name is None:
+                positional += 1
+                if positional > self.POSITIONAL_COUNTS[n.name.name]:
+                    continue
+            elif last[name] != i:
+                continue
+            bound.append([name, value])
+        # A labelled actual can replace a positional binding of the same formal.
+        mixed = positional > 0 and any(not label.startswith("$") for label in last)
+        return self.machine.binding_arguments(bound, other_bindings=mixed)
+
     def geometry_builtin(self, n, env, name):
         if name == "surface":
             return self.fail(n, "External geometry file in " + name)
@@ -1302,7 +1381,7 @@ class SourceCompiler(Compiler):
         if name in self.PRIMITIVES and any(type(child).__name__ not in ("CommentLine", "CommentSpan")
                                            for child in n.children):
             return self.fail(n, "Primitive " + name + " does not support child modules")
-        args = self.arguments(n.arguments, env)
+        args = self.builtin_arguments(n, env)
         if name == "import":
             # Only a statically selected file can be captured in the portable IR.
             files = [i for i, (label, _) in enumerate(args) if label == "file" or (label is None and i == 0)]
@@ -1382,7 +1461,7 @@ class SourceCompiler(Compiler):
             return ["let", bindings, self.group(self.block(n.children, local))]
         if kind == "ModularEcho":
             children = self.block(n.children, env)
-            return self.evaluate_args(n.arguments, env, self.nonempty_group(children) if self.machine.geometry else children)
+            return self.echo(n, env, self.nonempty_group(children) if self.machine.geometry else children)
         if kind == "ModularIntersectionFor":
             return self.group(self.loop(n.assignments, env, lambda local: self.block(n.body, local)), "intersection")
         if kind == "ModularCall":
@@ -1391,7 +1470,9 @@ class SourceCompiler(Compiler):
             if local is not None:
                 if n.children:
                     return self.with_children(n, env, self.scope, local)
-                return enter_module(name, ["call", local, self.arguments(n.arguments, env)])
+                args = self.machine.user_arguments(self.arguments(n.arguments, env), self.machine.nested_parameters[local],
+                                                   self.scope, self.scope)
+                return enter_module(name, ["call", local, args])
             target = self.scope.resolve("module", name)
             if target is not None:
                 if n.children:
@@ -1401,23 +1482,27 @@ class SourceCompiler(Compiler):
                 return self.selected_children(n, env)
             if self.machine.geometry and (name in self.PRIMITIVES or name in self.GROUPS):
                 return self.geometry_builtin(n, env, name)
-            if name in self.PRIMITIVES:
-                return self.evaluate_args(n.arguments, env, lit([]))
-            if name in self.GROUPS:
+            if self.machine.observe_echo and name in ("union", "difference", "intersection"):
+                return self.block(n.children, env)
+            if name in self.PRIMITIVES or name in self.GROUPS:
+                args = self.builtin_arguments(n, env)
+                slots = [[self.fresh("arg"), expr] for _, expr in args]
+                if name in self.PRIMITIVES:
+                    return ["let", slots, lit([])] if slots else lit([])
                 specials = [arg.name.name for arg in n.arguments if hasattr(arg, "name") and arg.name.name.startswith("$")]
                 if specials:
                     if name not in ("rotate_extrude", "linear_extrude") or specials != ["$fn"]:
                         return self.fail(n, "Special arguments to built-in geometry modules")
-                    args = self.arguments(n.arguments, env)
-                    slots = [[self.fresh("arg"), expr] for _, expr in args]
                     fn = next(slot for (label, _), (slot, _) in zip(args, slots) if label == "$fn")
                     return ["let", slots + [["$fn", ["var", fn]]], self.block(n.children, env)]
-                return self.evaluate_args(n.arguments, env, self.block(n.children, env))
+                children = self.block(n.children, env)
+                return ["let", slots, children] if slots else children
             return self.fail(n, "Unknown module: " + name)
         return super().module(n, env)
 
 
-def compile_source(source, domains, *, libraries=(), function=None, module=None, contract=None, geometry=None):
+def compile_source(source, domains, *, libraries=(), function=None, module=None, contract=None, geometry=None,
+                   observe_echo=False):
     """Build a machine query from an OpenSCAD model or named library entry point."""
     if sum(entry is not None for entry in (function, module, contract)) > 1:
         raise ValueError("Select one function, module, or contract")
@@ -1434,7 +1519,7 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
     # Capture command-line inputs in dynamic machine bindings so a formal with
     # the same name cannot shadow an OpenSCAD -D override in another library.
     overrides = {param: "$#input:" + param for param in domains} if name is None else {}
-    machine = SourceMachine(project, overrides, geometry is not None)
+    machine = SourceMachine(project, overrides, geometry is not None, observe_echo)
     def postcondition(shapes):
         if geometry is None:
             return lit(True)
@@ -1470,6 +1555,8 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
     defaults = SourceCompiler.CONFIG_DEFAULTS | {"$preview": geometry is None}
     config = [["$#moduleStack", lit([])], *[[key, lit(value)] for key, value in defaults.items()]]
     program = {"inputs": domains, "functions": machine.definitions(), "goal": ["let", config, goal]}
+    if observe_echo:
+        program["observeEcho"] = True
     if machine.expressions:
         program["expressions"] = machine.expressions
     if machine.dxf_assets:

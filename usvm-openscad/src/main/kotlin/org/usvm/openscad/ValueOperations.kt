@@ -1,5 +1,10 @@
 package org.usvm.openscad
 
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonNull
+import com.google.gson.JsonObject
+import com.google.gson.JsonPrimitive
 import org.usvm.approximation.RealInterval
 import java.util.Locale
 import kotlin.math.abs
@@ -444,6 +449,18 @@ object ValueOperations {
             else if (needle is List<*>) result.add(emptyList<Any?>())
         }
         return result
+    }
+
+    internal fun echoValue(value: Any?): JsonElement = when (value) {
+        null -> JsonNull.INSTANCE
+        is String -> JsonPrimitive(value)
+        is Boolean -> JsonPrimitive(value)
+        is Number -> if (value.toDouble().isFinite()) JsonPrimitive(value) else JsonObject().apply {
+            addProperty("number", render(value))
+        }
+        is List<*> -> JsonArray().apply { value.forEach { add(echoValue(it)) } }
+        is Range -> JsonObject().apply { add("range", echoValue(listOf(value.start, value.step, value.end))) }
+        else -> throw UnsupportedOperationException("Echo of a function or internal value")
     }
 
     fun render(value: Any?): String = when (value) {
