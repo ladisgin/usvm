@@ -105,6 +105,8 @@ class CorpusMachineTest {
         val malformed = listOf(
             """["if",["lit",true],["lit",true],["var"]]""",
             """["op","+",["lit",1],["lit",2],["lit",3]]""",
+            """["op","ord"]""",
+            """["op","ord",["lit","A"],["lit","B"]]""",
             """["lit",{"x":2}]""",
             """["let",[["x"]],["lit",true]]""",
             """["call","f",[[null]]]""",

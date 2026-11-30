@@ -24,7 +24,32 @@ import kotlin.math.sqrt
  */
 object ValueOperations {
     // A range is a first-class [start : step : end] triple. It expands only during iteration.
-    private data class Range(val start: Double, val step: Double, val end: Double)
+    private data class Range(val start: Double, val step: Double, val end: Double) {
+        fun elementCount(): Double {
+            if (step == 0.0 || step.isNaN() || start.isNaN() || end.isNaN()) return 0.0
+            if ((step > 0 && start > end) || (step < 0 && start < end)) return 0.0
+            if (start == end || step.isInfinite()) return 1.0
+            // Preserve endpoints lost to binary64 rounding, e.g. [0:0.1:0.3].
+            return floor(Math.nextUp((end - start) / step)) + 1.0
+        }
+
+        fun element(index: Int): Double {
+            if (index == 0) return start
+            val separate = start + index * step
+            val fused = Math.fma(index.toDouble(), step, start)
+            if (separate.toRawBits() == fused.toRawBits()) return separate
+            return when (fusedRangeStep) {
+                true -> fused
+                false -> separate
+                null -> throw UnsupportedOperationException("Cannot determine native range rounding")
+            }
+        }
+    }
+
+    // Range elements use the installed C++ build's multiply-add rounding.
+    private val fusedRangeStep by lazy {
+        probeFusedRounding("n=len(chr([0.1:0.3:1.1])); echo(n==0,n==1);")
+    }
 
     fun truth(value: Any?): Boolean = when (value) {
         null -> false
@@ -42,17 +67,9 @@ object ValueOperations {
         is List<*> -> value
         is String -> codePoints(value)
         is Range -> {
-            if (value.step == 0.0 || !value.step.isFinite()) emptyList()
-            else {
-                val intervals = (value.end - value.start) / value.step
-                if (intervals < 0 || intervals.isNaN()) emptyList()
-                else {
-                    // Preserve a final endpoint lost to binary64 rounding, e.g. [0:0.1:0.3].
-                    val count = floor(Math.nextUp(intervals)) + 1.0
-                    if (count > 100_000) throw UnsupportedOperationException("Range exceeds 100000 elements")
-                    List(count.toInt()) { value.start + it * value.step }
-                }
-            }
+            val count = value.elementCount()
+            if (count > 100_000) throw UnsupportedOperationException("Range exceeds 100000 elements")
+            List(count.toInt(), value::element)
         }
         else -> listOf(value)
     }
@@ -85,6 +102,8 @@ object ValueOperations {
                 is List<*> -> a.size.toDouble()
                 else -> null
             }
+            "ord" -> ordinal(args.singleOrNull() as? String)
+            "chr" -> buildString { args.forEach { appendCharacters(it) } }
             "range" -> makeRange(args)
             "concat" -> args.flatMap { if (it is List<*>) it else listOf(it) }
             "flatten1" -> (a as? List<*>)?.flatMap { if (it is List<*>) it else listOf(it) }
@@ -205,6 +224,33 @@ object ValueOperations {
         val end = (args.last() as Number).toDouble()
         if (args.size == 2) return Range(minOf(start, end), 1.0, maxOf(start, end))
         return Range(start, (args[1] as Number).toDouble(), end)
+    }
+
+    private fun ordinal(value: String?): Double? {
+        if (value.isNullOrEmpty() || value[0] == '\u0000') return null
+        // Native ord validates UTF-8 up to the first NUL. Raw JSON IR can contain lone surrogates.
+        var offset = 0
+        while (offset < value.length && value[offset] != '\u0000') {
+            val point = value.codePointAt(offset)
+            if (point in 0xD800..0xDFFF) return null
+            offset += Character.charCount(point)
+        }
+        return value.codePointAt(0).toDouble()
+    }
+
+    private fun StringBuilder.appendCharacters(value: Any?) {
+        when (value) {
+            is Number -> {
+                val point = value.toDouble().toInt()
+                if (point in 1..Character.MAX_CODE_POINT && point !in 0xD800..0xDFFF) appendCodePoint(point)
+            }
+            is List<*> -> value.forEach { appendCharacters(it) }
+            is Range -> {
+                val count = value.elementCount()
+                // chr skips a whole range when its native element count reaches 10,000.
+                if (count < 10_000) repeat(count.toInt()) { appendCharacters(value.element(it)) }
+            }
+        }
     }
 
     private fun codePoints(s: String): List<String> = s.codePoints().toArray().map { String(Character.toChars(it)) }

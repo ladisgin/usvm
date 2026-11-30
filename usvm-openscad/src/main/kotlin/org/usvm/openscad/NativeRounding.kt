@@ -1,0 +1,34 @@
+package org.usvm.openscad
+
+import java.io.IOException
+import java.nio.file.Files
+import java.util.concurrent.TimeUnit
+/** Probe an implementation-dependent rounding choice. The source echoes (separate, fused). */
+internal fun probeFusedRounding(probe: String): Boolean? =
+    try {
+        val dir = Files.createTempDirectory("usvm-rounding-").toFile()
+        try {
+            val source = dir.resolve("check.scad")
+            val output = dir.resolve("check.echo")
+            source.writeText(probe)
+            val process = ProcessBuilder("openscad", "-o", output.path, source.path)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            try {
+                if (!process.waitFor(5, TimeUnit.SECONDS) || process.exitValue() != 0 || output.length() !in 1..256L) null
+                else when (output.readText().trim()) {
+                    "ECHO: true, false" -> false
+                    "ECHO: false, true" -> true
+                    else -> null
+                }
+            } finally {
+                if (process.isAlive) process.destroyForcibly()
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    } catch (_: IOException) {
+        null
+    } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        null
+    }

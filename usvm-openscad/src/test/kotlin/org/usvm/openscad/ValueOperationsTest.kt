@@ -61,6 +61,28 @@ class ValueOperationsTest {
     }
 
     @Test
+    fun ordinalUsesTheFirstUnicodeScalar() {
+        assertEquals(65.0, op("ord", "ABC"))
+        assertEquals(129418.0, op("ord", "🦊A"))
+        for (value in listOf("", null, 65, listOf("A"), "A\uD800")) assertNull(op("ord", value))
+    }
+
+    @Test
+    fun charactersConcatenateScalarsVectorsAndRanges() {
+        assertEquals("", op("chr"))
+        assertEquals("A🦊BC", op("chr", 65.9, listOf(129418, listOf(true, 66)), null, "D", 67))
+        for (point in listOf(1, 0xD7FF, 0xE000, 0xFFFF, 0x10FFFF)) {
+            assertEquals(point.toDouble(), op("ord", op("chr", point)))
+        }
+        for (point in listOf(-1, 0, 0xD800, 0xDFFF, 0x110000, Double.NaN, Double.POSITIVE_INFINITY)) {
+            assertEquals("", op("chr", point))
+        }
+        assertEquals("CBA", op("chr", op("range", 67, -1, 65)))
+        assertEquals(9999, (op("chr", op("range", 1, 9999)) as String).length)
+        assertEquals("A", op("chr", op("range", 1, 10000), 65))
+    }
+
+    @Test
     fun rangesPreserveTypeOrderAndStep() {
         val reverse = op("range", 3, 1)
         assertEquals(listOf(1.0, 2.0, 3.0), ValueOperations.iterate(reverse))

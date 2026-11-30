@@ -477,6 +477,11 @@ class Compiler:
         if self.lib is not None and self.lib.visible(name, self.span.origin):
             self.lib.reference(name)
             return ["call", name, args]
+        if name in ("ord", "chr"):
+            # Both use argument order even when labels are present. A bad ord arity skips evaluation.
+            if name == "ord" and len(args) != 1:
+                return lit(None)
+            return ["op", name, *[value for _, value in args]]
         if name == "rands":
             if len(args) not in (3, 4):
                 return self.fail(n, "rands expects three or four arguments")

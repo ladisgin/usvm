@@ -127,7 +127,7 @@ internal fun validateMachineIr(program: JsonObject) {
                 val op = name(node[1], path)
                 val operands = node.size() - 2
                 val counts = when (op) {
-                    "!", "len", "is_undef", "is_num", "is_string", "is_bool", "is_list", "abs", "floor",
+                    "!", "len", "ord", "is_undef", "is_num", "is_string", "is_bool", "is_list", "abs", "floor",
                     "ceil", "round", "sqrt", "ln", "log", "exp", "sin", "cos", "tan", "asin", "acos", "atan",
                     "is_function", "norm", "sign", "flatten1" -> 1..1
                     "==", "!=", "<", "<=", ">", ">=", "&&", "||", "*", "/", "%", "^", "pow",
@@ -137,6 +137,7 @@ internal fun validateMachineIr(program: JsonObject) {
                     "range" -> 2..3
                     "search" -> 2..4
                     "rands" -> 3..4
+                    "chr", "concat", "str" -> 0..Int.MAX_VALUE
                     "min", "max" -> 1..Int.MAX_VALUE
                     else -> 0..Int.MAX_VALUE
                 }

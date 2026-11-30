@@ -149,6 +149,26 @@ function check(n) = let(r=[n:-2:1], v=[n,2,3])
         source.write_text("function check(n)=let(r=[n:-2:1]) r.begin!=5;")
         self.assertEqual({"n": 5}, self.run_cli(1, "confirmed", *args)["analysis"]["inputs"])
 
+    def test_unicode_character_functions(self):
+        src = self.write("unicode.scad", """
+function check(n) = chr() == "" && is_undef(ord()) && is_undef(ord("", assert(false) 0))
+    && is_undef(ord([])) && is_undef(ord("")) && ord(s="🦊A") == 129418
+    && chr(x=65.75, y=[n, [66:67]], z=[0, -1, 55296, 1114112]) == str("A", chr(n), "BC")
+    && ord(chr(n)) == n;
+""")
+        args = ("analyze", src, "--contract", "check")
+        self.run_cli(0, "no_violation", *args, "--inputs", '{"n":[65,129418,1114111]}')
+        bad = self.run_cli(1, "confirmed", *args, "--inputs", '{"n":[65,55296]}')
+        self.assertEqual({"n": 55296}, bad["analysis"]["inputs"])
+
+    def test_character_range_uses_native_rounding(self):
+        model = self.write("fraction.scad", "echo(len(chr([0.1:0.3:1.1])));")
+        output = self.root / "range.echo"
+        subprocess.run(["openscad", "-o", output, model], check=True, timeout=15)
+        length = {"ECHO: 0": 0, "ECHO: 1": 1}[output.read_text().strip()]
+        model.write_text(f"r=[0.1:0.3:1.1]; assert(len(chr(r))=={length} && chr(r)==chr([for (x=r) x]));")
+        self.run_cli(0, "no_violation", "analyze", model)
+
     def test_seeded_rands_matches_native_for_each_finite_input(self):
         source = self.write("random.scad", """
 function check(s) = let(x=rands(0,1,2,seed_value=s))

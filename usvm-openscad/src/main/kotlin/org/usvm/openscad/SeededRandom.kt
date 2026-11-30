@@ -1,8 +1,5 @@
 package org.usvm.openscad
 
-import java.io.IOException
-import java.nio.file.Files
-import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /** The 2021.01 rands builtin reads argument values in call-site order, even when named. */
@@ -40,33 +37,7 @@ internal fun scadRandom(args: List<Any?>): List<Double>? {
 // C++ uniform_real_distribution can contract (max-min)*u+min. Determine the installed
 // build's behaviour once if it affects a draw. Both literals round-trip exactly.
 private val nativeFusedScaling: Boolean? by lazy {
-    try {
-        val dir = Files.createTempDirectory("usvm-rands-").toFile()
-        try {
-            val source = dir.resolve("check.scad")
-            val output = dir.resolve("check.echo")
-            source.writeText("v=rands(-1,4,1,17)[0]; echo(v==-0.09111114068112225,v==-0.09111114068112222);")
-            val process = ProcessBuilder("openscad", "-o", output.path, source.path)
-                .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
-            try {
-                if (!process.waitFor(5, TimeUnit.SECONDS) || process.exitValue() != 0 || output.length() !in 1..256L) null
-                else when (output.readText().trim()) {
-                    "ECHO: true, false" -> false
-                    "ECHO: false, true" -> true
-                    else -> null
-                }
-            } finally {
-                if (process.isAlive) process.destroyForcibly()
-            }
-        } finally {
-            dir.deleteRecursively()
-        }
-    } catch (_: IOException) {
-        null
-    } catch (_: InterruptedException) {
-        Thread.currentThread().interrupt()
-        null
-    }
+    probeFusedRounding("v=rands(-1,4,1,17)[0]; echo(v==-0.09111114068112225,v==-0.09111114068112222);")
 }
 
 /** Hash the exact binary rational modulo 2^31-1, with the sign restored (OpenSCAD linalg.cc). */
