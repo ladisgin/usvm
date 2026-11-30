@@ -135,6 +135,16 @@ Append `--trig-check cvc5` or `--trig-check dreal` to require a solver check of 
 
 Other USVM frontends can use the `org.usvm.approximation` package in `usvm-core`. `RealTheoryBackend.enclose(function, unit, argument)` accepts radian or degree intervals. `IntervalRealTheory` implements the numeric enclosures. `SolverCheckedRealTheory` can wrap a backend with a `TrigRangeOracle`. `TrigRangeQuery.toSmtLib` and `SmtLibTrigOracle` provide SMT-LIB export and optional process transport. The OpenSCAD Kotlin entry point accepts an injected backend via `CorpusMachine.analyze(program, backend)`.
 
+### Inspecting the faces of a polyhedron
+
+`analyze part.scad --polyhedron-faces` reports the evaluated point coordinates and ordered face indices in `analysis.polyhedron.points` and `analysis.polyhedron.faces` before transforms, Boolean operations or triangulation. For example, inspect a named module at one finite input configuration:
+
+```sh
+"$cli" analyze parts.scad --module bracket --inputs '{"size":[5]}' --polyhedron-faces
+```
+
+A successful observation returns `observed` (exit 0). The query traverses the selected CSG subtree, including operands of a difference and background nodes, and requires exactly one occurrence of a `polyhedron`. Use a named module to isolate one operand. The supported primitive takes a list of finite 3D points and explicit faces with integer indices. Indices are zero-based in the primitive's local coordinates. Source assertions still run.
+
 ### Checking rendered geometry
 
 The following property checks whether any material obstructs a rectangular passage in a 3D part. The same invocation accepts a project directory, library paths, or a named module via `--module`.

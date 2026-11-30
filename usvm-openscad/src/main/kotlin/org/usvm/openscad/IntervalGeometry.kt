@@ -44,23 +44,6 @@ internal fun unionRelations(parts: List<BoxRelation>): BoxRelation = when {
     else -> BoxRelation.UNKNOWN
 }
 
-private fun arguments(labels: List<*>, values: List<*>, positional: List<String>, extra: Set<String> = emptySet()): Map<String, Any?> {
-    val result = mutableMapOf<String, Any?>()
-    var named = false
-    for ((i, raw) in labels.withIndex()) {
-        val key = if (raw == null) {
-            if (named || i >= positional.size) unsupported("ambiguous positional geometry argument")
-            positional[i]
-        } else {
-            named = true
-            raw as String
-        }
-        if (key !in positional && key !in extra || key in result) unsupported("unknown or repeated argument $key")
-        result[key] = values[i]
-    }
-    return result
-}
-
 private fun Map<String, Any?>.centered(): Boolean =
     if ("center" in this) this["center"] as? Boolean ?: unsupported("expected Boolean center") else false
 
@@ -133,7 +116,7 @@ private fun cylinderRelation(args: Map<String, Any?>, probe: GeometryBox): BoxRe
 /** An untwisted, unscaled extrusion is the product of a fixed planar section and a Z interval. */
 internal fun extrusionRelation(labels: List<*>, values: List<*>, probe: GeometryBox,
                               classifySection: (List<RealInterval>) -> BoxRelation): BoxRelation {
-    val args = arguments(labels, values, listOf("height"), setOf("center", "convexity", "twist", "slices",
+    val args = geometryArguments(labels, values, listOf("height"), setOf("center", "convexity", "twist", "slices",
         "scale", "\$fn", "\$fa", "\$fs"))
     val height = real(args.getOrDefault("height", 100))
     if (height.lower <= 4 * vertexSlack) unsupported("linear_extrude height too small for the vertex guard")
@@ -161,13 +144,13 @@ internal fun classifyGeometry(
 ): BoxRelation {
     if (name == "cube" || name == "cylinder") {
         if (children != 0) unsupported("unexpected primitive children")
-        return if (name == "cube") cubeRelation(arguments(labels, values, listOf("size", "center")), probe)
-        else cylinderRelation(arguments(labels, values, listOf("h", "r1", "r2", "center"),
+        return if (name == "cube") cubeRelation(geometryArguments(labels, values, listOf("size", "center")), probe)
+        else cylinderRelation(geometryArguments(labels, values, listOf("h", "r1", "r2", "center"),
             setOf("r", "d", "d1", "d2", "\$fn", "\$fa", "\$fs")), probe)
     }
     val local = when (name) {
         "translate" -> {
-            val args = arguments(labels, values, listOf("v"))
+            val args = geometryArguments(labels, values, listOf("v"))
             val offset = vector(args["v"])
             val travel = probe.translationMagnitude + offset.maxOf(::magnitude)
             if (travel > coordinateLimit) unsupported("combined translation exceeds $coordinateLimit model units")

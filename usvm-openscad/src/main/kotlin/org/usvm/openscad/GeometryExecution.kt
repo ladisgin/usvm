@@ -1,5 +1,6 @@
 package org.usvm.openscad
 
+import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonObject
 import com.google.gson.JsonParseException
@@ -13,6 +14,23 @@ import java.util.Base64
 import java.util.concurrent.TimeUnit
 
 internal fun unsupportedGeometry(reason: String): Nothing = throw UnsupportedOperationException(reason)
+
+internal fun geometryArguments(labels: List<*>, values: List<*>, positional: List<String>, extra: Set<String> = emptySet()): Map<String, Any?> {
+    val result = mutableMapOf<String, Any?>()
+    var named = false
+    for ((i, raw) in labels.withIndex()) {
+        val key = if (raw == null) {
+            if (named || i >= positional.size) unsupportedGeometry("ambiguous positional geometry argument")
+            positional[i]
+        } else {
+            named = true
+            raw as String
+        }
+        if (key !in positional && key !in extra || key in result) unsupportedGeometry("unknown or repeated argument $key")
+        result[key] = values[i]
+    }
+    return result
+}
 
 /** Intern CSG by operator, concrete argument values and ordered child handles. Each instance
  * belongs to one finite-domain analysis. Only roots demanded by a query are rendered. */
@@ -111,12 +129,51 @@ internal class GeometryExecution(
         return listOf(if (root == null) shape else shape.copy(root = root))
     }
 
-    fun check(operands: List<Any?>): Boolean {
-        val contract = operands[0] as? String ?: unsupportedGeometry("Expected a geometry query string")
-        val children = shapes(operands[1])
+    private fun selectedRoots(value: Any?): List<Shape> {
+        val children = shapes(value)
         val root = firstRoot(children)
         if (root?.conflict == true) unsupportedGeometry("More than one Root Modifier (!)")
-        val query = Query(contract, if (root == null) children else listOf(Shape(root.handle, root.continuous)))
+        return if (root == null) children else listOf(Shape(root.handle, root.continuous))
+    }
+
+    /** Inspect the evaluated primitive arguments in local coordinates, before CSG operations. */
+    fun polyhedronFaces(value: Any?): JsonObject {
+        val pending = ArrayDeque(selectedRoots(value))
+        var visited = 0
+        var target: Node? = null
+        while (pending.isNotEmpty()) {
+            if (++visited > maxNodes) throw DiagramBudgetExceeded("Expanded CSG node budget exceeded")
+            val node = nodes[pending.removeLast().handle]
+            if (node.operator == "polyhedron") {
+                if (target != null) unsupportedGeometry("Expected one polyhedron occurrence, found multiple")
+                target = node
+            }
+            if (node.children.size > maxNodes - visited - pending.size)
+                throw DiagramBudgetExceeded("Expanded CSG node budget exceeded")
+            pending.addAll(node.children)
+        }
+        val node = target ?: unsupportedGeometry("No polyhedron in selected CSG tree")
+        val args = geometryArguments(node.labels, node.values, listOf("points", "faces", "convexity"))
+        val points = vector(args["points"]).map { row ->
+            val point = vector(row)
+            if (point.size != 3 || point.any { it !is Number || !it.toDouble().isFinite() })
+                unsupportedGeometry("Expected finite 3D polyhedron points")
+            point
+        }
+        val faces = vector(args["faces"]).map { row ->
+            vector(row).map { index ->
+                val n = (index as? Number)?.toDouble() ?: unsupportedGeometry("Expected numeric face index")
+                val i = n.toInt()
+                if (i.toDouble() != n || i !in points.indices) unsupportedGeometry("Invalid polyhedron face index")
+                i
+            }
+        }
+        return Gson().toJsonTree(mapOf("points" to points, "faces" to faces)).asJsonObject
+    }
+
+    fun check(operands: List<Any?>): Boolean {
+        val contract = operands[0] as? String ?: unsupportedGeometry("Expected a geometry query string")
+        val query = Query(contract, selectedRoots(operands[1]))
         results[query]?.let { cacheHits++; return it }
         if (query.roots.any { it.continuous }) {
             boxChecks++
