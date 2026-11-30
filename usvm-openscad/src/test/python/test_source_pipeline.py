@@ -33,6 +33,45 @@ class InstalledPipelineTest(unittest.TestCase):
         self.assertEqual(status, report["status"], report)
         return report
 
+    def test_native_multiline_string_keeps_literal_cr(self):
+        source = self.root / "multiline.scad"
+        for separator in (b"\r\n", b"\\\r\n"):
+            with self.subTest(separator=separator):
+                source.write_bytes(b'function check() = "a' + separator + b'b" == "ab";\r\nassert(check());')
+                self.run_cli(1, "confirmed", "analyze", source, "--contract", "check")
+                source.write_bytes(b'function check() = "a' + separator + b'b" == "a\\rb";\r\nassert(check());')
+                self.run_cli(0, "no_violation", "analyze", source, "--contract", "check")
+
+    def test_digit_prefixed_names_and_scientific_literals(self):
+        source = self.write("names.scad", """
+function 0x10(3in) = 3in + 1e2;
+function 2e3x(8arg) = 0x10(8arg) == 1.01e+2;
+""")
+        info = self.run_cli(0, "inspected", "inspect", source)
+        self.assertEqual({"0x10", "2e3x"}, {f["name"] for f in info["functions"]})
+        self.run_cli(0, "no_violation", "analyze", source, "--contract", "2e3x", "--inputs", '{"8arg":[1]}')
+        failed = self.run_cli(1, "confirmed", "analyze", source, "--contract", "2e3x", "--inputs", '{"8arg":[2]}')
+        self.assertEqual({"8arg": 2}, failed["analysis"]["inputs"])
+        from source_replay import _identifier
+        for invalid in ("123", "1e2", "1e+2", "x);cube(1);//", "a$b"):
+            with self.assertRaises(ValueError):
+                _identifier(invalid)
+
+    def test_seeded_rands_matches_native_for_each_finite_input(self):
+        source = self.write("random.scad", """
+function check(s) = let(x=rands(0,1,2,seed_value=s))
+    x[1] == (s == 17 ? 0.8442338422244849 : 0.5626933742110578);
+""")
+        args = ("analyze", source, "--contract", "check", "--inputs", '{"s":[17,-1]}')
+        self.run_cli(0, "no_violation", *args)
+        source.write_text("function check(s) = rands(0,1,1,seed_value=s)[0] >= 0.5;")
+        self.run_cli(1, "confirmed", *args)
+        source.write_text("function check(s) = rands(-1,4,1,17)[0] != s;")
+        self.run_cli(1, "confirmed", "analyze", source, "--contract", "check", "--inputs",
+                     '{"s":[-0.09111114068112225,-0.09111114068112222]}')
+        source.write_text("function check(s) = rands(0,1,1)[0] >= 0;")
+        self.run_cli(3, "unsupported", *args)
+
     def test_continuous_trig_can_find_an_interior_witness(self):
         source = self.write("check.scad", "function check(x) = sin(180*x) <= 0.99;")
         args = ("analyze", source, "--contract", "check")

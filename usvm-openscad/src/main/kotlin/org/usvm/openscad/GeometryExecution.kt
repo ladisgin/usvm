@@ -4,9 +4,12 @@ import com.google.gson.GsonBuilder
 import com.google.gson.JsonObject
 import com.google.gson.JsonParseException
 import com.google.gson.Strictness
+import org.usvm.approximation.RealInterval
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 
 internal fun unsupportedGeometry(reason: String): Nothing = throw UnsupportedOperationException(reason)
@@ -16,21 +19,28 @@ internal fun unsupportedGeometry(reason: String): Nothing = throw UnsupportedOpe
 internal class GeometryExecution(
     private val maxNodes: Int,
     private val maxEvaluations: Int,
-    private val measure: (String, String) -> Boolean = ::measureGeometry,
+    private val assets: Map<String, ByteArray> = emptyMap(),
+    private val measure: (String, String) -> Boolean = { source, contract -> measureGeometry(source, contract, assets) },
 ) {
     private data class Shape(val handle: Int, val continuous: Boolean)
     private data class Node(
         val operator: String, val labels: List<*>, val values: List<*>, val call: String?, val children: List<Shape>,
     )
     private data class Query(val contract: String, val roots: List<Shape>)
+    private data class Section(val options: String, val children: List<Shape>)
+    private data class SectionProbe(val section: Section, val xy: List<RealInterval>)
 
     private val nodes = mutableListOf<Node>()
     private val handles = mutableMapOf<Node, Shape>()
     private val results = mutableMapOf<Query, Boolean>()
+    private val validatedSections = mutableSetOf<Section>()
+    private val sectionResults = mutableMapOf<SectionProbe, BoxRelation>()
     val nodeCount get() = nodes.size
     var evaluations = 0
         private set
     var boxChecks = 0
+        private set
+    var sectionEvaluations = 0
         private set
     var cacheHits = 0
         private set
@@ -55,6 +65,13 @@ internal class GeometryExecution(
         for (label in labels) {
             if (label != null && (label !is String || !identifier.matches(label))) {
                 unsupportedGeometry("Invalid CSG argument name")
+            }
+        }
+        if (name == "import") {
+            val fileIndex = labels.indexOf("file")
+            if (fileIndex < 0 || labels.distinct().size != labels.size || labels.any { it !in importArguments } ||
+                (values[fileIndex] as? String) !in assets.keys || shapes(operands[3]).isNotEmpty()) {
+                unsupportedGeometry("Expected an embedded DXF asset and supported named import arguments")
             }
         }
         val argsAreContinuous = values.any(::containsInterval)
@@ -84,6 +101,9 @@ internal class GeometryExecution(
             fun classify(shape: Shape, box: GeometryBox, depth: Int): BoxRelation {
                 if (++visits > maxNodes || depth > 128) throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
                 val node = nodes[shape.handle]
+                if (node.operator == "linear_extrude") {
+                    return extrusionRelation(node.labels, node.values, box) { xy -> classifySection(node, xy) }
+                }
                 return classifyGeometry(node.operator, node.labels, node.values, node.children.size, box) { index, probe ->
                     classify(node.children[index], probe, depth + 1)
                 }
@@ -96,11 +116,46 @@ internal class GeometryExecution(
             return true
         }
         val source = render(query.roots)
-        if (evaluations >= maxEvaluations) throw DiagramBudgetExceeded("Geometry evaluation budget exceeded")
-        evaluations++
-        val passed = measure(source, contract)
+        val passed = observe(source, contract)
         results[query] = passed
         return passed
+    }
+
+    private fun observe(source: String, contract: String, section: Boolean = false): Boolean {
+        if (evaluations >= maxEvaluations) throw DiagramBudgetExceeded("Geometry evaluation budget exceeded")
+        evaluations++
+        if (section) sectionEvaluations++
+        return measure(source, contract)
+    }
+
+    private fun classifySection(node: Node, xy: List<RealInterval>): BoxRelation {
+        if (node.children.any { it.continuous }) unsupportedGeometry("Continuous extrusion requires a constant planar profile")
+        // Preserve fixed fragment settings inherited by raw-IR children. The reference
+        // extrusion uses an interior slice well away from either cap.
+        val options = node.labels.zip(node.values).filter { (label, _) ->
+            label != null && label != "height" && label != "center"
+        }.joinToString("") { (label, value) -> ",$label=" + scadValue(value) }
+        val section = Section(options, node.children)
+        val key = SectionProbe(section, xy)
+        sectionResults[key]?.let { cacheHits++; return it }
+        val source = "linear_extrude(height=2,center=false$options){\n" + render(node.children) + "}\n"
+        fun sample(contract: String) = observe(source, contract, section = true)
+        if (section !in validatedSections) {
+            // The native XY rounding guard applies to bounded, nonempty sections.
+            if (!sample("""{"kind":"bounds","min":[0,0,null],"max":[0,0,null],"tolerance":4096}"""))
+                unsupportedGeometry("Extrusion profile is empty or exceeds the 4096-unit coordinate guard")
+            validatedSections.add(section)
+        }
+        val min = "[${xy[0].lower},${xy[1].lower},0.5]"
+        val max = "[${xy[0].upper},${xy[1].upper},1.5]"
+        fun check(kind: String) = sample("""{"kind":"$kind","min":$min,"max":$max}""")
+        val relation = when {
+            check("disjoint_box") -> BoxRelation.OUTSIDE
+            check("contains_box") -> BoxRelation.INSIDE
+            else -> BoxRelation.UNKNOWN
+        }
+        sectionResults[key] = relation
+        return relation
     }
 
     private fun render(roots: List<Shape>): String = buildString {
@@ -130,11 +185,12 @@ internal class GeometryExecution(
 
     private companion object {
         val operators = setOf(
-            "cube", "sphere", "cylinder", "polyhedron", "circle", "square", "polygon", "text",
+            "cube", "sphere", "cylinder", "polyhedron", "circle", "square", "polygon", "text", "import",
             "union", "difference", "intersection", "hull", "minkowski", "translate", "scale", "rotate",
             "resize", "mirror", "multmatrix", "linear_extrude", "rotate_extrude", "color", "offset",
             "projection", "render", "background",
         )
+        val importArguments = setOf("file", "layer", "origin", "scale", "convexity", "\$fn", "\$fa", "\$fs")
         val identifier = Regex("""\$?[A-Za-z_][A-Za-z_0-9]*""")
 
         fun vector(value: Any?) = value as? List<*> ?: unsupportedGeometry("Expected a CSG vector")
@@ -165,7 +221,28 @@ internal class GeometryExecution(
     }
 }
 
-private fun measureGeometry(source: String, contract: String): Boolean {
+/** Portable IR embeds DXF content under its digest; no caller-provided filesystem path reaches import(). */
+internal fun readDxfAssets(program: JsonObject): Map<String, ByteArray> {
+    val field = program["dxfAssets"] ?: return emptyMap()
+    require(field.isJsonObject) { "Expected dxfAssets object" }
+    val maxBytes = 16 * 1024 * 1024
+    val filename = Regex("[a-f0-9]{64}\\.dxf")
+    val digest = MessageDigest.getInstance("SHA-256")
+    var remaining = maxBytes
+    return field.asJsonObject.entrySet().associate { (name, value) ->
+        require(filename.matches(name) && value.isJsonPrimitive && value.asJsonPrimitive.isString) { "Invalid DXF asset" }
+        val encoded = value.asString
+        require(encoded.isNotEmpty() && encoded.length <= 4 * ((remaining + 2) / 3)) { "DXF assets exceed 16 MiB" }
+        val bytes = Base64.getDecoder().decode(encoded)
+        require(bytes.isNotEmpty() && bytes.size <= remaining) { "Invalid DXF asset size" }
+        val hash = digest.digest(bytes).joinToString("") { "%02x".format(it) }
+        require(name == "$hash.dxf") { "DXF content digest mismatch" }
+        remaining -= bytes.size
+        name to bytes
+    }
+}
+
+private fun measureGeometry(source: String, contract: String, assets: Map<String, ByteArray>): Boolean {
     val kernel = System.getenv("USVM_OPENSCAD_GEOMETRY_KERNEL")
         ?: unsupportedGeometry("Geometry kernel path is missing")
     val python = System.getenv("USVM_OPENSCAD_PYTHON") ?: if (File.separatorChar == '\\') "python" else "python3"
@@ -175,6 +252,7 @@ private fun measureGeometry(source: String, contract: String): Boolean {
     try {
         val dir = Files.createTempDirectory("usvm-csg-").toFile()
         try {
+            assets.forEach { (name, bytes) -> dir.resolve(name).writeBytes(bytes) }
             val model = dir.resolve("model.scad").apply { writeText(source) }
             val output = dir.resolve("response")
             val errors = dir.resolve("errors")

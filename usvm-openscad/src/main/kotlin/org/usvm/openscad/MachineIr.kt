@@ -129,6 +129,7 @@ internal fun validateMachineIr(program: JsonObject) {
                     "+", "-" -> 1..2
                     "range" -> 2..3
                     "search" -> 2..4
+                    "rands" -> 3..4
                     "min", "max" -> 1..Int.MAX_VALUE
                     else -> 0..Int.MAX_VALUE
                 }

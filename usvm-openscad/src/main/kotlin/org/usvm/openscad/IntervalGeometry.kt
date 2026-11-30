@@ -130,6 +130,30 @@ private fun cylinderRelation(args: Map<String, Any?>, probe: GeometryBox): BoxRe
     return intersectRelations(listOf(z, radial))
 }
 
+/** An untwisted, unscaled extrusion is the product of a fixed planar section and a Z interval. */
+internal fun extrusionRelation(labels: List<*>, values: List<*>, probe: GeometryBox,
+                              classifySection: (List<RealInterval>) -> BoxRelation): BoxRelation {
+    val args = arguments(labels, values, listOf("height"), setOf("center", "convexity", "twist", "slices",
+        "scale", "\$fn", "\$fa", "\$fs"))
+    val height = real(args.getOrDefault("height", 100))
+    if (height.lower <= 4 * vertexSlack) unsupported("linear_extrude height too small for the vertex guard")
+    fun number(value: Any?) = (value as? Number)?.toDouble()
+    val scale = args.getOrDefault("scale", 1)
+    if (number(scale) != 1.0 && !(scale is List<*> && scale.size == 2 && scale.all { number(it) == 1.0 }))
+        unsupported("linear_extrude requires unit scale")
+    if (number(args.getOrDefault("twist", 0)) != 0.0 || number(args.getOrDefault("slices", 1)) != 1.0)
+        unsupported("linear_extrude requires zero twist and a single slice")
+    for (label in listOf("convexity", "\$fn", "\$fa", "\$fs")) {
+        if (label in args && number(args[label])?.let { it.isFinite() && it >= 0.0 } != true)
+            unsupported("invalid or variable linear_extrude $label")
+    }
+    val (lo, hi) = span(height, args.centered())
+    // Validate the profile even when the Z range alone separates the probe. A native
+    // diagnostic (such as an unreadable DXF) must keep the check inconclusive.
+    val guardedXY = probe.axes.take(2).map { it + RealInterval(-vertexSlack, vertexSlack) }
+    return intersectRelations(listOf(slab(probe.axes[2], lo, hi), classifySection(guardedXY)))
+}
+
 /** Interpret a CSG node with the same ordered children as the native renderer. */
 internal fun classifyGeometry(
     name: String, labels: List<*>, values: List<*>, children: Int, probe: GeometryBox,

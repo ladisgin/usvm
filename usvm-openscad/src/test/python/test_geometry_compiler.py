@@ -1,6 +1,7 @@
 """Geometry changes caused by grouping, child selection and dynamic fragment variables."""
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -17,6 +18,26 @@ class GeometryCompilerTest(unittest.TestCase):
             program = compile_source(path, {}, module=module, geometry=query)
             with patch.dict(os.environ, {"USVM_OPENSCAD_MACHINE": os.environ["USVM_OPENSCAD_TEST_CLI"]}):
                 return run_machine(program, 60)
+
+    def test_dxf_asset_uses_declaring_library_and_survives_relocation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            library = root / "assembly"
+            library.mkdir()
+            generator = library / "drawing.scad"
+            generator.write_text("square([2, 4]);")
+            asset = library / "part drawing.DXF"
+            subprocess.run(["openscad", "--export-format", "dxf", "-o", asset, generator], check=True, capture_output=True)
+            (library / "part.scad").write_text('module part(h) {linear_extrude(h) import(file="part drawing.DXF");}')
+            model = root / "main.scad"
+            model.write_text("use <assembly/part.scad>\npart(3);")
+            (root / asset.name).write_bytes(b"unrelated drawing with the same name")
+            program = compile_source(model, {}, geometry={"kind": "volume", "min": 23.99, "max": 24.01})
+            self.assertEqual(1, len(program["dxfAssets"]))
+            asset.unlink()
+            with patch.dict(os.environ, {"USVM_OPENSCAD_MACHINE": os.environ["USVM_OPENSCAD_TEST_CLI"]}):
+                report = run_machine(program, 45)
+            self.assertEqual("no_violation", report["status"], report)
 
     def volume(self, source, lower, upper, *, module=None):
         result = self.run_model(source, {"kind": "volume", "min": lower, "max": upper}, module=module)

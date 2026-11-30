@@ -36,6 +36,8 @@ The second command returns `confirmed` and exit code 1. The JSON report gives th
 
 Paths in `include <…>` and `use <…>` are resolved relative to the importing file, then against the supplied library roots and `OPENSCADPATH`. Repeat `-I` for multiple roots. A project directory is also a search root. Inspecting a file lists visible globals, functions and modules with source locations and defaults.
 
+The source scanner, bundled parser and witness replay recognize 2021.01 identifiers such as `8020_line_up_and_wait`, `3dtri_draw` and `12ptStar`. Decimal and exponent literals retain their numeric meaning.
+
 Use any of these entry points:
 
 | Invocation after `analyze FILE` | Property checked |
@@ -84,6 +86,8 @@ The answer is `candidate` with both inputs equal to 12. The source commands abov
 The interpreter uses USVM's exploration loop and depth-first path selector. A state holds pending instructions, the value stack, the environment and a path condition. Reduced ordered multi-valued decision diagrams represent values and path conditions. Branches restrict the current diagram to feasible choices. A failed assertion or postcondition supplies a concrete assignment. Metrics include the domain size, completed models, steps, forks, maximum call depth and diagram nodes.
 
 The source frontend supports nested functions and modules, lexical captures, function arguments, dynamic configuration variables and C-style list comprehensions with sequential updates. Numeric operations include degree-based trigonometry, logarithms, exponentials, cross products and scalar table interpolation with `lookup`. The machine also models defaults, recursion, short-circuit conditions, binary64 arithmetic, vectors, ranges and selected translations of module children. `no_violation` applies to the supplied finite domain and goal. Execution of an unsupported operation gives `unsupported`. `budget_exhausted` reports an incomplete search. The optional `limits` object accepts positive integers for `maxSteps` (default 1000000), `maxNodes` (150000), and `maxCallDepth` (128).
+
+For finite numeric arguments, `rands(min,max,count,seed)` uses the OpenSCAD 2021.01 seed hash and MT19937 stream. The limit is 100000 elements per call. If scaling a draw can change its last bit depending on native multiply-add rounding, the machine checks the installed OpenSCAD executable once to select its rounding behavior. An unseeded draw with a nonconstant result is reported as unsupported, including an unseeded recursive call made by a library.
 
 ### Continuous numeric inputs
 
@@ -140,7 +144,7 @@ The symbolic engine represents the ordered CSG tree as a value of the finite-dom
 
 Pass `--geometry @property.json` for a compound check. The result describes OpenSCAD's faceted geometry at the model's `$fn`, `$fa` and `$fs`. The backend measures OpenSCAD's exported DXF coordinates for planar boundaries and uses CGAL Nef for 3D Booleans. For a single PolySet, OpenSCAD 2021.01 can require a binary STL intermediate with float32 vertices. Allow for export precision when choosing thresholds.
 
-Symbolic geometry includes 2D and 3D primitives, union, difference, intersection, hull, Minkowski sum, affine transforms, projection, offsets and extrusions. File-backed geometry (`import`, `surface`) and source constructs outside the supported language profile require `--geometry-engine native`, which renders the original file separately for each configuration. This engine stops at the first failed geometric property and reports the number of configurations measured. An OpenSCAD evaluation error, including a source assertion, makes a native geometry run inconclusive. The symbolic engine also checks reachable source assertions.
+Symbolic geometry includes 2D and 3D primitives, union, difference, intersection, hull, Minkowski sum, affine transforms, projection, offsets and extrusions. For a constant DXF filename, `import("part.dxf")` resolves the asset relative to the declaring SCAD file. The compiler snapshots regular files within the model or library directories and embeds their content in the machine IR under a SHA-256 digest. The total distinct DXF content is limited to 16 MiB. Each kernel invocation renders the staged DXFs with the active fragment settings. OpenSCAD import warnings can leave the result inconclusive. Dynamic filenames, other import formats, `surface` and source constructs outside the supported language profile require `--geometry-engine native`, which renders the original file separately for each finite configuration. This engine stops at the first failed geometric property and reports the number of configurations measured. An OpenSCAD evaluation error, including a source assertion, makes a native geometry run inconclusive. The symbolic engine also checks reachable source assertions.
 
 The symbolic backend accepts `--max-geometry-evaluations` (default 512 distinct observations). In native mode `--max-steps` limits the number of configurations. `--timeout` limits the complete enumeration after entry preparation. The reports distinguish `no_violation` on the specified finite domain (exit 0), a confirmed witness (1), invalid configuration (2), and incomplete analysis (3).
 
@@ -155,6 +159,8 @@ Supply a real domain and use `--trig-mode interval` or `taylor` with the default
 ```
 
 The interpreter bounds the position of the entire 3D probe relative to each solid over the current parameter box. It supports `cube`, `cylinder`, three-coordinate `translate`, `union`, `intersection` and ordered `difference` for `contains_box`, `disjoint_box` and their conjunction (`all`). Cylinder bounds enclose the faceted polygon and require a fixed integer `$fn` from 3 to 256. The numeric profile limits dimensions, probe coordinates and accumulated translation to 4096 model units and leaves a guard band around facets. Contact, small features and operations outside the profile may leave a check unresolved. A passing box discharges all parameter values inside it. An undecided box can be subdivided or probed at concrete values. A witness is replayed on the original source. The continuous report counts analytic geometry queries in `geometryBoxChecks` and concrete kernel evaluations in `geometryEvaluations`. The separate witness replay appears under `replay`.
+
+For a straight `linear_extrude` of a fixed planar profile, height may vary over a real interval. This profile requires positive height above the vertex guard, zero twist, unit scale and one slice. OpenSCAD measures the bounded nonempty cross-section on an auxiliary extrusion of height 2. USVM caches the XY classification and combines it with the Z bounds for the entire height interval, including centered extrusions. `geometrySectionEvaluations` is the subset of `geometryEvaluations` spent on fixed-section measurements. Both kinds of evaluation consume the native geometry budget.
 
 ### Inspecting a PEG export
 

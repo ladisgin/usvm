@@ -2,7 +2,7 @@
 
 Pass a Git checkout of https://github.com/BelfrySCAD/openscad_parser followed by
 https://files.pythonhosted.org/packages/source/A/Arpeggio/Arpeggio-2.0.3.tar.gz .
-The zip contains unmodified Python sources and their upstream MIT licenses.
+The PEG bundle overrides the identifier and number tokens with the OpenSCAD 2021.01 lexer rules.
 """
 import argparse
 import hashlib
@@ -28,6 +28,24 @@ def main():
     with zipfile.ZipFile(io.BytesIO(archive)) as source:
         files = {name.removeprefix("src/"): source.read(name) for name in source.namelist() if name.endswith(".py")}
         files["openscad_parser/LICENSE"] = source.read("LICENSE")
+
+    # Keep the pinned AST and grammar. Replace only the two lexical rules.
+    path = "openscad_parser/grammar.py"
+    grammar = files[path].decode()
+    start, end = grammar.index("def TOK_ID():"), grammar.index("def TOK_DQUOTE():")
+    files[path] = (grammar[:start] + """from .tokens_2021 import IDENTIFIER, NUMBER
+
+
+def TOK_ID():
+    return _(IDENTIFIER, str_repr='string')
+
+
+def TOK_NUMBER():
+    return _(NUMBER)
+
+
+""" + grammar[end:]).encode()
+    files["openscad_parser/tokens_2021.py"] = Path(__file__).with_name("tokens_2021.py").read_bytes()
 
     data = args.arpeggio_archive.read_bytes()
     if hashlib.sha256(data).hexdigest() != ARPEGGIO_SHA256:

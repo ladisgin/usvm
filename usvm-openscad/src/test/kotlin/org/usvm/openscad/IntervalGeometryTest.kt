@@ -75,4 +75,39 @@ class IntervalGeometryTest {
             }
         }
     }
+
+    @Test
+    fun straightExtrusionsReuseTheFixedSectionAcrossHeightBoxes() {
+        val calls = mutableListOf<String>()
+        val engine = GeometryExecution(100, 3) { source, contract ->
+            assertTrue("linear_extrude(height=2,center=false" in source)
+            assertTrue("square(" in source)
+            calls.add(contract)
+            !contract.contains("disjoint_box")
+        }
+        val square = engine.node(listOf("square", listOf("size"), listOf(8.0), emptyList<Any>()))
+        val query = """{"kind":"contains_box","min":[1,1,1],"max":[2,2,2]}"""
+        for (h in listOf(RealInterval(4.0, 9.0), RealInterval(5.0, 6.0))) {
+            val shape = engine.node(listOf("linear_extrude", listOf("height"), listOf(h), square))
+            assertTrue(engine.check(listOf(query, shape)))
+        }
+        assertEquals(3, calls.size)
+        assertEquals(3, engine.sectionEvaluations)
+        assertEquals(engine.sectionEvaluations, engine.evaluations)
+        val short = engine.node(listOf("linear_extrude", listOf("height"), listOf(RealInterval(1.0, 1.5)), square))
+        assertFailsWith<IntervalRefinement> { engine.check(listOf(query, short)) }
+    }
+
+    @Test
+    fun twistedScaledAndVaryingPlanarProfilesRequireRefinementOrAnotherEngine() {
+        val query = """{"kind":"disjoint_box","min":[10,10,10],"max":[11,11,11]}"""
+        val fixed = node("square", "size" to 5)
+        for (options in listOf(arrayOf("twist" to 30), arrayOf("scale" to 2), arrayOf("slices" to 8))) {
+            val shape = node("linear_extrude", "height" to RealInterval(1.0, 5.0), *options, children = fixed)
+            assertFailsWith<UnsupportedOperationException> { kernel.check(listOf(query, shape)) }
+        }
+        val varying = node("square", "size" to RealInterval(2.0, 3.0))
+        val extrusion = node("linear_extrude", "height" to RealInterval(1.0, 5.0), children = varying)
+        assertFailsWith<UnsupportedOperationException> { kernel.check(listOf(query, extrusion)) }
+    }
 }

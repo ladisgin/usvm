@@ -116,6 +116,7 @@ object ValueOperations {
             "sign" -> (a as? Number)?.toDouble()?.let { if (it > 0) 1.0 else if (it < 0) -1.0 else 0.0 }
             "lookup" -> lookup(a, b)
             "search" -> search(args)
+            "rands" -> scadRandom(args)
             else -> throw UnsupportedOperationException("Unknown OpenSCAD primitive '$name'")
         }
     }

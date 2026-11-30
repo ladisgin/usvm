@@ -1,5 +1,6 @@
 package org.usvm.openscad
 
+import com.google.gson.JsonParser
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -38,6 +39,20 @@ class GeometryExecutionTest {
         assertFailsWith<UnsupportedOperationException> { geometry.make("sphere", listOf(null), listOf(Double.NaN)) }
         assertFailsWith<UnsupportedOperationException> { geometry.make("translate", children = listOf("cube();")) }
         assertFailsWith<UnsupportedOperationException> { geometry.check(listOf("{}", listOf("cube();"))) }
+    }
+
+    @Test
+    fun dxfAssetsRejectArbitraryFilenamesAndContentSubstitution() {
+        for (name in listOf("../escape.dxf", "0".repeat(64) + ".dxf")) {
+            val program = JsonParser.parseString("""{"dxfAssets":{"$name":"ZHg="}}""").asJsonObject
+            assertFailsWith<IllegalArgumentException> { readDxfAssets(program) }
+        }
+        val name = "0".repeat(64) + ".dxf"
+        val geometry = GeometryExecution(8, 3, mapOf(name to byteArrayOf(0)))
+        assertFailsWith<UnsupportedOperationException> { geometry.make("import", listOf("file"), listOf("../$name")) }
+        assertFailsWith<UnsupportedOperationException> {
+            geometry.make("import", listOf("file", "file"), listOf(name, "/tmp/outside.dxf"))
+        }
     }
 
     @Test

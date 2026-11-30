@@ -92,9 +92,9 @@ def analysis_domains(specs, max_nodes, trig_mode):
 
 def slider_domains(source):
     """Integer literal assignments with OpenSCAD Customizer [min:step:max] comments."""
-    from peg_machine import declarations
+    from peg_machine import declarations, is_identifier, read_source
 
-    text = source.read_text(encoding="utf-8")
+    text = read_source(source)
     domains = {}
     if "//" not in text:
         return domains
@@ -102,7 +102,8 @@ def slider_domains(source):
         if kind != "global":
             continue
         domains.pop(name, None)
-        if not re.fullmatch(r"[A-Za-z_]\w*\s*=\s*-?\d+\s*;", text[span.start:span.end].strip()):
+        if (not is_identifier(name) or name.startswith("$")
+                or not re.fullmatch(re.escape(name) + r"\s*=\s*-?\d+\s*;", text[span.start:span.end].strip())):
             continue
         end = text.find("\n", span.end)
         comment = text[span.end:end if end >= 0 else len(text)]

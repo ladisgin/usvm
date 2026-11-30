@@ -9,6 +9,8 @@ from contextlib import redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
 import argparse
+import base64
+import hashlib
 import json
 import math
 import os
@@ -18,8 +20,11 @@ import sys
 import tempfile
 
 
+from openscad_parser.tokens_2021 import IDENTIFIER, NUMBER, is_identifier
+
+
 TOKEN = re.compile(
-    r'\s+|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|[a-zA-Z_$][a-zA-Z_0-9$]*|.', re.S
+    r'\s+|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|' + NUMBER + '|' + IDENTIFIER + r'|.', re.S
 )
 BINARY = dict(
     AdditionOp="+",
@@ -39,12 +44,38 @@ BINARY = dict(
 )
 BUILTINS = set(
     "abs ceil floor round sqrt exp ln log pow sin cos tan asin acos atan atan2 sign min max len str norm "
-    "is_undef is_bool is_num is_string is_list is_function concat lookup search ord chr cross parent_module".split()
+    "is_undef is_bool is_num is_string is_list is_function concat lookup search rands ord chr cross parent_module".split()
 )
 
 
 def lit(value):
     return ["lit", value]
+
+
+def read_source(path):
+    # OpenSCAD keeps a literal CR inside a quoted string and drops LF.
+    # Universal newline translation would change the program before parsing.
+    with path.open(encoding="utf-8", newline="") as stream:
+        return stream.read()
+
+
+def string_value(raw):
+    """Decode the string tokens recognized by the OpenSCAD 2021.01 lexer."""
+    escapes = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\"}
+
+    def replace(match):
+        token = match[0]
+        if token.endswith("\n"):
+            return ""
+        escape = token[1:]
+        if len(escape) > 1:
+            code = int(escape[1:], 16)
+            return chr(code) if 0 < code <= 0x10ffff and not 0xd800 <= code <= 0xdfff else " "
+        # An unmatched backslash is emitted on the native lexer output stream.
+        # Only its following character is part of the string value.
+        return escapes.get(escape, escape)
+
+    return re.sub(r"\\(?:x[0-7][0-9a-fA-F]|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{6}|[\s\S])|\n", replace, raw)
 
 
 def pure_value(expr):
@@ -185,7 +216,7 @@ class LibraryIR:
         self.visited.add(path)
         self.includes[origin] = []
         self.uses[origin] = []
-        for kind, name, span in declarations(path.read_text(encoding="utf-8"), origin):
+        for kind, name, span in declarations(read_source(path), origin):
             if kind in ("use", "include"):
                 local = path.parent / name
                 target = local if local.is_file() else self.root / name
@@ -323,14 +354,26 @@ class Compiler:
         return bindings, local
 
     def assertion(self, n, env, body):
-        if not 1 <= len(n.arguments) <= 2 or any(
-            hasattr(a, "name") for a in n.arguments
-        ):
-            return self.fail(n)
+        parameters = ("condition", "message")
+        bound = {}
+        positional = 0
+        for arg in n.arguments:
+            if hasattr(arg, "name"):
+                name = arg.name.name
+            elif positional < len(parameters):
+                name = parameters[positional]
+                positional += 1
+            else:
+                return self.fail(n, "Too many arguments to assert")
+            if name not in parameters or name in bound:
+                return self.fail(n, "Unknown or repeated assert argument: " + name)
+            bound[name] = arg.expr
+        if "condition" not in bound:
+            return self.fail(n, "Missing assert condition")
         pos = self.span.position(n)
-        condition = self.expr(n.arguments[0].expr, env)
-        if len(n.arguments) == 2:
-            msg = n.arguments[1].expr
+        condition = self.expr(bound["condition"], env)
+        if "message" in bound:
+            msg = bound["message"]
             loc = self.span.position(msg)
             pos["messageExpression"] = self.span.text[
                 loc["startOffset"] : loc["endOffset"]
@@ -372,12 +415,9 @@ class Compiler:
             if name == "PI":
                 return lit(math.pi)
             return self.fail(n, "Unresolved variable " + name)
-        if t == "StringLiteral" and "\\" in n.val:
-            escapes = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\"}
-            if any(match[1] not in escapes for match in re.finditer(r"\\(.)", n.val, re.S)):
-                return self.fail(n, "Unrecognized OpenSCAD string escape")
-            return lit(re.sub(r"\\(.)", lambda match: escapes[match[1]], n.val, flags=re.S))
-        if t in ("NumberLiteral", "BooleanLiteral", "StringLiteral"):
+        if t == "StringLiteral":
+            return lit(string_value(n.val))
+        if t in ("NumberLiteral", "BooleanLiteral"):
             return lit(n.val)
         if t == "UndefinedLiteral":
             return lit(None)
@@ -438,6 +478,10 @@ class Compiler:
             if self.lib is not None and self.lib.visible(name, self.span.origin):
                 self.lib.reference(name)
                 return ["call", name, args]
+            if name == "rands":
+                if len(args) not in (3, 4):
+                    return self.fail(n, "rands expects three or four arguments")
+                return ["op", name, *[value for _, value in args]]
             if name == "search" and any(k is not None for k, _ in args):
                 labels = [
                     "match_value",
@@ -665,7 +709,7 @@ class SourceProject:
             chain = " -> ".join(map(str, (*ancestors, path)))
             raise ValueError(f"Cyclic OpenSCAD include: {chain}")
         if path not in self.files:
-            self.files[path] = list(declarations(path.read_text(encoding="utf-8"), str(path), statements=True))
+            self.files[path] = list(declarations(read_source(path), str(path), statements=True))
         for kind, name, span in self.files[path]:
             if kind in ("include", "use"):
                 target = next(((base / name).resolve() for base in (path.parent, *self.search)
@@ -768,6 +812,8 @@ class SourceMachine:
         self.project = project
         self.overrides = overrides
         self.geometry = geometry
+        self.dxf_assets = {}
+        self.dxf_bytes = 0
         self.functions = {}
         self.pending = {}
         self.initializing = set()
@@ -779,6 +825,27 @@ class SourceMachine:
     def fresh(self, name):
         self.serial += 1
         return f"#src{self.serial}:{name}"
+
+    def snapshot_dxf(self, origin, filename):
+        if Path(filename).suffix.lower() != ".dxf":
+            raise ValueError("Only constant DXF imports are supported in symbolic geometry")
+        # Resolve with respect to the declaring SCAD file, including declarations brought in by use/include.
+        directory = Path(origin).parent
+        path = (directory / filename).resolve(strict=True)
+        if not any(path.is_relative_to(root) for root in (directory, *self.project.search)) or not path.is_file():
+            raise ValueError("DXF asset must be a regular file in the model or a configured library")
+        limit = 16 * 1024 * 1024
+        with path.open("rb") as stream:
+            content = stream.read(limit + 1)
+        if not content or len(content) > limit:
+            raise ValueError("DXF asset must contain between 1 byte and 16 MiB")
+        key = hashlib.sha256(content).hexdigest() + ".dxf"
+        if key not in self.dxf_assets:
+            if self.dxf_bytes + len(content) > limit:
+                raise ValueError("Combined DXF assets exceed 16 MiB")
+            self.dxf_assets[key] = base64.b64encode(content).decode("ascii")
+            self.dxf_bytes += len(content)
+        return key
 
     def native_version(self):
         if not hasattr(self, "_version"):
@@ -886,7 +953,7 @@ class SourceCompiler(Compiler):
     GROUPS = set(("union difference intersection hull minkowski translate rotate scale resize mirror "
                   "multmatrix color offset linear_extrude rotate_extrude projection render").split())
     FRAGMENT_VARIABLES = ("$fn", "$fa", "$fs")
-    TESSELLATED = {"circle", "sphere", "cylinder", "text", "offset", "linear_extrude", "rotate_extrude"}
+    TESSELLATED = {"circle", "sphere", "cylinder", "text", "offset", "linear_extrude", "rotate_extrude", "import"}
 
     def __init__(self, machine, scope, span):
         super().__init__(None, span)
@@ -1196,7 +1263,7 @@ class SourceCompiler(Compiler):
         return ["let", [[key, children]], ["if", ["op", "len", ref], self.group(ref, name), lit([])]]
 
     def geometry_builtin(self, n, env, name):
-        if name in ("import", "surface"):
+        if name == "surface":
             return self.fail(n, "External geometry file in " + name)
         if name in ("union", "difference", "intersection"):
             # Native Boolean nodes ignore all actuals without evaluating them.
@@ -1205,6 +1272,21 @@ class SourceCompiler(Compiler):
                                            for child in n.children):
             return self.fail(n, "Primitive " + name + " does not support child modules")
         args = self.arguments(n.arguments, env)
+        if name == "import":
+            # Only a statically selected file can be captured in the portable IR.
+            files = [i for i, (label, _) in enumerate(args) if label == "file" or (label is None and i == 0)]
+            optional = {"layer", "origin", "scale", "convexity", *self.FRAGMENT_VARIABLES}
+            if len(files) != 1 or any(i not in files and label not in optional for i, (label, _) in enumerate(args)):
+                return self.fail(n, "Expected a constant DXF file and supported named import arguments")
+            i, = files
+            value = args[i][1]
+            if value[0] != "lit" or not isinstance(value[1], str):
+                return self.fail(n, "Symbolic geometry requires a constant DXF filename")
+            try:
+                asset = self.machine.snapshot_dxf(self.span.origin, value[1])
+            except (OSError, ValueError, RuntimeError) as error:
+                return self.fail(n, f"Cannot import DXF: {error}")
+            args[i] = ["file", lit(asset)]
         special = [label for label, _ in args if label and label.startswith("$")]
         if len(set(special)) != len(special):
             return self.fail(n, "Repeated special argument to " + name)
@@ -1295,7 +1377,7 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
     if geometry is not None and (function is not None or contract is not None):
         raise ValueError("Geometry requires a model or module entry point")
     if not isinstance(domains, dict) or any(
-        not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", name)
+        not is_identifier(name) or name.startswith("$")
         or not isinstance(values, list) or not values for name, values in domains.items()
     ):
         raise ValueError("Expected domains mapping OpenSCAD parameter names to nonempty arrays")
@@ -1341,6 +1423,8 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
     defaults = SourceCompiler.CONFIG_DEFAULTS | {"$preview": geometry is None}
     config = [["$#moduleStack", lit([])], *[[key, lit(value)] for key, value in defaults.items()]]
     program = {"inputs": domains, "functions": machine.definitions(), "goal": ["let", config, goal]}
+    if machine.dxf_assets:
+        program["dxfAssets"] = machine.dxf_assets
     if name is not None:
         program["source"] = span.position(node)
     return program

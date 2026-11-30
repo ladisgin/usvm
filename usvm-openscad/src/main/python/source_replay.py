@@ -10,7 +10,9 @@ import tempfile
 import time
 
 
-_IDENTIFIER = re.compile(r"\$?[A-Za-z_][A-Za-z_0-9]*")
+from openscad_parser.tokens_2021 import is_identifier
+
+
 _ASSERTION = re.compile(r"ERROR: Assertion .* failed(?:: .*)? in file ([^\n]+), line (\d+)", re.S)
 _LOAD_FAILURE = re.compile(
     r"can't open|cannot open|could not open|unable to open|can't read|cannot find|"
@@ -19,7 +21,7 @@ _LOAD_FAILURE = re.compile(
 
 
 def _identifier(value):
-    if not isinstance(value, str) or not _IDENTIFIER.fullmatch(value):
+    if not is_identifier(value):
         raise ValueError(f"Invalid OpenSCAD identifier: {value!r}")
     return value
 
@@ -77,11 +79,11 @@ def _unconfirmed(reason, diagnostics=()):
 def _count_assertions_at(source, line):
     # OpenSCAD reports a line but no column. When two assertions share a line,
     # native diagnostics alone cannot distinguish their source locations.
-    from peg_machine import TOKEN
+    from peg_machine import TOKEN, read_source
 
-    text = source.read_text(encoding="utf-8")
-    lines = text.splitlines(keepends=True)
-    start = sum(map(len, lines[:line-1]))
+    text = read_source(source)
+    lines = text.split("\n")
+    start = sum(len(value) + 1 for value in lines[:line-1])
     end = start + len(lines[line-1]) if 1 <= line <= len(lines) else start
     return sum(token[0] == "assert" and start <= token.start() < end for token in TOKEN.finditer(text))
 
@@ -143,7 +145,12 @@ def replay(source, inputs, analysis, *, libraries=(), function=None, contract=No
                     cwd=work, env=env, capture_output=True, text=True, errors="replace",
                     timeout=max(0.0, deadline - time.monotonic()),
                 )
-                return result.returncode, (result.stderr + result.stdout).splitlines()
+                # Flex echoes unmatched backslashes in string literals to stdout
+                # even in quiet mode. They are separate from assertion diagnostics.
+                stdout = result.stdout
+                if quiet and not stdout.strip("\\"):
+                    stdout = ""
+                return result.returncode, (result.stderr + stdout).splitlines()
 
             # Normal mode exposes load failures, including warnings that return 0.
             # Quiet mode removes all user echo (even multiline text resembling an

@@ -8,6 +8,31 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ValueOperationsTest {
+    @Test
+    fun seededDrawsMatchOpenScadAcrossStateRefills() {
+        val reference = mapOf(
+            17.0 to listOf(0.18177777186377556, 0.8442338422244849, 0.4711995832704391, 0.578764169989762),
+            -1.0 to listOf(0.11160666544400902, 0.5626933742110578, 0.15308017071776048, 0.510390578603829),
+            1.5 to listOf(0.776800445502774, 0.024930899775745773, 0.07321491592810622, 0.6210361053230994),
+        )
+        for ((seed, expected) in reference) {
+            val samples = scadRandom(listOf(1, 0, -626.75, seed))!!
+            assertEquals(626, samples.size)
+            assertEquals(expected, listOf(0, 1, 312, 625).map(samples::get))
+        }
+        assertEquals(listOf(7.0, 7.0), scadRandom(listOf(7, 7, 2)))
+        for (seeds in listOf(emptyList(), listOf(17.0))) {
+            for (zero in listOf(0.0, -0.0)) {
+                val sample = scadRandom(listOf(zero, -zero, 1.0) + seeds)!!.single()
+                assertEquals(zero.toRawBits(), sample.toRawBits())
+            }
+        }
+        assertEquals(emptyList<Double>(), scadRandom(listOf(0, 1, 0)))
+        assertFailsWith<UnsupportedOperationException> { scadRandom(listOf(0, 1, 2)) }
+        assertFailsWith<UnsupportedOperationException> { scadRandom(listOf(0, 1, 100001, 42)) }
+        assertNull(scadRandom(listOf(0, 1, "two", 42)))
+    }
+
     private fun op(name: String, vararg arguments: Any?) = ValueOperations.apply(name, arguments.toList())
 
     @Test

@@ -28,6 +28,17 @@ class SourceCompilerTest(unittest.TestCase):
                              capture_output=True, text=True, check=True)
         return json.loads(run.stdout)
 
+    def test_named_assert_bindings_and_native_string_escapes(self):
+        src = self.write("escapes.scad", r"""
+            assert(message="named", condition=true);
+            function checked() = assert(condition=true) 42;
+            assert(checked()==42);
+            assert(["\a","\0","\x00","\u0042","\U01f600","\uD800"] == ["a","0"," ","B","😀"," "]);
+        """)
+        self.assertEqual("no_violation", self.run_model(src)["status"])
+        src = self.write("nested.scad", 'assert(message=assert(false) "x", condition=true);')
+        self.assertEqual("candidate", self.run_model(src)["status"])
+
     def test_dynamic_configuration_in_iterations_and_geometry(self):
         src = self.write("model.scad", "function f()=$fn; for ($fn=[5]) assert(f()==0);")
         self.assertEqual("candidate", self.run_model(src)["status"])

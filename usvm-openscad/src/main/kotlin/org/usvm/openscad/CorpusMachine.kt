@@ -148,7 +148,7 @@ private class Executor(
     private val maxNodes = limit("maxNodes", 150_000)
     private val maxSteps = stepBudget ?: limit("maxSteps", 1_000_000)
     private val maxCallDepth = limit("maxCallDepth", 128)
-    private val geometry = sharedGeometry ?: GeometryExecution(maxNodes, limit("maxGeometryEvaluations", 512))
+    private val geometry = sharedGeometry ?: GeometryExecution(maxNodes, limit("maxGeometryEvaluations", 512), readDxfAssets(program))
     private val functions = program.getAsJsonObject("functions") ?: JsonObject()
     private val axes = requireNotNull(program.getAsJsonObject("inputs")) { "Missing inputs" }.entrySet().map { (name, values) ->
         require(values.isJsonArray && !values.asJsonArray.isEmpty) { "Expected nonempty choices for $name" }
