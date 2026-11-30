@@ -80,7 +80,7 @@ internal fun analyzeIntervals(
 
     val result = try {
         val search = IntervalSearch.search(bounds, maxBoxes, assess = { region ->
-            val assessment = evaluate(region, true)
+            val assessment = evaluate(region.mapValues { (name, bounds) -> AffineValue.input(name, bounds) }, true)
             when (assessment["status"].asString) {
                 "no_violation" -> IntervalDecision.SATISFIED
                 "refine", "candidate" -> IntervalDecision.REFINE
@@ -112,6 +112,7 @@ internal fun analyzeIntervals(
         addProperty("maxCallDepth", peakDepth)
         addProperty("geometryNodes", geometry.nodeCount)
         addProperty("geometryEvaluations", geometry.evaluations)
+        addProperty("geometryBoxChecks", geometry.boxChecks)
         addProperty("geometryCacheHits", geometry.cacheHits)
         addProperty("finiteCombinations", inputs.entrySet().fold(BigInteger.ONE) { count, (name, values) ->
             if (name in bounds) count else count * values.asJsonArray.size().toBigInteger()

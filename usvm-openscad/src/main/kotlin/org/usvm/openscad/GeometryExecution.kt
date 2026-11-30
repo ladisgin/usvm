@@ -9,7 +9,7 @@ import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 
-private fun unsupportedGeometry(reason: String): Nothing = throw UnsupportedOperationException(reason)
+internal fun unsupportedGeometry(reason: String): Nothing = throw UnsupportedOperationException(reason)
 
 /** Intern CSG by operator, concrete argument values and ordered child handles. Each instance
  * belongs to one finite-domain analysis. Only roots demanded by a query are rendered. */
@@ -18,8 +18,10 @@ internal class GeometryExecution(
     private val maxEvaluations: Int,
     private val measure: (String, String) -> Boolean = ::measureGeometry,
 ) {
-    private data class Shape(val handle: Int)
-    private data class Node(val call: String, val children: List<Shape>)
+    private data class Shape(val handle: Int, val continuous: Boolean)
+    private data class Node(
+        val operator: String, val labels: List<*>, val values: List<*>, val call: String?, val children: List<Shape>,
+    )
     private data class Query(val contract: String, val roots: List<Shape>)
 
     private val nodes = mutableListOf<Node>()
@@ -28,6 +30,8 @@ internal class GeometryExecution(
     val nodeCount get() = nodes.size
     var evaluations = 0
         private set
+    var boxChecks = 0
+        private set
     var cacheHits = 0
         private set
 
@@ -35,26 +39,37 @@ internal class GeometryExecution(
         it as? Shape ?: unsupportedGeometry("Expected a CSG child")
     }
 
-    fun node(operands: List<Any?>): List<Any> {
+    fun node(operands: List<Any?>, facts: OrderFacts? = null): List<Any> {
         val name = operands[0] as? String
         if (name !in operators) unsupportedGeometry("Unsupported CSG operator: $name")
         val labels = vector(operands[1])
-        val values = vector(operands[2])
+        fun boundedArgument(value: Any?): Any? = when (value) {
+            is AffineValue -> value.enclose(requireNotNull(facts), value.bounds)
+            is List<*> -> value.map(::boundedArgument)
+            else -> value
+        }
+        val arguments = vector(operands[2])
+        val values = if (facts == null) arguments else arguments.map(::boundedArgument)
         if (labels.size != values.size) unsupportedGeometry("CSG argument label count differs from value count")
         if (name == "background" && values.isNotEmpty()) unsupportedGeometry("Unexpected background argument")
-        val args = values.indices.joinToString(",") { index ->
-            val label = labels[index]
+        for (label in labels) {
             if (label != null && (label !is String || !identifier.matches(label))) {
                 unsupportedGeometry("Invalid CSG argument name")
             }
-            (if (label == null) "" else "$label=") + scadValue(values[index])
         }
-        val call = if (name == "background") "%union()" else "$name($args)"
-        val node = Node(call, shapes(operands[3]))
+        val argsAreContinuous = values.any(::containsInterval)
+        val call = if (argsAreContinuous) null else if (name == "background") "%union()" else {
+            val args = values.indices.joinToString(",") { index ->
+                val label = labels[index]
+                (if (label == null) "" else "$label=") + scadValue(values[index])
+            }
+            "$name($args)"
+        }
+        val node = Node(requireNotNull(name), labels, values, call, shapes(operands[3]))
         val shape = handles.getOrPut(node) {
             if (nodes.size >= maxNodes) throw DiagramBudgetExceeded("CSG node budget exceeded")
             nodes.add(node)
-            Shape(nodes.lastIndex)
+            Shape(nodes.lastIndex, argsAreContinuous || node.children.any { it.continuous })
         }
         return listOf(shape)
     }
@@ -63,6 +78,23 @@ internal class GeometryExecution(
         val contract = operands[0] as? String ?: unsupportedGeometry("Expected a geometry query string")
         val query = Query(contract, shapes(operands[1]))
         results[query]?.let { cacheHits++; return it }
+        if (query.roots.any { it.continuous }) {
+            boxChecks++
+            var visits = 0
+            fun classify(shape: Shape, box: GeometryBox, depth: Int): BoxRelation {
+                if (++visits > maxNodes || depth > 128) throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
+                val node = nodes[shape.handle]
+                return classifyGeometry(node.operator, node.labels, node.values, node.children.size, box) { index, probe ->
+                    classify(node.children[index], probe, depth + 1)
+                }
+            }
+            val passed = checkGeometryBoxes(contract) { box ->
+                unionRelations(query.roots.map { classify(it, box, 1) })
+            }
+            if (!passed) throw IntervalRefinement("Box relation requires subdivision or a concrete geometry observation")
+            results[query] = true
+            return true
+        }
         val source = render(query.roots)
         if (evaluations >= maxEvaluations) throw DiagramBudgetExceeded("Geometry evaluation budget exceeded")
         evaluations++
@@ -84,10 +116,11 @@ internal class GeometryExecution(
             }
             if (++expanded > maxNodes) throw DiagramBudgetExceeded("Expanded CSG node budget exceeded")
             val node = nodes[level.next().handle]
-            if (length.toLong() + node.call.length > 16L * 1024 * 1024) {
+            val call = requireNotNull(node.call)
+            if (length.toLong() + call.length > 16L * 1024 * 1024) {
                 throw DiagramBudgetExceeded("Expanded CSG source exceeds 16 MiB")
             }
-            append(node.call)
+            append(call)
             if (node.children.isEmpty()) append(";\n") else {
                 append("{\n")
                 levels.addLast(node.children.iterator())

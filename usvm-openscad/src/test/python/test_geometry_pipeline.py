@@ -45,6 +45,40 @@ module sleeve(depth) {
                 self.assertEqual({"depth": 7}, report.get("analysis", report)["inputs"])
                 self.analyze(0, "no_violation", query, *args, '{"depth":[13]}')
 
+    def test_continuous_bore_and_wall(self):
+        self.model.write_text("""
+module sleeve(hole, depth) {
+    difference() {
+        cylinder(h=10, d=hole+16, $fn=32);
+        translate([0,0,-1]) cylinder(h=depth, d=hole, $fn=32);
+    }
+}
+""")
+        query = {"kind": "all", "checks": [
+            {"kind": "disjoint_box", "min": [-1, -1, 0], "max": [1, 1, 10]},
+            {"kind": "contains_box", "min": [6, -0.5, 1], "max": [7, 0.5, 9]}]}
+        args = ("--module", "sleeve", "--trig-mode", "interval", "--interval-max-boxes", "1", "--inputs")
+        proof = self.analyze(0, "no_violation", query, *args, '{"hole":{"real":[4,8]},"depth":[13]}')
+        metrics = proof["analysis"]["metrics"]
+        self.assertEqual(1, metrics["boxesChecked"])
+        self.assertEqual(0, metrics["pointsChecked"])
+        self.assertEqual(0, metrics["geometryEvaluations"])
+        self.assertGreater(metrics["geometryBoxChecks"], 0)
+        failure = self.analyze(1, "confirmed", query, *args, '{"hole":{"real":[4,8]},"depth":[7]}')
+        self.assertEqual("geometry", failure["replay"]["reason"])
+        self.assertFalse(failure["replay"]["observation"]["passed"])
+        witness = failure["analysis"]["inputs"]
+        self.assertEqual(7, witness["depth"])
+        self.assertTrue(4 <= witness["hole"] <= 8)
+
+    def test_branch_narrows_the_size_used_by_geometry(self):
+        self.model.write_text("s=1; if(s<10) cube([s,2,2]); else translate([20,0,0]) cube([s,2,2]);")
+        query = {"kind": "disjoint_box", "min": [12, 0.5, 0.5], "max": [13, 1.5, 1.5]}
+        proof = self.analyze(0, "no_violation", query, "--inputs", '{"s":{"real":[1,20]}}',
+                             "--trig-mode", "interval", "--interval-max-boxes", "1")
+        metrics = proof["analysis"]["metrics"]
+        self.assertEqual((1, 0, 0), (metrics["boxesChecked"], metrics["pointsChecked"], metrics["geometryEvaluations"]))
+
     def test_repeated_geometry_and_limit(self):
         self.model.write_text("d=1; cube(d>0 ? 2 : 1);\n")
         args = ("--inputs", '{"d":[1,2,3]}', "--max-geometry-evaluations", "1")

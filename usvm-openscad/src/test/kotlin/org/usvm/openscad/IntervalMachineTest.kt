@@ -67,8 +67,8 @@ class IntervalMachineTest {
 
     @Test
     fun exhaustedRealBoxAndInstructionBudgetsStayIncomplete() {
-        // This identity requires tracking the dependency between the two occurrences.
-        val identity = program("""["op","==",$angle,$angle]""")
+        // Independent nonlinear enclosures still require subdivision.
+        val identity = program("""["op","==",$sine,$sine]""")
         identity.addProperty("intervalMaxBoxes", 2)
         val budget = CorpusMachine.analyze(identity)
         assertEquals("budget_exhausted", budget["status"].asString)
@@ -77,6 +77,37 @@ class IntervalMachineTest {
         val steps = CorpusMachine.analyze(identity)
         assertEquals("budget_exhausted", steps["status"].asString)
         assertEquals(1, steps["metrics"].asJsonObject["steps"].asInt)
+    }
+
+    @Test
+    fun derivedWallThicknessAndOrderedGuardsAreProvedWithoutSampling() {
+        val outer = """["op","+",$angle,["lit",2]]"""
+        val gap = """["op","-",$outer,$angle]"""
+        val wall = program("""["op",">",$gap,["lit",1.99]]""", "[4,800]")
+        val other = """["var","hole"]"""
+        val order = program("""["if",["op","<",$angle,$other],["op","<=",$angle,$other],["op","<=",$other,$angle]]""")
+        order["inputs"].asJsonObject.add("hole", JsonParser.parseString("[0]"))
+        order["continuousInputs"].asJsonObject.add("hole", JsonParser.parseString("[0,180]"))
+        val threshold = program("""["if",["op",">",$angle,["lit",60]],["op",">",$angle,["lit",59]],["lit",true]]""")
+        for (input in listOf(wall, order, threshold)) {
+            input.addProperty("intervalMaxBoxes", 1)
+            val result = CorpusMachine.analyze(input)
+            assertEquals("no_violation", result["status"].asString, result.toString())
+            assertEquals(1, result["metrics"].asJsonObject["boxesChecked"].asInt)
+            assertEquals(0, result["metrics"].asJsonObject["pointsChecked"].asInt)
+        }
+    }
+
+    @Test
+    fun roundingLossAndStrictEqualityBoundaryRemainFeasible() {
+        val rounded = """["op","+",$angle,["lit",1]]"""
+        val absorbed = program("""["op",">",$rounded,$angle]""", "[9007199254740992,9007199254740994]")
+        val equality = program("""["if",["op","<",$angle,["lit",90]],["lit",true],["op",">",$angle,["lit",90]]]""")
+        for ((input, witness) in listOf(absorbed to 9007199254740992.0, equality to 90.0)) {
+            val result = CorpusMachine.analyze(input)
+            assertEquals("candidate", result["status"].asString)
+            assertEquals(witness, result["inputs"].asJsonObject["angle"].asDouble)
+        }
     }
 
     @Test

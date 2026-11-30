@@ -98,6 +98,10 @@ The interpreter propagates interval values through the same machine instructions
 
 The default box limit is 1024 (`--interval-max-boxes`). The instruction limit spans both box and point evaluations. Forward trig supports angles up to 2^36 degrees in magnitude. The interval profile includes scalar arithmetic, comparisons, sine, cosine, tangent and inverse trig. Operations such as building a solid with a continuous radius can require a concrete input. The metrics distinguish boxes assessed, concrete points probed and finite combinations. The analysis models finite binary64 enclosures of real input domains and includes numerical allowances for degree conversion and frontend arithmetic.
 
+#### Dependencies between dimensions
+
+Continuous scalar inputs retain their identities through addition, subtraction and multiplication by a constant. The interpreter keeps exact coefficients and an allowance for binary64 rounding at each arithmetic operation. Thus a contract such as `let(outer=hole+2) outer-hole > 1.99` can pass on the initial box for `hole` from 1 to 100. Comparisons of two input variables, or one input and a constant, can fork the current state with an order assumption. Later comparisons and dimension bounds on that path can reuse it. Other expressions, including products of two unknowns, use interval bounds and may require subdivision. The same rules apply with either continuous trig backend.
+
 #### Taylor series bounds
 
 Use `--trig-mode taylor` with the same continuous inputs and box budget to compare Taylor series with the endpoint evaluations used by `--trig-mode interval`. Select 1 to 12 nonzero terms with `--taylor-terms` (default 5). The JSON report records the effective term count. For example:
@@ -139,6 +143,18 @@ Pass `--geometry @property.json` for a compound check. The result describes Open
 Symbolic geometry includes 2D and 3D primitives, union, difference, intersection, hull, Minkowski sum, affine transforms, projection, offsets and extrusions. File-backed geometry (`import`, `surface`) and source constructs outside the supported language profile require `--geometry-engine native`, which renders the original file separately for each configuration. This engine stops at the first failed geometric property and reports the number of configurations measured. An OpenSCAD evaluation error, including a source assertion, makes a native geometry run inconclusive. The symbolic engine also checks reachable source assertions.
 
 The symbolic backend accepts `--max-geometry-evaluations` (default 512 distinct observations). In native mode `--max-steps` limits the number of configurations. `--timeout` limits the complete enumeration after entry preparation. The reports distinguish `no_violation` on the specified finite domain (exit 0), a confirmed witness (1), invalid configuration (2), and incomplete analysis (3).
+
+#### Continuous dimensions in a box query
+
+Supply a real domain and use `--trig-mode interval` or `taylor` with the default symbolic geometry engine.
+
+```sh
+"$cli" analyze continuous-bushing.scad --module sleeve --trig-mode interval \
+  --inputs '{"hole":{"real":[4,8]},"depth":[13]}' \
+  --geometry '{"kind":"disjoint_box","min":[-1,-1,0],"max":[1,1,10]}'
+```
+
+The interpreter bounds the position of the entire 3D probe relative to each solid over the current parameter box. It supports `cube`, `cylinder`, three-coordinate `translate`, `union`, `intersection` and ordered `difference` for `contains_box`, `disjoint_box` and their conjunction (`all`). Cylinder bounds enclose the faceted polygon and require a fixed integer `$fn` from 3 to 256. The numeric profile limits dimensions, probe coordinates and accumulated translation to 4096 model units and leaves a guard band around facets. Contact, small features and operations outside the profile may leave a check unresolved. A passing box discharges all parameter values inside it. An undecided box can be subdivided or probed at concrete values. A witness is replayed on the original source. The continuous report counts analytic geometry queries in `geometryBoxChecks` and concrete kernel evaluations in `geometryEvaluations`. The separate witness replay appears under `replay`.
 
 ### Inspecting a PEG export
 

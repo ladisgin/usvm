@@ -108,8 +108,9 @@ private class MachineState(
     val stack: ArrayDeque<SymbolicValue> = ArrayDeque(),
     var depth: Int = 0,
     var source: JsonElement? = null,
+    var orderFacts: OrderFacts = OrderFacts(),
 ) {
-    fun fork(mask: Int) = MachineState(mask, env, ArrayDeque(todo), ArrayDeque(stack), depth, source)
+    fun fork(mask: Int) = MachineState(mask, env, ArrayDeque(todo), ArrayDeque(stack), depth, source, orderFacts)
     fun pop(): SymbolicValue = stack.removeLast()
     fun pop(count: Int): List<SymbolicValue> = List(count) { pop() }.asReversed()
 }
@@ -295,6 +296,32 @@ private class Executor(
         }
     }
 
+    private fun applyOperation(state: MachineState, name: String?, args: List<SymbolicValue>) {
+        try {
+            state.stack.addLast(lift(state, args) { values ->
+                when (name) {
+                    null -> values
+                    "geom_node" -> geometry.node(values, if (intervalBackend != null) state.orderFacts else null)
+                    "geom_check" -> geometry.check(values)
+                    else -> if (intervalBackend != null && values.any(::containsInterval)) {
+                        intervalOperation(name, values, intervalBackend, state.orderFacts)
+                    } else ValueOperations.apply(name, values)
+                }
+            })
+        } catch (split: OrderSplit) {
+            // Finite diagram leaves can disagree about which comparison to evaluate.
+            // Retry from the same evaluated operands under each exhaustive real-order assumption.
+            val resume: Action = { applyOperation(it, name, args) }
+            alternative = state.fork(state.path).also {
+                it.orderFacts = state.orderFacts.assume(split, false)
+                it.todo.addLast(resume)
+            }
+            state.orderFacts = state.orderFacts.assume(split, true)
+            state.todo.addLast(resume)
+            forks++
+        }
+    }
+
     private fun eval(expr: JsonElement): Action = { state ->
         val node = expr.asJsonArray
         when (val tag = node[0].text()) {
@@ -377,18 +404,7 @@ private class Executor(
                     }
                     state.todo.addLast(eval(args[0]))
                 } else {
-                    state.todo.addLast { s ->
-                        s.stack.addLast(lift(s, s.pop(args.size)) { values ->
-                            when (name) {
-                                null -> values
-                                "geom_node" -> geometry.node(values)
-                                "geom_check" -> geometry.check(values)
-                                else -> if (intervalBackend != null && values.any(::containsInterval)) {
-                                    intervalOperation(name, values, intervalBackend)
-                                } else ValueOperations.apply(name, values)
-                            }
-                        })
-                    }
+                    state.todo.addLast { s -> applyOperation(s, name, s.pop(args.size)) }
                     for (arg in args.asReversed()) state.todo.addLast(eval(arg))
                 }
             }

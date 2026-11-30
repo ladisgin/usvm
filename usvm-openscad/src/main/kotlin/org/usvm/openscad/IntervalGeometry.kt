@@ -1,0 +1,251 @@
+package org.usvm.openscad
+
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
+import java.io.IOException
+import java.io.StringReader
+import org.usvm.approximation.RealInterval
+import kotlin.math.abs
+import kotlin.math.max
+
+/** Universal classifications over every point of a fixed spatial probe and every parameter in the current box. */
+internal enum class BoxRelation { INSIDE, OUTSIDE, UNKNOWN }
+
+internal data class GeometryBox(val axes: List<RealInterval>, val translationMagnitude: Double = 0.0)
+
+private val zero = RealInterval(0.0, 0.0)
+private val one = RealInterval(1.0, 1.0)
+private val two = RealInterval(2.0, 2.0)
+
+/* Work in ordinary part coordinates. This guard excludes float32 overflow, tiny facets and large/cancelling
+ * offsets. Within 4096 model units a float32 ulp is at most 2^-11. Allow 16 such ulps for native vertex
+ * conversion and snapping on the OpenSCAD 2021.01 CGAL grid. Carry this slack through every translation. */
+private const val coordinateLimit = 4096.0
+private const val vertexSlack = 1.0 / 128.0
+private fun magnitude(x: RealInterval) = max(abs(x.lower), abs(x.upper))
+private fun unsupported(detail: String): Nothing = unsupportedGeometry("Continuous geometry: $detail")
+private fun real(value: Any?): RealInterval {
+    val x = intervalBoundsOrNull(value) ?: (value as? Number)?.toDouble()?.takeIf { it.isFinite() }?.let { RealInterval(it, it) }
+        ?: unsupported("expected a finite numeric dimension")
+    if (magnitude(x) > coordinateLimit) unsupported("coordinate exceeds $coordinateLimit model units")
+    return x
+}
+
+private fun vector(value: Any?): List<RealInterval> {
+    val axes = value as? List<*> ?: unsupported("expected a 3D vector")
+    if (axes.size != 3) unsupported("expected a 3D vector")
+    return axes.map(::real)
+}
+
+internal fun unionRelations(parts: List<BoxRelation>): BoxRelation = when {
+    parts.any { it == BoxRelation.INSIDE } -> BoxRelation.INSIDE
+    parts.all { it == BoxRelation.OUTSIDE } -> BoxRelation.OUTSIDE
+    else -> BoxRelation.UNKNOWN
+}
+
+private fun arguments(labels: List<*>, values: List<*>, positional: List<String>, extra: Set<String> = emptySet()): Map<String, Any?> {
+    val result = mutableMapOf<String, Any?>()
+    var named = false
+    for ((i, raw) in labels.withIndex()) {
+        val key = if (raw == null) {
+            if (named || i >= positional.size) unsupported("ambiguous positional geometry argument")
+            positional[i]
+        } else {
+            named = true
+            raw as String
+        }
+        if (key !in positional && key !in extra || key in result) unsupported("unknown or repeated argument $key")
+        result[key] = values[i]
+    }
+    return result
+}
+
+private fun Map<String, Any?>.centered(): Boolean =
+    if ("center" in this) this["center"] as? Boolean ?: unsupported("expected Boolean center") else false
+
+private fun span(size: RealInterval, centered: Boolean): Pair<RealInterval, RealInterval> =
+    if (centered) (-(size / two) to size / two) else (zero to size)
+
+private fun slab(probe: RealInterval, lo: RealInterval, hi: RealInterval): BoxRelation = when {
+    probe.lower > lo.upper + vertexSlack && probe.upper < hi.lower - vertexSlack -> BoxRelation.INSIDE
+    probe.upper < lo.lower - vertexSlack || probe.lower > hi.upper + vertexSlack -> BoxRelation.OUTSIDE
+    else -> BoxRelation.UNKNOWN
+}
+
+private fun intersectRelations(parts: List<BoxRelation>): BoxRelation = when {
+    parts.isEmpty() || parts.any { it == BoxRelation.OUTSIDE } -> BoxRelation.OUTSIDE
+    parts.all { it == BoxRelation.INSIDE } -> BoxRelation.INSIDE
+    else -> BoxRelation.UNKNOWN
+}
+
+private fun cubeRelation(args: Map<String, Any?>, probe: GeometryBox): BoxRelation {
+    val size = args.getOrDefault("size", 1)
+    val axes = if (size is List<*>) vector(size) else List(3) { real(size) }
+    if (axes.any { it.lower <= 4 * vertexSlack }) unsupported("cube dimension is nonpositive or too small for the vertex guard")
+    val centered = args.centered()
+    return intersectRelations(axes.mapIndexed { i, s ->
+        val (lo, hi) = span(s, centered)
+        slab(probe.axes[i], lo, hi)
+    })
+}
+
+private fun cylinderRelation(args: Map<String, Any?>, probe: GeometryBox): BoxRelation {
+    val h = real(args.getOrDefault("h", 1))
+    val fn = (args["\$fn"] as? Number)?.toDouble()
+    if (fn == null || fn !in 3.0..256.0 || fn != Math.rint(fn))
+        unsupported("cylinder requires fixed integer \$fn in [3,256]")
+    for (key in listOf("\$fa", "\$fs")) {
+        if (key in args && (args[key] as? Number)?.toDouble()?.let { it.isFinite() && it >= 0.01 } != true)
+            unsupported("unsupported cylinder $key")
+    }
+    val keys = args.keys.intersect(setOf("r", "d", "r1", "r2", "d1", "d2"))
+    val radius = when (keys) {
+        emptySet<String>() -> one
+        setOf("r") -> real(args["r"])
+        setOf("d") -> real(args["d"]) / two
+        setOf("r1", "r2"), setOf("d1", "d2") -> {
+            val rs = keys.map { real(args[it]) }.let { if ("d1" in keys) it.map { d -> d / two } else it }
+            RealInterval(rs.minOf { it.lower }, rs.maxOf { it.upper })
+        }
+        else -> unsupported("ambiguous or incomplete radius arguments")
+    }
+    if (radius.lower <= 4 * vertexSlack * fn || h.lower <= 4 * vertexSlack)
+        unsupported("cylinder too thin for the native facet and vertex guard")
+    val (lo, hi) = span(h, args.centered())
+    val z = slab(probe.axes[2], lo, hi)
+    // Every regular n-gon contains the disk r*cos(pi/n). Rational lower bounds avoid depending
+    // on the phase or on transcendental rounding. Its outer square contains every vertex.
+    val innerFactor = when {
+        fn >= 8 -> 0.90
+        fn >= 4 -> 0.70
+        else -> 0.49
+    }
+    val xy = probe.axes.take(2)
+    val radial = when {
+        xy.any { it.lower > radius.upper + vertexSlack || it.upper < -radius.upper - vertexSlack } -> BoxRelation.OUTSIDE
+        StrictMath.hypot(magnitude(xy[0]), magnitude(xy[1])) < radius.lower * innerFactor - 2 * vertexSlack -> BoxRelation.INSIDE
+        else -> BoxRelation.UNKNOWN
+    }
+    return intersectRelations(listOf(z, radial))
+}
+
+/** Interpret a CSG node with the same ordered children as the native renderer. */
+internal fun classifyGeometry(
+    name: String, labels: List<*>, values: List<*>, children: Int, probe: GeometryBox,
+    classifyChild: (Int, GeometryBox) -> BoxRelation,
+): BoxRelation {
+    if (name == "cube" || name == "cylinder") {
+        if (children != 0) unsupported("unexpected primitive children")
+        return if (name == "cube") cubeRelation(arguments(labels, values, listOf("size", "center")), probe)
+        else cylinderRelation(arguments(labels, values, listOf("h", "r1", "r2", "center"),
+            setOf("r", "d", "d1", "d2", "\$fn", "\$fa", "\$fs")), probe)
+    }
+    val local = when (name) {
+        "translate" -> {
+            val args = arguments(labels, values, listOf("v"))
+            val offset = vector(args["v"])
+            val travel = probe.translationMagnitude + offset.maxOf(::magnitude)
+            if (travel > coordinateLimit) unsupported("combined translation exceeds $coordinateLimit model units")
+            GeometryBox(probe.axes.zip(offset).map { (axis, shift) ->
+                (axis - shift) + RealInterval(-vertexSlack, vertexSlack)
+            }, travel)
+        }
+        "union", "intersection", "difference" -> {
+            if (labels.isNotEmpty()) unsupported("unexpected Boolean operator arguments")
+            probe
+        }
+        else -> unsupported("unsupported operator $name")
+    }
+    val parts = (0 until children).map { classifyChild(it, local) }
+    return when (name) {
+        "intersection" -> intersectRelations(parts)
+        "difference" -> when {
+            parts.isEmpty() || parts.first() == BoxRelation.OUTSIDE || parts.drop(1).any { it == BoxRelation.INSIDE } -> BoxRelation.OUTSIDE
+            parts.first() == BoxRelation.INSIDE && parts.drop(1).all { it == BoxRelation.OUTSIDE } -> BoxRelation.INSIDE
+            else -> BoxRelation.UNKNOWN
+        }
+        else -> unionRelations(parts)
+    }
+}
+
+/** Read the tokens before constructing geometry checks. A JSON object tree would silently
+ * discard duplicate keys, changing the contract compared with the native kernel. */
+internal fun checkGeometryBoxes(contract: String, classify: (GeometryBox) -> BoxRelation): Boolean {
+    val probes = mutableListOf<Pair<GeometryBox, BoxRelation>>()
+    val reader = JsonReader(StringReader(contract)).apply { strictness = Strictness.STRICT }
+
+    fun expect(token: JsonToken) {
+        if (reader.peek() != token) unsupported("invalid geometry query: expected $token")
+    }
+
+    fun coordinates(): List<Double> {
+        expect(JsonToken.BEGIN_ARRAY)
+        reader.beginArray()
+        val axes = List(3) {
+            expect(JsonToken.NUMBER)
+            reader.nextString().toDoubleOrNull()?.takeIf { it.isFinite() && abs(it) <= coordinateLimit }
+                ?: unsupported("query coordinate out of range")
+        }
+        expect(JsonToken.END_ARRAY)
+        reader.endArray()
+        return axes
+    }
+
+    fun readQuery(depth: Int) {
+        if (depth > 64) unsupported("geometry query is too deeply nested")
+        expect(JsonToken.BEGIN_OBJECT)
+        reader.beginObject()
+        val fields = mutableSetOf<String>()
+        var kind: String? = null
+        var low = emptyList<Double>()
+        var high = emptyList<Double>()
+        while (reader.hasNext()) {
+            val key = reader.nextName()
+            if (!fields.add(key)) unsupported("duplicate geometry query field $key")
+            when (key) {
+                "kind" -> {
+                    expect(JsonToken.STRING)
+                    kind = reader.nextString()
+                }
+                "min" -> low = coordinates()
+                "max" -> high = coordinates()
+                "checks" -> {
+                    expect(JsonToken.BEGIN_ARRAY)
+                    reader.beginArray()
+                    if (!reader.hasNext()) unsupported("empty compound geometry query")
+                    while (reader.hasNext()) readQuery(depth + 1)
+                    reader.endArray()
+                }
+                else -> unsupported("unknown geometry query field $key")
+            }
+        }
+        reader.endObject()
+        if (kind == "all") {
+            if (fields != setOf("kind", "checks")) unsupported("invalid compound geometry query")
+            return
+        }
+        if (fields != setOf("kind", "min", "max")) unsupported("invalid geometry box query")
+        val required = when (kind) {
+            "contains_box" -> BoxRelation.INSIDE
+            "disjoint_box" -> BoxRelation.OUTSIDE
+            else -> unsupported("expected disjoint_box, contains_box or all")
+        }
+        val axes = low.zip(high).map { (a, b) ->
+            if (a >= b) unsupported("probe must have positive side lengths")
+            RealInterval(a, b)
+        }
+        probes.add(GeometryBox(axes) to required)
+    }
+
+    try {
+        reader.use {
+            readQuery(0)
+            expect(JsonToken.END_DOCUMENT)
+        }
+    } catch (_: IOException) {
+        unsupported("invalid geometry query JSON")
+    }
+    // Validate the entire document before any proof, including leaves following a failed check.
+    return probes.all { (box, required) -> classify(box) == required }
+}

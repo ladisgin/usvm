@@ -11,7 +11,7 @@ import kotlin.math.floor
 internal class IntervalRefinement(message: String) : RuntimeException(message)
 
 internal fun containsInterval(value: Any?): Boolean = when (value) {
-    is RealInterval -> true
+    is RealInterval, is AffineValue -> true
     is List<*> -> value.any(::containsInterval)
     else -> false
 }
@@ -22,55 +22,73 @@ internal fun intervalTruth(value: RealInterval): Boolean = when {
     else -> throw IntervalRefinement("Interval truth depends on whether its value is zero")
 }
 
-private fun numeric(value: Any?): RealInterval = when {
+private fun numeric(value: Any?, facts: OrderFacts): RealInterval = when {
+    value is AffineValue -> value.enclose(facts, value.bounds)
     value is RealInterval -> value
     value is Number && value.toDouble().isFinite() -> RealInterval(value.toDouble(), value.toDouble())
     else -> throw UnsupportedOperationException("Expected finite scalar arguments for interval arithmetic")
 }
 
-private fun compare(op: String, a: RealInterval, b: RealInterval): Boolean = when (op) {
+private fun compare(op: String, a: RealInterval, b: RealInterval): Boolean? = when (op) {
     ">" -> compare("<", b, a)
     ">=" -> compare("<=", b, a)
-    "!=" -> !compare("==", a, b)
+    "!=" -> compare("==", a, b)?.not()
     "<" -> when {
         a.upper < b.lower -> true
         a.lower >= b.upper -> false
-        else -> throw IntervalRefinement("Overlapping intervals in <")
+        else -> null
     }
     "<=" -> when {
         a.upper <= b.lower -> true
         a.lower > b.upper -> false
-        else -> throw IntervalRefinement("Overlapping intervals in <=")
+        else -> null
     }
     else -> when {
         a.upper < b.lower || a.lower > b.upper -> false
         a.lower == a.upper && b.lower == b.upper && a.lower == b.lower -> true
-        else -> throw IntervalRefinement("Overlapping intervals in ==")
+        else -> null
     }
 }
 
 /** Keep structural operations that are independent of scalar contents. Every other
  * interval-bearing operation must opt in explicitly, including operations on nested lists. */
-internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheoryBackend): Any? {
+internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheoryBackend, facts: OrderFacts): Any? {
     val first = args.firstOrNull()
     val second = args.getOrNull(1)
     when (op) {
         "!" -> return !ValueOperations.truth(first)
-        "is_num" -> return first is RealInterval || ValueOperations.apply(op, args) == true
+        "is_num" -> return intervalBoundsOrNull(first) != null || ValueOperations.apply(op, args) == true
         "is_bool", "is_undef", "is_string", "is_function", "is_list", "len", "concat", "flatten1" ->
             return ValueOperations.apply(op, args)
         "index" -> if (!containsInterval(second)) return ValueOperations.apply(op, args)
     }
 
-    fun a() = numeric(first)
-    fun b() = numeric(second)
+    fun a() = numeric(first, facts)
+    fun b() = numeric(second, facts)
+    fun linear(bounds: RealInterval): Any {
+        val left = AffineValue.of(first) ?: return bounds
+        val right = AffineValue.of(second) ?: return bounds
+        return left.linear(op, right, bounds, facts)
+    }
+
     return try {
         when (op) {
-            "+" -> if (args.size == 1) a() else a() + b()
-            "-" -> if (args.size == 1) -a() else a() - b()
-            "*" -> a() * b()
+            "+" -> if (args.size == 1) (first as? AffineValue) ?: a() else linear(a() + b())
+            "-" -> if (args.size == 1) (first as? AffineValue)?.negated() ?: -a() else linear(a() - b())
+            "*" -> linear(a() * b())
             "/" -> a() / b()
-            "<", "<=", ">", ">=", "==", "!=" -> compare(op, a(), b())
+            "<", "<=", ">", ">=", "==", "!=" -> {
+                compare(op, a(), b())?.let { return it }
+                val left = AffineValue.of(first)
+                val right = AffineValue.of(second)
+                if (left != null && right != null) {
+                    val (lo, hi) = left.subtractForm(right).exactRange(facts)
+                    val signs = RealInterval(lo.signum().toDouble(), hi.signum().toDouble())
+                    compare(op, signs, RealInterval(0.0, 0.0))?.let { return it }
+                    facts.compare(op, first, second)?.let { return it }
+                }
+                throw IntervalRefinement("Overlapping intervals in $op")
+            }
             "sin", "cos", "tan" -> backend.enclose(TrigonometricFunction.valueOf(op.uppercase()), AngleUnit.DEGREES, a())
             "asin" -> a().asinDegrees()
             "acos" -> a().acosDegrees()
