@@ -72,8 +72,8 @@ def analysis_domains(specs, max_nodes, trig_mode):
     for name, spec in specs.items():
         if not isinstance(spec, dict) or "real" not in spec:
             continue
-        if trig_mode != "interval":
-            raise InputError(f"{name}: a real interval requires --trig-mode interval")
+        if trig_mode == "point":
+            raise InputError(f"{name}: a real domain requires --trig-mode interval or taylor")
         ends = spec["real"]
         if (set(spec) != {"real"} or not isinstance(ends, list) or len(ends) != 2
                 or any(type(x) not in (int, float) or not finite_literal(x) for x in ends)
@@ -85,8 +85,8 @@ def analysis_domains(specs, max_nodes, trig_mode):
         # The source compiler needs the name for its formal/global bindings.
         # The interval machine replaces this single IR choice with the current box.
         choices[name] = [ends[0]]
-    if trig_mode == "interval" and not continuous:
-        raise InputError('--trig-mode interval requires a domain such as {"a":{"real":[0,90]}}')
+    if trig_mode != "point" and not continuous:
+        raise InputError("--trig-mode " + trig_mode + ' requires a domain such as {"a":{"real":[0,90]}}')
     return finite_domains(choices, max_nodes), continuous
 
 
@@ -167,12 +167,14 @@ def make_parser():
     analyze.add_argument("--geometry", metavar="JSON|@FILE", help="check a property of the final rendered geometry")
     analyze.add_argument("--geometry-engine", choices=("symbolic", "native"),
                          help="construct symbolic CSG (default), or render each input with OpenSCAD")
-    analyze.add_argument("--trig-mode", choices=("point", "interval"), default="point",
-                         help="point evaluates finite choices; interval also accepts closed real domains")
+    analyze.add_argument("--trig-mode", choices=("point", "interval", "taylor"), default="point",
+                         help="use finite choices, interval bounds or Taylor series bounds")
+    analyze.add_argument("--taylor-terms", type=int,
+                         help="nonzero terms in each sine/cosine series, from 1 to 12 (default: 5)")
     analyze.add_argument("--trig-check", choices=("cvc5", "dreal"),
                          help="require an external solver to certify forward-trigonometric intervals")
     analyze.add_argument("--interval-max-boxes", type=positive_int,
-                         help="maximum number of boxes assessed in interval mode")
+                         help="maximum number of boxes assessed over continuous inputs")
     analyze.add_argument("--inputs", metavar="JSON|@FILE",
                          help='finite choices, e.g. \'{"x":[1,2],"y":{"min":1,"max":10}}\'')
     analyze.add_argument("--max-geometry-evaluations", type=positive_int,
@@ -319,20 +321,24 @@ def execute(args):
         specs = slider_domains(source) if mode == "model" else {}
         domain_source = "customizer" if specs else "defaults"
     else:
-        specs = read_json_argument(args.inputs, check_real_bounds=args.trig_mode == "interval")
+        specs = read_json_argument(args.inputs, check_real_bounds=args.trig_mode != "point")
         domain_source = "explicit"
     domains, continuous = analysis_domains(specs, args.max_nodes or 150_000, args.trig_mode)
+    if args.taylor_terms is not None and (args.trig_mode != "taylor" or not 1 <= args.taylor_terms <= 12):
+        raise InputError("--taylor-terms requires --trig-mode taylor and an integer from 1 to 12")
     if args.trig_check and not continuous:
-        raise InputError("--trig-check requires --trig-mode interval")
+        raise InputError("--trig-check requires --trig-mode interval or taylor")
     if args.interval_max_boxes and not continuous:
-        raise InputError("--interval-max-boxes requires --trig-mode interval")
+        raise InputError("--interval-max-boxes requires --trig-mode interval or taylor")
     if continuous and args.geometry_engine == "native":
         raise InputError("Native enumeration requires finite domains")
     report = {"source": str(source), "mode": mode, "entry": target.get(mode),
               "inputDomains": specs, "domainSource": domain_source}
     if continuous:
-        report["trigMode"] = "interval"
+        report["trigMode"] = args.trig_mode
         report["continuousInputs"] = continuous
+        if args.trig_mode == "taylor":
+            report["taylorTerms"] = args.taylor_terms if args.taylor_terms is not None else 5
         if args.trig_check:
             report["trigCheck"] = args.trig_check
     geometry = None
@@ -355,6 +361,9 @@ def execute(args):
     program = compile_source(source, domains, libraries=roots, geometry=geometry, **target)
     if continuous:
         program["continuousInputs"] = continuous
+        if args.trig_mode == "taylor":
+            program["trigMode"] = "taylor"
+            program["taylorTerms"] = report["taylorTerms"]
         if args.trig_check:
             program["trigCheck"] = args.trig_check
         if args.interval_max_boxes:

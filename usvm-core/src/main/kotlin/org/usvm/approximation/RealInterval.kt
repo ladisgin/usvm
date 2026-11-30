@@ -42,8 +42,7 @@ data class RealInterval(val lower: Double, val upper: Double) {
     fun cosDegrees(): RealInterval = periodic(sine = false)
 
     fun tanDegrees(): RealInterval {
-        checkAngles()
-        if (containsPhase(90, 180)) throw ArithmeticException("Tangent interval contains a pole")
+        checkTangentDomain()
         // Near a pole, the denominator enclosure may still contain zero even when the exact
         // interval does not. In that case the caller must subdivide or report uncertainty.
         return sinDegrees() / cosDegrees()
@@ -88,24 +87,32 @@ data class RealInterval(val lower: Double, val upper: Double) {
         if (lower < -MAX_DEGREES || upper > MAX_DEGREES) throw ArithmeticException("Angle outside reduction range")
     }
 
-    private fun toDegreeInterval(): RealInterval = this * DEGREES_PER_RADIAN
+    internal fun checkTangentDomain() {
+        checkAngles()
+        if (containsPhase(90, 180)) throw ArithmeticException("Tangent interval contains a pole")
+    }
 
-    private fun periodic(sine: Boolean): RealInterval {
+    internal fun toDegreeInterval(): RealInterval = this * DEGREES_PER_RADIAN
+
+    private fun periodic(sine: Boolean): RealInterval = periodicDegrees(sine) { degrees ->
+        // The IEEE remainder of a binary64 value by the exact integer period is exact.
+        val radians = StrictMath.toRadians(StrictMath.IEEEremainder(degrees, 360.0))
+        val value = if (sine) StrictMath.sin(radians) else StrictMath.cos(radians)
+        RealInterval(value, value)
+    }
+
+    /** Combine estimates of the endpoints with the exact interior extrema and the shared
+     * allowance for binary64 trigonometric evaluation in the frontend. */
+    internal fun periodicDegrees(sine: Boolean, endpoint: (Double) -> RealInterval): RealInterval {
         checkAngles()
         if (upper - lower >= 360.0) return UNIT_RANGE
-
-        fun endpoint(degrees: Double): Double {
-            // The IEEE remainder of a binary64 value by the exact integer period is exact.
-            val radians = StrictMath.toRadians(StrictMath.IEEEremainder(degrees, 360.0))
-            return if (sine) StrictMath.sin(radians) else StrictMath.cos(radians)
-        }
 
         val left = endpoint(lower)
         val right = endpoint(upper)
         val min = if (containsPhase(if (sine) -90 else 180, 360)) -1.0
-                  else maxOf(-1.0, Math.nextDown(minOf(left, right) - TRIG_ERROR))
+                  else maxOf(-1.0, Math.nextDown(minOf(left.lower, right.lower) - TRIG_ERROR))
         val max = if (containsPhase(if (sine) 90 else 0, 360)) 1.0
-                  else minOf(1.0, Math.nextUp(maxOf(left, right) + TRIG_ERROR))
+                  else minOf(1.0, Math.nextUp(maxOf(left.upper, right.upper) + TRIG_ERROR))
         return RealInterval(min, max)
     }
 

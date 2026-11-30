@@ -50,6 +50,34 @@ class InstalledPipelineTest(unittest.TestCase):
         self.assertGreater(result["analysis"]["metrics"]["boxesChecked"], 1)
         self.run_cli(3, "budget_exhausted", *args, "--interval-max-boxes", "1")
 
+    def test_taylor_order_changes_the_bound_and_preserves_replay(self):
+        source = self.write("check.scad", "function check(a) = sin(a)<0.51;")
+        args = ("analyze", source, "--contract", "check", "--inputs", '{"a":{"real":[30.1,30.4]}}',
+                "--trig-mode", "taylor", "--interval-max-boxes", "1")
+        coarse = self.run_cli(3, "budget_exhausted", *args, "--taylor-terms", "1")
+        self.assertEqual(("taylor", 1), (coarse["trigMode"], coarse["taylorTerms"]))
+        fine = self.run_cli(0, "no_violation", *args)
+        self.assertEqual(5, fine["taylorTerms"])
+        self.assertEqual(0, fine["analysis"]["metrics"]["pointsChecked"])
+        source.write_text("function check(a) = sin(a)<0.99;")
+        witness = self.run_cli(1, "confirmed", "analyze", source, "--contract", "check",
+                               "--inputs", '{"a":{"real":[0,180]}}', "--trig-mode", "taylor")
+        self.assertEqual(90, witness["analysis"]["inputs"]["a"])
+        self.run_cli(2, "error", *args, "--taylor-terms", "13")
+
+    @unittest.skipUnless(os.name == "posix", "uses a local executable fixture")
+    def test_taylor_order_is_recorded_on_machine_timeout(self):
+        source = self.write("check.scad", "function check(a) = sin(a)<=1;")
+        solver = self.write("slow solver", "#!/bin/sh\nexec sleep 10\n")
+        solver.chmod(0o755)
+        with patch.dict(os.environ, {"USVM_CVC5": str(solver)}):
+            for option, count in (([], 5), (["--taylor-terms", "9"], 9)):
+                report = self.run_cli(3, "budget_exhausted", "analyze", source, "--contract", "check",
+                                      "--inputs", '{"a":{"real":[-180,180]}}', "--trig-mode", "taylor",
+                                      "--trig-check", "cvc5", "--timeout", "1", *option)
+                self.assertEqual("Symbolic machine timeout", report["reason"])
+                self.assertEqual(count, report["taylorTerms"])
+
     @unittest.skipUnless(os.name == "posix", "uses a local executable fixture")
     def test_delta_sat_cannot_certify_a_continuous_contract(self):
         source = self.write("check.scad", "function check(a) = sin(a)<=1;")

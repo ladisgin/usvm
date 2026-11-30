@@ -98,6 +98,17 @@ The interpreter propagates interval values through the same machine instructions
 
 The default box limit is 1024 (`--interval-max-boxes`). The instruction limit spans both box and point evaluations. Forward trig supports angles up to 2^36 degrees in magnitude. The interval profile includes scalar arithmetic, comparisons, sine, cosine, tangent and inverse trig. Operations such as building a solid with a continuous radius can require a concrete input. The metrics distinguish boxes assessed, concrete points probed and finite combinations. The analysis models finite binary64 enclosures of real input domains and includes numerical allowances for degree conversion and frontend arithmetic.
 
+#### Taylor series bounds
+
+Use `--trig-mode taylor` with the same continuous inputs and box budget to compare Taylor series with the endpoint evaluations used by `--trig-mode interval`. Select 1 to 12 nonzero terms with `--taylor-terms` (default 5). The JSON report records the effective term count. For example:
+
+```sh
+"$cli" analyze angles.scad --contract check --inputs '{"x":{"real":[0,3]}}' \
+  --trig-mode taylor --taylor-terms 3
+```
+
+The backend reduces endpoint arguments to within 45 degrees of a quadrant boundary and bounds sine or cosine by its Maclaurin polynomial plus a symmetric Lagrange remainder. With `N` terms and reduced argument `r` in radians, the absolute remainder is at most `|r|^(2N+1)/(2N+1)!` for sine and `|r|^(2N)/(2N)!` for cosine. Interval arithmetic rounds the polynomial, remainder and degree conversion outwards. Interior extrema are included separately. Tangent uses the quotient of the two enclosures and requests subdivision if the denominator can vanish. Inverse trig functions retain their existing interval implementation. Kotlin clients can pass `TaylorRealTheory(terms)` to the same backend interface. Both continuous modes support the solver checks below.
+
 #### Independent solver checks
 
 Append `--trig-check cvc5` or `--trig-check dreal` to require a solver check of each interval-dependent forward-trig enclosure. Install the chosen executable on PATH or set `USVM_CVC5` or `USVM_DREAL` to its path. A bounded SMT-LIB query asks whether an ideal real function value anywhere in the current argument interval can fall outside its proposed bounds. Degree conversion encloses pi with rational bounds. Only `unsat` certifies the enclosure. The JSON analysis reports solver answers. A timeout, unavailable solver, `unknown`, `sat` or dReal's `delta-sat` leaves the enclosure uncertified. A separate concrete run can still find a witness. The per-query solver timeout is five seconds and the overall machine timeout still applies.

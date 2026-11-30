@@ -5,6 +5,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import org.usvm.approximation.SmtLibTrigOracle
 import org.usvm.approximation.SolverCheckedRealTheory
+import org.usvm.approximation.TaylorRealTheory
 import org.usvm.approximation.TrigSolver
 import org.usvm.approximation.IntervalRealTheory
 import org.usvm.approximation.RealTheoryBackend
@@ -20,7 +21,27 @@ import java.math.BigInteger
  * interval enclosures in the leaves and adaptively subdivide the real input box. */
 object CorpusMachine {
     fun analyze(program: JsonObject): JsonObject {
-        val selection = program["trigCheck"] ?: return analyze(program, IntervalRealTheory)
+        val mode = program["trigMode"]?.text()
+        require(mode == null || program.has("continuousInputs")) { "trigMode requires continuousInputs" }
+        require(!program.has("taylorTerms") || mode == "taylor") { "taylorTerms requires trigMode taylor" }
+        val base = when (mode) {
+            null, "interval" -> IntervalRealTheory
+            "taylor" -> {
+                val terms = program["taylorTerms"]?.let {
+                    require(it.isJsonPrimitive && it.asJsonPrimitive.isNumber) { "Expected integer taylorTerms" }
+                    requireNotNull(it.asString.toIntOrNull()) { "Expected integer taylorTerms" }
+                } ?: TaylorRealTheory.DEFAULT_TERMS
+                TaylorRealTheory(terms)
+            }
+            else -> throw IllegalArgumentException("Unknown trigMode: $mode")
+        }
+        val result = if (program.has("trigCheck")) analyzeWithSolver(program, base) else analyzeWithBackend(program, base)
+        if (base is TaylorRealTheory) result.addProperty("taylorTerms", base.terms)
+        return result
+    }
+
+    private fun analyzeWithSolver(program: JsonObject, base: RealTheoryBackend): JsonObject {
+        val selection = program["trigCheck"]
         require(program.has("continuousInputs") && selection.isJsonPrimitive && selection.asJsonPrimitive.isString) {
             "trigCheck requires continuousInputs and a solver name"
         }
@@ -32,7 +53,7 @@ object CorpusMachine {
         val executable = System.getenv("USVM_" + solver.name) ?: selection.asString
         val oracle = SmtLibTrigOracle(solver, executable, timeoutMillis = 5000)
         val answers = JsonObject()
-        val backend = SolverCheckedRealTheory(oracle = { query ->
+        val backend = SolverCheckedRealTheory(base = base, oracle = { query ->
             oracle.check(query).also { answer ->
                 answers.addProperty(answer.name, (answers[answer.name]?.asLong ?: 0L) + 1)
             }
@@ -41,7 +62,9 @@ object CorpusMachine {
     }
 
     fun analyze(program: JsonObject, backend: RealTheoryBackend): JsonObject {
-        require(!program.has("trigCheck")) { "Choose an injected backend or a trigCheck solver" }
+        require(listOf("trigCheck", "trigMode", "taylorTerms").none(program::has)) {
+            "Choose either an injected backend or IR trigonometry settings"
+        }
         return analyzeWithBackend(program, backend)
     }
 

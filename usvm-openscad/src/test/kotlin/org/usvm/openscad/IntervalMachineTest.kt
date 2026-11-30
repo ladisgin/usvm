@@ -80,6 +80,19 @@ class IntervalMachineTest {
     }
 
     @Test
+    fun rejectsAmbiguousTaylorSettingsInMachineIr() {
+        val input = program("""["lit",true]""")
+        input.addProperty("taylorTerms", 2)
+        assertFailsWith<IllegalArgumentException> { CorpusMachine.analyze(input) }
+        input.addProperty("trigMode", "taylor")
+        assertFailsWith<IllegalArgumentException> { CorpusMachine.analyze(input, IntervalRealTheory) }
+        for (invalid in listOf("0", "13", "2.5", "null", "true", "\"3\"")) {
+            input.add("taylorTerms", JsonParser.parseString(invalid))
+            assertFailsWith<IllegalArgumentException> { CorpusMachine.analyze(input) }
+        }
+    }
+
+    @Test
     fun rejectsMalformedContinuousInput() {
         assertFailsWith<IllegalArgumentException> { CorpusMachine.analyze(program("""["lit",true]""", "[4,2]")) }
         for (bounds in listOf("[1e-400,1e-400]", "[9007199254740993.0,9007199254740993e0]",
