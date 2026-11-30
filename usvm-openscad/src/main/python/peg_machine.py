@@ -6,7 +6,7 @@ the file. Unsupported constructs remain explicit instructions on their own paths
 """
 
 from contextlib import redirect_stdout
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import argparse
 import base64
@@ -93,6 +93,7 @@ class Slice:
     text: str
     start: int
     end: int
+    expansion: int = 0
 
     def position(self, node):
         pos = node.position
@@ -439,13 +440,8 @@ class Compiler:
             return ["let", bindings, self.expr(n.body, local)]
         if t == "PrimaryIndex":
             return ["op", "index", self.expr(n.left, env), self.expr(n.index, env)]
-        if t == "PrimaryMember" and n.member.name in ("x", "y", "z"):
-            return [
-                "op",
-                "index",
-                self.expr(n.left, env),
-                lit("xyz".index(n.member.name)),
-            ]
+        if t == "PrimaryMember":
+            return ["op", "member", self.expr(n.left, env), lit(n.member.name)]
         if t == "RangeLiteral":
             args = [n.start, n.end] if n.implicit_step else [n.start, n.step, n.end]
             return ["op", "range", *[self.expr(a, env) for a in args]]
@@ -458,68 +454,70 @@ class Compiler:
                 return ["vec", *[self.expr(el, env) for el in n.elements]]
             return ["op", "concat", *[self.elements(el, env) for el in n.elements]]
         if t == "PrimaryCall" and hasattr(n.left, "name"):
-            name = n.left.name
-            args = self.arguments(n.arguments, env)
-            if name in env and isinstance(env[name], tuple):
-                fn, captured = env[name]
-                if len(args) != len(fn.parameters) or any(
-                    k is not None for k, _ in args
-                ):
-                    return self.fail(n, "Unsupported arguments to function value")
-                names = [self.fresh(p.name.name) for p in fn.parameters]
-                local = captured | {
-                    p.name.name: ["var", key] for p, key in zip(fn.parameters, names)
-                }
-                return [
-                    "let",
-                    [[key, arg[1]] for key, arg in zip(names, args)],
-                    self.expr(fn.body, local),
-                ]
-            if self.lib is not None and self.lib.visible(name, self.span.origin):
-                self.lib.reference(name)
-                return ["call", name, args]
-            if name == "rands":
-                if len(args) not in (3, 4):
-                    return self.fail(n, "rands expects three or four arguments")
-                return ["op", name, *[value for _, value in args]]
-            if name == "search" and any(k is not None for k, _ in args):
-                labels = [
-                    "match_value",
-                    "string_or_vector",
-                    "num_returns_per_match",
-                    "index_col_num",
-                ]
-                slots = [None, None, lit(1), lit(0)]
-                used = set()
-                positional = 0
-                for k, v in args:
-                    if k is not None and k not in labels:
-                        return self.fail(n, "Unsupported search argument")
-                    index = positional if k is None else labels.index(k)
-                    if index >= len(labels) or index in used:
-                        return self.fail(n, "Ambiguous search argument")
-                    slots[index] = v
-                    used.add(index)
-                    positional += k is None
-                if slots[0] is None or slots[1] is None:
-                    return self.fail(n, "Missing search argument")
-                return ["op", name, *slots]
-            if name in BUILTINS and all(k is None for k, _ in args):
-                if name == "search":
-                    valid = 2 <= len(args) <= 4
-                elif name in {"atan2", "cross", "lookup", "pow"}:
-                    valid = len(args) == 2
-                elif name in {"concat", "str"}:
-                    valid = True
-                elif name in {"min", "max"}:
-                    valid = bool(args)
-                else:
-                    valid = len(args) == 1
-                if not valid:
-                    return self.fail(n, "Unsupported number of arguments to " + name)
-                return ["op", name, *[v for _, v in args]]
-            return self.fail(n, "Unknown function or arguments: " + name)
+            return self.named_call(n, env, self.arguments(n.arguments, env))
         return self.fail(n)
+
+    def named_call(self, n, env, args):
+        name = n.left.name
+        if name in env and isinstance(env[name], tuple):
+            fn, captured = env[name]
+            if len(args) != len(fn.parameters) or any(
+                k is not None for k, _ in args
+            ):
+                return self.fail(n, "Unsupported arguments to function value")
+            names = [self.fresh(p.name.name) for p in fn.parameters]
+            local = captured | {
+                p.name.name: ["var", key] for p, key in zip(fn.parameters, names)
+            }
+            return [
+                "let",
+                [[key, arg[1]] for key, arg in zip(names, args)],
+                self.expr(fn.body, local),
+            ]
+        if self.lib is not None and self.lib.visible(name, self.span.origin):
+            self.lib.reference(name)
+            return ["call", name, args]
+        if name == "rands":
+            if len(args) not in (3, 4):
+                return self.fail(n, "rands expects three or four arguments")
+            return ["op", name, *[value for _, value in args]]
+        if name == "search" and any(k is not None for k, _ in args):
+            labels = [
+                "match_value",
+                "string_or_vector",
+                "num_returns_per_match",
+                "index_col_num",
+            ]
+            slots = [None, None, lit(1), lit(0)]
+            used = set()
+            positional = 0
+            for k, v in args:
+                if k is not None and k not in labels:
+                    return self.fail(n, "Unsupported search argument")
+                index = positional if k is None else labels.index(k)
+                if index >= len(labels) or index in used:
+                    return self.fail(n, "Ambiguous search argument")
+                slots[index] = v
+                used.add(index)
+                positional += k is None
+            if slots[0] is None or slots[1] is None:
+                return self.fail(n, "Missing search argument")
+            return ["op", name, *slots]
+        if name in BUILTINS and all(k is None for k, _ in args):
+            if name == "search":
+                valid = 2 <= len(args) <= 4
+            elif name in {"atan2", "cross", "lookup", "pow"}:
+                valid = len(args) == 2
+            elif name in {"concat", "str"}:
+                valid = True
+            elif name in {"min", "max"}:
+                valid = bool(args)
+            else:
+                valid = len(args) == 1
+            if not valid:
+                return self.fail(n, "Unsupported number of arguments to " + name)
+            return ["op", name, *[v for _, v in args]]
+        return self.fail(n, "Unknown function or arguments: " + name)
 
     def loop_key(self, name):
         return self.fresh(name)
@@ -728,7 +726,10 @@ class SourceProject:
             return self.scopes[path]
         scope = SourceScope(path)
         self.scopes[path] = scope
-        for kind, name, span in self.expand(path):
+        for index, (kind, name, span) in enumerate(self.expand(path)):
+            # Repeated includes create distinct native module instantiations.
+            if span is not None:
+                span = replace(span, expansion=index)
             if kind == "use":
                 scope.uses.append(self.scope(name))
             elif kind == "global":
@@ -817,7 +818,9 @@ class SourceMachine:
         self.functions = {}
         self.pending = {}
         self.initializing = set()
-        self.closure_globals = {}
+        self.global_lambdas = {}
+        self.pending_lambdas = {}
+        self.expressions = []
         self.nested_modules = {}
         self.inlining = set()
         self.serial = 0
@@ -825,6 +828,15 @@ class SourceMachine:
     def fresh(self, name):
         self.serial += 1
         return f"#src{self.serial}:{name}"
+
+    def share_argument(self, value):
+        # The closure and named fallback consume the same syntax in the caller.
+        # Keep their evaluation order and diagnostics while serializing that syntax once.
+        if value[0] in ("var", "dynamic", "lit", "closure"):
+            return value
+        index = len(self.expressions)
+        self.expressions.append(value)
+        return ["expr_ref", index]
 
     def snapshot_dxf(self, origin, filename):
         if Path(filename).suffix.lower() != ".dxf":
@@ -856,34 +868,17 @@ class SourceMachine:
             self._version = [int(value or 0) for value in match.groups()]
         return self._version
 
-    def stored_closures(self, scope):
-        """Recognize inert closure literals, aliases, and literal lookup tables.
-
-        Bodies and default arguments run only on invocation. A table may be
-        carried through initialization when every leaf is either literal data
-        or a previously initialized closure. Calls and checks are always eager.
-        """
-        if scope not in self.closure_globals:
-            stored = set()
-            for name, span in scope.globals.items():
-                if name in self.overrides or name.startswith("$"):
-                    continue
-                pending = [self.project.node(span).expr]
-                contains_closure = False
-                while pending:
-                    node = pending.pop()
-                    kind = type(node).__name__
-                    if kind == "FunctionLiteral" or (kind == "Identifier" and node.name in stored):
-                        contains_closure = True
-                    elif kind == "ListComprehension":
-                        pending.extend(node.elements)
-                    elif kind not in ("NumberLiteral", "StringLiteral", "BooleanLiteral", "UndefinedLiteral"):
-                        break
-                else:
-                    if contains_closure:
-                        stored.add(name)
-            self.closure_globals[scope] = stored
-        return self.closure_globals[scope]
+    @staticmethod
+    def initializer_by_value(expr):
+        # These expressions cannot create or call a closure that captures the
+        # partially initialized file. Later calls can capture the completed env.
+        tag = expr[0]
+        if tag in ("lit", "var", "dynamic"):
+            return True
+        if tag in ("op", "vec", "if"):
+            children = expr[2:] if tag == "op" else expr[1:]
+            return all(SourceMachine.initializer_by_value(child) for child in children)
+        return False
 
     def initialize(self, scope, body):
         if scope.path in self.initializing:
@@ -891,20 +886,21 @@ class SourceMachine:
         self.initializing.add(scope.path)
         try:
             names = dict.fromkeys([*scope.globals, *self.overrides])
-            bindings = [[scope.global_key(name), lit(None)] for name in names if not name.startswith("$")]
+            bindings = []
             for name in names:
                 if name in self.overrides:
                     expr = ["var", self.overrides[name]]
-                elif name in self.stored_closures(scope):
-                    # The slot starts as undef. Mark it as opaque only when its
-                    # initializer is reached, preserving forward-reference behavior.
-                    expr = lit(True)
                 else:
                     span = scope.globals[name]
                     node = self.project.node(span)
                     expr = SourceCompiler(self, scope, span).expr(node.expr, {})
                 bindings.append([scope.global_key(name), expr])
-            return ["let", bindings, body] if bindings else body
+            if not bindings:
+                return body
+            if all(self.initializer_by_value(expr) for _, expr in bindings):
+                initial = [[scope.global_key(name), lit(None)] for name in names if not name.startswith("$")]
+                return ["let", initial + bindings, body]
+            return ["file", bindings, body]
         finally:
             self.initializing.remove(scope.path)
 
@@ -923,7 +919,11 @@ class SourceMachine:
         return enter_module(name, call) if kind == "module" else call
 
     def definitions(self):
-        while self.pending:
+        while self.pending or self.pending_lambdas:
+            if self.pending_lambdas:
+                key, (compiler, node) = self.pending_lambdas.popitem()
+                compiler.define_closure(key, node, {}, None)
+                continue
             key, (scope, kind, name) = self.pending.popitem()
             span = scope.symbols[kind, name]
             node = self.project.node(span)
@@ -975,9 +975,6 @@ class SourceCompiler(Compiler):
                 return ["dynamic", name]
             if name in env:
                 return self.fail(n, "Function as value") if isinstance(env[name], tuple) else env[name]
-            if name in self.machine.stored_closures(self.scope):
-                slot = ["var", self.scope.global_key(name)]
-                return ["if", slot, self.fail(n, "Reading a stored function value: " + name), lit(None)]
             if name in self.scope.globals or name in self.machine.overrides:
                 if name.startswith("$"):
                     return self.fail(n, "Dynamic global outside the profile: " + name)
@@ -989,40 +986,47 @@ class SourceCompiler(Compiler):
             return ["invoke", self.expr(n.left, env), self.arguments(n.arguments, env)]
         if kind == "PrimaryCall":
             name = n.left.name
-            local = self.local_symbols.get(("function", name))
-            if local is not None and name not in env:
-                return ["call", local, self.arguments(n.arguments, env)]
-            if local is not None and name in env:
-                return self.fail(n, "Function and variable with the same local name: " + name)
-            if name not in env and name in self.machine.stored_closures(self.scope):
-                return self.fail(n, "Calling a stored function value: " + name)
-            target = self.scope.resolve("function", name)
-            if name in env and not isinstance(env[name], tuple):
-                value = env[name]
-                invoke = ["invoke", value, self.arguments(n.arguments, env)]
-                if target is None and name not in BUILTINS:
-                    return invoke
-                fallback = (self.machine.call(self.scope, target, "function", name, self.arguments(n.arguments, env))
-                            if target is not None else super().expr(n, env))
-                return ["if", ["op", "is_function", value], invoke, fallback]
-            if target is None and not n.arguments and name in ("version", "version_num"):
-                version = self.machine.native_version()
-                return lit(version if name == "version" else version[0]*10000 + version[1]*100 + version[2])
-            if name not in env and target is not None:
-                return self.machine.call(self.scope, target, "function", name, self.arguments(n.arguments, env))
-            if name == "parent_module":
-                if not n.arguments:
-                    index = lit(1)
-                elif len(n.arguments) == 1 and not hasattr(n.arguments[0], "name"):
-                    index = self.expr(n.arguments[0].expr, env)
-                else:
-                    return self.fail(n, "Unsupported parent_module arguments")
-                return ["op", "index", ["var", "$#moduleStack"], index]
+            args = self.arguments(n.arguments, env)
+            if name in env and isinstance(env[name], tuple):
+                return self.named_call(n, env, args)
+            if name.startswith("$"):
+                value = ["dynamic", name]
+                invoke = lit(None)  # OpenSCAD forbids calls through special variables.
+            elif name in env or name in self.scope.globals or name in self.machine.overrides:
+                value = env[name] if name in env else ["var", self.scope.global_key(name)]
+                if (name in BUILTINS or ("function", name) in self.local_symbols
+                        or self.scope.resolve("function", name) is not None):
+                    args = [[label, self.machine.share_argument(expr)] for label, expr in args]
+                invoke = ["invoke", value, args]
+            else:
+                return self.named_call(n, env, args)
+            return ["if", ["op", "is_function", value], invoke, self.named_call(n, env, args)]
         if kind == "EchoOp":
             return self.evaluate_args(n.arguments, env, self.expr(n.body, env))
         if kind == "CommentedExpr":
             return self.expr(n.expr, env)
         return super().expr(n, env)
+
+    def named_call(self, n, env, args):
+        name = n.left.name
+        local = self.local_symbols.get(("function", name))
+        if local is not None:
+            return ["call", local, args]
+        target = self.scope.resolve("function", name)
+        if target is not None:
+            return self.machine.call(self.scope, target, "function", name, args)
+        if not n.arguments and name in ("version", "version_num"):
+            version = self.machine.native_version()
+            return lit(version if name == "version" else version[0]*10000 + version[1]*100 + version[2])
+        if name == "parent_module":
+            if not n.arguments:
+                index = lit(1)
+            elif len(n.arguments) == 1 and not hasattr(n.arguments[0], "name"):
+                index = args[0][1]
+            else:
+                return self.fail(n, "Unsupported parent_module arguments")
+            return ["op", "index", ["var", "$#moduleStack"], index]
+        return super().named_call(n, env, args)
 
     def arguments(self, ns, env):
         def actual(node):
@@ -1035,7 +1039,20 @@ class SourceCompiler(Compiler):
         return [[arg.name.name if hasattr(arg, "name") else None, actual(arg.expr)] for arg in ns]
 
     def closure(self, node, env, recursive=None):
+        if not env and recursive is None and not self.local_symbols:
+            # Library initialization can recur while compiling a closure body.
+            # Queue each file-scope definition once, independently of its runtime frame.
+            site = self.scope, self.span.origin, self.span.start, node.position.start_offset
+            if site not in self.machine.global_lambdas:
+                key = self.fresh("lambda")
+                self.machine.global_lambdas[site] = key
+                self.machine.pending_lambdas[key] = self, node
+            return ["closure", self.machine.global_lambdas[site]]
         key = self.fresh("lambda")
+        self.define_closure(key, node, env, recursive)
+        return ["closure", key]
+
+    def define_closure(self, key, node, env, recursive):
         local = env.copy()
         if recursive is not None:
             local[recursive] = ["var", key]
@@ -1046,7 +1063,6 @@ class SourceCompiler(Compiler):
             local[name] = ["var", name]
         self.machine.functions[key] = {"params": params, "body": self.expr(node.body, local),
                                        "source": self.span.position(node)}
-        return ["closure", key]
 
     def evaluate_args(self, arguments, env, body):
         bindings = [[self.fresh("argument"), value] for _, value in self.arguments(arguments, env)]
@@ -1164,9 +1180,13 @@ class SourceCompiler(Compiler):
         # A called function sees the current iteration's special variables.
         return name if name.startswith("$") else super().loop_key(name)
 
-    def selected_children(self, n, env):
+    @staticmethod
+    def root_group(site, body):
+        return ["op", "geom_root", lit(site), body] if site is not None else body
+
+    def selected_children(self, n, env, root_site=None):
         if not n.arguments:
-            return self.group(["op", "concat", *self.children]) if "$children" in env else lit([])
+            return self.root_group(root_site, self.group(["op", "concat", *self.children])) if "$children" in env else lit([])
         if len(n.arguments) != 1 or hasattr(n.arguments[0], "name"):
             return self.fail(n, "Unsupported children selector")
         index = self.fresh("childIndex")
@@ -1189,7 +1209,7 @@ class SourceCompiler(Compiler):
         key = self.fresh("selector")
         ref = ["var", key]
         items = ["op", "flatten1", ["for", index, ref, select]]
-        compound = self.group(items)
+        compound = self.root_group(root_site, self.group(items))
         for invalid in ("is_undef", "is_string", "is_bool", "is_function"):
             compound = ["if", ["op", invalid, ref], lit([]), compound]
         return ["let", [[key, selector]], ["if", ["op", "is_num", ref], ["let", [[index, ref]], number], compound]]
@@ -1318,6 +1338,22 @@ class SourceCompiler(Compiler):
         kind = type(n).__name__
         if kind in ("CommentLine", "CommentSpan", "ModularModifierDisable"):
             return lit([])
+        modifiers = ("ModularModifierShowOnly", "ModularModifierHighlight", "ModularModifierBackground")
+        if kind in modifiers:
+            child = n
+            show_only = False
+            while type(child).__name__ in modifiers:
+                show_only |= type(child).__name__ == "ModularModifierShowOnly"
+                child = child.child
+            if show_only:
+                if not self.machine.geometry:
+                    return self.module(child, env)
+                # Repeated calls at the same source instantiation share a mark.
+                site = f"{self.scope.path}:{self.span.expansion}:{n.position.start_offset}"
+                if (type(child).__name__ == "ModularCall" and child.name.name == "children"
+                        and ("module", "children") not in self.local_symbols and self.scope.resolve("module", "children") is None):
+                    return self.selected_children(child, env, root_site=site)
+                return self.root_group(site, self.module(child, env))
         if self.machine.geometry:
             if kind == "ModularModifierBackground":
                 return self.nonempty_group(self.module(n.child, env), "background")
@@ -1423,6 +1459,8 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
     defaults = SourceCompiler.CONFIG_DEFAULTS | {"$preview": geometry is None}
     config = [["$#moduleStack", lit([])], *[[key, lit(value)] for key, value in defaults.items()]]
     program = {"inputs": domains, "functions": machine.definitions(), "goal": ["let", config, goal]}
+    if machine.expressions:
+        program["expressions"] = machine.expressions
     if machine.dxf_assets:
         program["dxfAssets"] = machine.dxf_assets
     if name is not None:

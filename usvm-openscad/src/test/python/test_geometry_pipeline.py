@@ -79,6 +79,52 @@ module sleeve(hole, depth) {
         metrics = proof["analysis"]["metrics"]
         self.assertEqual((1, 0, 0), (metrics["boxesChecked"], metrics["pointsChecked"], metrics["geometryEvaluations"]))
 
+    def test_root_selects_the_reached_instantiation(self):
+        self.model.write_text("""
+module part() { translate([40,0,0]) !%translate([5,0,0]) children(); }
+part() cube(2);
+part() cube(4);
+cube(100);
+""")
+        bounds = {"kind": "bounds", "min": [5, 0, 0], "max": [7, 2, 2]}
+        for engine in ("symbolic", "native"):
+            with self.subTest(engine=engine):
+                self.analyze(0, "no_violation", bounds, "--geometry-engine", engine)
+        failure = self.analyze(1, "confirmed", dict(bounds, min=[0, 0, 0]))
+        self.assertEqual("geometry", failure["replay"]["reason"])
+
+    def test_root_dynamic_child_selector(self):
+        self.model.write_text("""
+module part(selector) { !children(selector); }
+selector=0;
+part(selector) cube(2);
+cube(4);
+""")
+        bounds = {"kind": "bounds", "min": [0, 0, 0], "max": [4, 4, 4]}
+        for engine in ("symbolic", "native"):
+            with self.subTest(engine=engine):
+                args = ("--geometry-engine", engine, "--inputs")
+                self.analyze(0, "no_violation", bounds, *args, '{"selector":[0]}')
+                self.analyze(0, "no_violation", dict(bounds, max=[2, 2, 2]), *args, '{"selector":[[0]]}')
+
+    def test_root_conflicting_marks_and_reachable_assertion(self):
+        self.model.write_text("include <part.scad>\ninclude <part.scad>\n")
+        (self.work / "part.scad").write_text("!cube(2);")
+        query = {"kind": "nonempty", "dimension": 3}
+        self.analyze(3, "unsupported", query)
+        self.analyze(3, "inconclusive", query, "--geometry-engine", "native")
+        self.model.write_text("!cube(2); assert(false);")
+        self.assertEqual("assertion", self.analyze(1, "confirmed", query)["replay"]["reason"])
+
+    def test_root_continuous_proof_and_inactive_mark(self):
+        self.model.write_text("s=1; !if(false) cube(1); *!cube(1); translate([100,0,0]) !cube(s);")
+        query = {"kind": "contains_box", "min": [1, 1, 1], "max": [3, 3, 3]}
+        proof = self.analyze(0, "no_violation", query, "--inputs", '{"s":{"real":[4,8]}}',
+                             "--trig-mode", "interval", "--interval-max-boxes", "1")
+        metrics = proof["analysis"]["metrics"]
+        self.assertEqual((1, 0, 0), (metrics["boxesChecked"], metrics["pointsChecked"], metrics["geometryEvaluations"]))
+        self.assertGreater(metrics["geometryBoxChecks"], 0)
+
     def test_repeated_geometry_and_limit(self):
         self.model.write_text("d=1; cube(d>0 ? 2 : 1);\n")
         args = ("--inputs", '{"d":[1,2,3]}', "--max-geometry-evaluations", "1")

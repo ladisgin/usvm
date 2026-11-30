@@ -57,6 +57,80 @@ function 2e3x(8arg) = 0x10(8arg) == 1.01e+2;
             with self.assertRaises(ValueError):
                 _identifier(invalid)
 
+    def test_file_closures_retain_each_library_activation(self):
+        self.write("lib.scad", """
+op=function() k; early=op(); k=$v;
+function give()=op;
+function library_early()=early;
+""")
+        source = self.write("main.scad", """
+use <lib.scad>
+f=function() k; early=f(); k=3; alias=f; ops=[alias,function(x=2) k+x];
+fact=function(n) n ? n*fact(n-1) : 1;
+function combine(x)=x+50;
+flag=false; combine=flag ? function(x) x+2 : 0;
+function wrapper(v)=let($v=v) give();
+a=wrapper(5); b=wrapper(9);
+assert(is_undef(early) && is_undef(library_early()));
+assert([f(),ops[0](),ops[1](),fact(3),combine(5),a(),b()]==[3,3,5,6,flag ? 7 : 55,5,9]);
+""")
+        args = ("analyze", source, "--inputs", '{"flag":[false,true]}')
+        self.run_cli(0, "no_violation", *args)
+        with source.open("a") as stream:
+            stream.write("assert(combine(5) != 7);")
+        report = self.run_cli(1, "confirmed", *args)
+        self.assertEqual({"flag": True}, report["analysis"]["inputs"])
+
+    def test_nested_closure_dispatch_compiles_each_argument_once(self):
+        from peg_machine import SourceCompiler, compile_source
+        original_expr = SourceCompiler.expr
+        for name, prefix in (("abs", "abs=function(x)x; function check()="),
+                             ("f", "function check()=let(f=function(x)x) ")):
+            previous = None
+            for depth in (7, 14):
+                expr = (name + "(") * depth + "0" + ")" * depth
+                src = self.write("dispatch.scad", prefix + expr + "==0;")
+                with patch.object(SourceCompiler, "expr", autospec=True, side_effect=original_expr) as visits:
+                    program = compile_source(src, {}, contract="check")
+                sizes = (visits.call_count, len(json.dumps(program)))
+                if previous is not None:
+                    self.assertLessEqual(sizes[0], 3 * previous[0], name)
+                    self.assertLessEqual(sizes[1], 3 * previous[1], name)
+                previous = sizes
+            self.run_cli(0, "no_violation", "analyze", src, "--contract", "check")
+
+    def test_closure_dispatch_preserves_argument_evaluation(self):
+        src = self.write("dispatch.scad", """
+flag=false;
+abs=flag ? function(x) x+1 : 0;
+function named(x,y=2)=x-y;
+named=flag ? function(x,y=5) x+y : 0;
+$skip=function(x)x;
+assert(is_undef($skip(assert(false) 0)));
+assert(abs(-1)==(flag ? 0 : 1));
+assert(named(x=abs(-1),y=4)==(flag ? 4 : -3));
+assert(named(3)==(flag ? 8 : 1));
+""")
+        args = ("analyze", src, "--inputs", '{"flag":[false,true]}')
+        self.run_cli(0, "no_violation", *args)
+        with src.open("a") as stream:
+            stream.write("assert(named(3)!=8);")
+        self.assertEqual({"flag": True}, self.run_cli(1, "confirmed", *args)["analysis"]["inputs"])
+        src.write_text("f=0; assert(f(assert(false) 2));")
+        self.run_cli(3, "unsupported", "analyze", src)
+
+    def test_range_and_vector_members_use_the_receiver_type(self):
+        source = self.write("fields.scad", """
+function check(n) = let(r=[n:-2:1], v=[n,2,3])
+    [r.begin,r.step,r.end,v.x,v.y,v.z] == [n,-2,1,n,2,3]
+    && is_undef(r.x) && is_undef(v.begin) && is_undef("str".x)
+    && is_undef(v.other) && is_undef([1].z);
+""")
+        args = ("analyze", source, "--contract", "check", "--inputs", '{"n":[3,5]}')
+        self.run_cli(0, "no_violation", *args)
+        source.write_text("function check(n)=let(r=[n:-2:1]) r.begin!=5;")
+        self.assertEqual({"n": 5}, self.run_cli(1, "confirmed", *args)["analysis"]["inputs"])
+
     def test_seeded_rands_matches_native_for_each_finite_input(self):
         source = self.write("random.scad", """
 function check(s) = let(x=rands(0,1,2,seed_value=s))
@@ -80,6 +154,15 @@ function check(s) = let(x=rands(0,1,2,seed_value=s))
         x = report["analysis"]["inputs"]["x"]
         self.assertTrue(0 < x < 3 and not float(x).is_integer())
         self.assertEqual("postcondition", report["replay"]["reason"])
+
+    def test_square_root_of_a_continuous_input(self):
+        source = self.write("sqrt.scad", "function check(x) = sqrt(x)>=0 && sqrt(x)<=2;")
+        args = ("analyze", source, "--contract", "check", "--interval-max-boxes", "1")
+        for mode in ("interval", "taylor"):
+            result = self.run_cli(0, "no_violation", *args, "--trig-mode", mode, "--inputs", '{"x":{"real":[0,4]}}')
+            self.assertEqual(0, result["analysis"]["metrics"]["pointsChecked"])
+        result = self.run_cli(1, "confirmed", *args, "--trig-mode", "interval", "--inputs", '{"x":{"real":[-1,4]}}')
+        self.assertLess(result["analysis"]["inputs"]["x"], 0)
 
     def test_interval_proof_and_box_budget(self):
         source = self.write("check.scad", "function check(a) = sin(a)+cos(a) < 1.5;")

@@ -55,6 +55,8 @@ internal fun validateMachineIr(program: JsonObject) {
 
     val pending = ArrayDeque<Pair<JsonElement, String>>()
     pending.addLast(requireNotNull(program["goal"]) { "Missing goal" } to "goal")
+    val expressions = program["expressions"]?.let { array(it, "expressions") } ?: JsonArray()
+    expressions.forEachIndexed { i, expr -> pending.addLast(expr to "expressions[$i]") }
     program["functions"]?.let { definitions ->
         for ((key, value) in obj(definitions, "functions").entrySet()) {
             require(key.isNotBlank()) { "Empty function name" }
@@ -82,6 +84,11 @@ internal fun validateMachineIr(program: JsonObject) {
         }
         fun child(i: Int) = pending.addLast(node[i] to "$path[$i]")
         when (tag) {
+            "expr_ref" -> {
+                arity(1)
+                val index = node[1].takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asString?.toIntOrNull()
+                require(index != null && index in 0 until expressions.size()) { "$path: invalid expression reference" }
+            }
             "lit" -> { arity(1); literal(node[1], path) }
             "var" -> { arity(1); name(node[1], path) }
             "dynamic" -> { arity(1); require(name(node[1], path).startsWith('$')) { "$path: expected special variable" } }
@@ -103,9 +110,9 @@ internal fun validateMachineIr(program: JsonObject) {
             "for" -> { arity(3); name(node[1], path); child(2); child(3) }
             "vec" -> for (i in 1 until node.size()) child(i)
             "closure" -> { arity(1); name(node[1], path) }
-            "call", "invoke", "let" -> {
+            "call", "invoke", "let", "file" -> {
                 arity(2)
-                val isCall = tag != "let"
+                val isCall = tag == "call" || tag == "invoke"
                 when (tag) { "call" -> name(node[1], path); "invoke" -> child(1); else -> child(2) }
                 val entries = array(node[if (isCall) 2 else 1], path)
                 for ((i, entry) in entries.withIndex()) {
@@ -124,7 +131,7 @@ internal fun validateMachineIr(program: JsonObject) {
                     "ceil", "round", "sqrt", "ln", "log", "exp", "sin", "cos", "tan", "asin", "acos", "atan",
                     "is_function", "norm", "sign", "flatten1" -> 1..1
                     "==", "!=", "<", "<=", ">", ">=", "&&", "||", "*", "/", "%", "^", "pow",
-                    "atan2", "cross", "lookup", "index", "translate_point", "geom_check" -> 2..2
+                    "atan2", "cross", "lookup", "index", "member", "translate_point", "geom_root", "geom_check" -> 2..2
                     "geom_node" -> 4..4
                     "+", "-" -> 1..2
                     "range" -> 2..3

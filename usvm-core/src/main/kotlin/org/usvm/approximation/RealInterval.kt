@@ -1,5 +1,6 @@
 package org.usvm.approximation
 
+import java.math.BigDecimal
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -35,6 +36,19 @@ data class RealInterval(val lower: Double, val upper: Double) {
         val c = upper / other.lower
         val d = upper / other.upper
         return outwards(minOf(a, b, c, d), maxOf(a, b, c, d))
+    }
+
+    fun sqrt(): RealInterval {
+        if (lower < 0.0) throw ArithmeticException("Square root interval contains negative values")
+        val lo = StrictMath.sqrt(lower)
+        val hi = StrictMath.sqrt(upper)
+        // sqrt is correctly rounded. Squaring its binary64 result exactly tells us
+        // when the directed bound needs the adjacent double, even for subnormals.
+        fun square(value: Double) = BigDecimal(value).pow(2)
+        return RealInterval(
+            if (square(lo) > BigDecimal(lower)) Math.nextDown(lo) else lo,
+            if (square(hi) < BigDecimal(upper)) Math.nextUp(hi) else hi,
+        )
     }
 
     fun sinDegrees(): RealInterval = periodic(sine = true)

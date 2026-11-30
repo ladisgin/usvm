@@ -58,7 +58,7 @@ internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheory
     when (op) {
         "!" -> return !ValueOperations.truth(first)
         "is_num" -> return intervalBoundsOrNull(first) != null || ValueOperations.apply(op, args) == true
-        "is_bool", "is_undef", "is_string", "is_function", "is_list", "len", "concat", "flatten1" ->
+        "is_bool", "is_undef", "is_string", "is_function", "is_list", "len", "concat", "flatten1", "member" ->
             return ValueOperations.apply(op, args)
         "index" -> if (!containsInterval(second)) return ValueOperations.apply(op, args)
     }
@@ -90,6 +90,7 @@ internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheory
                 throw IntervalRefinement("Overlapping intervals in $op")
             }
             "sin", "cos", "tan" -> backend.enclose(TrigonometricFunction.valueOf(op.uppercase()), AngleUnit.DEGREES, a())
+            "sqrt" -> a().sqrt()
             "asin" -> a().asinDegrees()
             "acos" -> a().acosDegrees()
             "atan" -> a().atanDegrees()

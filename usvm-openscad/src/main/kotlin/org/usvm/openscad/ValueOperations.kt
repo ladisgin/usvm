@@ -74,6 +74,11 @@ object ValueOperations {
             "%" -> if (a is Number && b is Number) a.toDouble() % b.toDouble() else null
             "^", "pow" -> if (a is Number && b is Number) a.toDouble().pow(b.toDouble()) else null
             "index" -> index(a, b)
+            "member" -> when (a) {
+                is List<*> -> when (b) { "x" -> a.getOrNull(0); "y" -> a.getOrNull(1); "z" -> a.getOrNull(2); else -> null }
+                is Range -> when (b) { "begin" -> a.start; "step" -> a.step; "end" -> a.end; else -> null }
+                else -> null
+            }
             "translate_point" -> translatePoint(a, b)
             "len" -> when (a) {
                 is String -> a.codePointCount(0, a.length).toDouble()

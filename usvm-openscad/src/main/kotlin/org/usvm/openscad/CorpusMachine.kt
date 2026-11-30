@@ -98,6 +98,9 @@ private fun literal(value: JsonElement): Any? = when {
 private typealias SymbolicValue = Int
 private typealias Environment = Map<String, SymbolicValue>
 internal data class FunctionValue(val key: String, val captured: Map<String, Int>)
+// A lexical file slot has a stable identity across later assignments and closure returns.
+// Each execution path owns the mapping from these handles to its current values.
+private class FileCell
 private typealias Action = (MachineState) -> Unit
 
 /** Values and pending actions are immutable across forks. Each fork owns its stacks and refers to a distinct symbolic path condition. */
@@ -109,8 +112,9 @@ private class MachineState(
     var depth: Int = 0,
     var source: JsonElement? = null,
     var orderFacts: OrderFacts = OrderFacts(),
+    val fileValues: MutableMap<Int, SymbolicValue> = mutableMapOf(),
 ) {
-    fun fork(mask: Int) = MachineState(mask, env, ArrayDeque(todo), ArrayDeque(stack), depth, source, orderFacts)
+    fun fork(mask: Int) = MachineState(mask, env, ArrayDeque(todo), ArrayDeque(stack), depth, source, orderFacts, fileValues.toMutableMap())
     fun pop(): SymbolicValue = stack.removeLast()
     fun pop(count: Int): List<SymbolicValue> = List(count) { pop() }.asReversed()
 }
@@ -149,6 +153,7 @@ private class Executor(
     private val maxSteps = stepBudget ?: limit("maxSteps", 1_000_000)
     private val maxCallDepth = limit("maxCallDepth", 128)
     private val geometry = sharedGeometry ?: GeometryExecution(maxNodes, limit("maxGeometryEvaluations", 512), readDxfAssets(program))
+    private val expressions = program.getAsJsonArray("expressions") ?: JsonArray()
     private val functions = program.getAsJsonObject("functions") ?: JsonObject()
     private val axes = requireNotNull(program.getAsJsonObject("inputs")) { "Missing inputs" }.entrySet().map { (name, values) ->
         require(values.isJsonArray && !values.asJsonArray.isEmpty) { "Expected nonempty choices for $name" }
@@ -302,6 +307,7 @@ private class Executor(
                 when (name) {
                     null -> values
                     "geom_node" -> geometry.node(values, if (intervalBackend != null) state.orderFacts else null)
+                    "geom_root" -> geometry.markRoot(values)
                     "geom_check" -> geometry.check(values)
                     else -> if (intervalBackend != null && values.any(::containsInterval)) {
                         intervalOperation(name, values, intervalBackend, state.orderFacts)
@@ -325,12 +331,13 @@ private class Executor(
     private fun eval(expr: JsonElement): Action = { state ->
         val node = expr.asJsonArray
         when (val tag = node[0].text()) {
+            "expr_ref" -> state.todo.addLast(eval(expressions[node[1].asInt]))
             "lit" -> state.stack.addLast(diagrams.constant(literal(node[1])))
             "dynamic" -> state.stack.addLast(state.env[node[1].text()] ?: diagrams.constant(null))
             "var" -> {
                 val name = node[1].text()
                 val value = state.env[name]
-                if (value == null) stop(state, "Unresolved variable: $name") else state.stack.addLast(value)
+                if (value == null) stop(state, "Unresolved variable: $name") else state.stack.addLast(state.fileValues[value] ?: value)
             }
             "at" -> {
                 val old = state.source
@@ -356,14 +363,27 @@ private class Executor(
                 }
                 state.todo.addLast(eval(node[1]))
             }
-            "let" -> {
+            "let", "file" -> {
                 val outer = state.env
+                val bindings = node[1].asJsonArray.map { it.asJsonArray }
+                val slots = if (tag == "file") {
+                    val names = bindings.map { it[0].text() }.filter { it.startsWith("$#global:") }
+                    names.associateWith { diagrams.constant(FileCell()) }
+                } else emptyMap()
+                if (slots.isNotEmpty()) {
+                    val undef = diagrams.constant(null)
+                    for (cell in slots.values) state.fileValues[cell] = undef
+                    state.env = outer + slots
+                }
                 state.todo.addLast { it.env = outer }
                 state.todo.addLast(eval(node[2]))
-                for (binding in node[1].asJsonArray.asList().asReversed()) {
-                    val pair = binding.asJsonArray
-                    state.todo.addLast { it.env = it.env + (pair[0].text() to it.pop()) }
-                    state.todo.addLast(eval(pair[1]))
+                for (binding in bindings.asReversed()) {
+                    val name = binding[0].text()
+                    val cell = slots[name]
+                    state.todo.addLast {
+                        if (cell == null) it.env = it.env + (name to it.pop()) else it.fileValues[cell] = it.pop()
+                    }
+                    state.todo.addLast(eval(binding[1]))
                 }
             }
             "closure" -> state.stack.addLast(diagrams.constant(FunctionValue(node[1].text(), state.env)))

@@ -22,7 +22,12 @@ internal class GeometryExecution(
     private val assets: Map<String, ByteArray> = emptyMap(),
     private val measure: (String, String) -> Boolean = { source, contract -> measureGeometry(source, contract, assets) },
 ) {
-    private data class Shape(val handle: Int, val continuous: Boolean)
+    private data class Root(val site: String, val handle: Int, val continuous: Boolean, val conflict: Boolean = false) {
+        fun followedBy(other: Root?): Root =
+            if (other == null || conflict || (!other.conflict && site == other.site)) this else copy(conflict = true)
+    }
+
+    private data class Shape(val handle: Int, val continuous: Boolean, val root: Root? = null)
     private data class Node(
         val operator: String, val labels: List<*>, val values: List<*>, val call: String?, val children: List<Shape>,
     )
@@ -47,6 +52,18 @@ internal class GeometryExecution(
 
     private fun shapes(value: Any?): List<Shape> = vector(value).map {
         it as? Shape ?: unsupportedGeometry("Expected a CSG child")
+    }
+
+    private fun firstRoot(children: List<Shape>): Root? = children.fold(null as Root?) { first, child ->
+        first?.followedBy(child.root) ?: child.root
+    }
+
+    fun markRoot(operands: List<Any?>): List<Any> {
+        val site = operands[0] as? String ?: unsupportedGeometry("Expected a root modifier site")
+        val children = shapes(operands[1])
+        if (children.isEmpty()) return emptyList()
+        val shape = children.singleOrNull() ?: unsupportedGeometry("Root modifier requires one CSG node")
+        return listOf(shape.copy(root = Root(site, shape.handle, shape.continuous).followedBy(shape.root)))
     }
 
     fun node(operands: List<Any?>, facts: OrderFacts? = null): List<Any> {
@@ -82,18 +99,24 @@ internal class GeometryExecution(
             }
             "$name($args)"
         }
-        val node = Node(requireNotNull(name), labels, values, call, shapes(operands[3]))
+        val children = shapes(operands[3])
+        val root = firstRoot(children)
+        // Marks belong to an instantiation and must not change the interned geometry.
+        val node = Node(requireNotNull(name), labels, values, call, children.map { if (it.root == null) it else it.copy(root = null) })
         val shape = handles.getOrPut(node) {
             if (nodes.size >= maxNodes) throw DiagramBudgetExceeded("CSG node budget exceeded")
             nodes.add(node)
             Shape(nodes.lastIndex, argsAreContinuous || node.children.any { it.continuous })
         }
-        return listOf(shape)
+        return listOf(if (root == null) shape else shape.copy(root = root))
     }
 
     fun check(operands: List<Any?>): Boolean {
         val contract = operands[0] as? String ?: unsupportedGeometry("Expected a geometry query string")
-        val query = Query(contract, shapes(operands[1]))
+        val children = shapes(operands[1])
+        val root = firstRoot(children)
+        if (root?.conflict == true) unsupportedGeometry("More than one Root Modifier (!)")
+        val query = Query(contract, if (root == null) children else listOf(Shape(root.handle, root.continuous)))
         results[query]?.let { cacheHits++; return it }
         if (query.roots.any { it.continuous }) {
             boxChecks++

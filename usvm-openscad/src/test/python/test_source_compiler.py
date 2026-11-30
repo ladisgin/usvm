@@ -70,6 +70,15 @@ class SourceCompilerTest(unittest.TestCase):
         self.assertEqual(str(inc), result["source"]["origin"])
         self.assertEqual("candidate", self.run_model(entry, function="f", libraries=roots)["status"])
 
+    def test_repeated_library_calls_with_data_globals_fit_diagram_budget(self):
+        dimensions = "".join(f"dim{i}={i}+1;\n" for i in range(25))
+        self.write("lib.scad", dimensions + "function span()=dim0;")
+        entry = self.write("model.scad", "use <lib.scad>\nfor (i=[1:100]) assert(span()==1);")
+        run = subprocess.run([os.environ["USVM_OPENSCAD_TEST_CLI"], "analyze", entry, "--max-nodes", "500"],
+                             capture_output=True, text=True)
+        self.assertEqual(0, run.returncode, (run.stdout, run.stderr))
+        self.assertEqual("no_violation", json.loads(run.stdout)["status"])
+
     def test_eager_globals_and_overrides(self):
         src = self.write("model.scad", "early=later; later=2; x=assert(false) 0; x=4;\n"
                          "assert(is_undef(early) && later==2 && x==4);")
@@ -187,9 +196,8 @@ class SourceCompilerTest(unittest.TestCase):
         with src.open("a", encoding="utf8") as file:
             file.write("function local()=let(f=function() 7) is_undef(f);")
         self.assertEqual("no_violation", self.run_model(src, function="local")["status"])
-        for name in ("read", "call"):
-            with self.subTest(entry=name):
-                self.assertEqual("unsupported", self.run_model(src, function=name)["status"])
+        self.assertEqual("no_violation", self.run_model(src, function="read")["status"])
+        self.assertEqual("candidate", self.run_model(src, function="call")["status"])
         src = self.write("closures.scad", "f=function() 2; assert(f==3);")
         self.assertEqual("no_violation", self.run_model(src, {"f": [3]})["status"])
         src = self.write("closures.scad", "table=[assert(false) 1, function() 2]; assert(true);")

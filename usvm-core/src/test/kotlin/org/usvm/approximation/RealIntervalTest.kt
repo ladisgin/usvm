@@ -1,6 +1,7 @@
 package org.usvm.approximation
 
 import org.junit.jupiter.api.Test
+import java.math.BigDecimal
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
@@ -8,6 +9,20 @@ import kotlin.test.assertTrue
 class RealIntervalTest {
     private fun RealInterval.encloses(value: Double) =
         assertTrue(value >= lower && value <= upper, "Expected $value in $this")
+
+    @Test
+    fun squareRootBoundsRoundOutwardAndPreserveExactSquares() {
+        assertEquals(RealInterval(0.0, 2.0), RealInterval(0.0, 4.0).sqrt())
+        assertEquals(RealInterval(1.5, 3.0), RealInterval(2.25, 9.0).sqrt())
+        assertEquals((-0.0).toRawBits(), RealInterval(-0.0, 0.0).sqrt().lower.toRawBits())
+        for (x in listOf(Double.MIN_VALUE, Math.nextUp(Double.MIN_VALUE), 2.0, 3.0, Double.MAX_VALUE)) {
+            val bounds = RealInterval(x, x).sqrt()
+            assertTrue(BigDecimal(bounds.lower).pow(2) <= BigDecimal(x))
+            assertTrue(BigDecimal(bounds.upper).pow(2) >= BigDecimal(x))
+            assertTrue(bounds.upper <= Math.nextUp(bounds.lower))
+        }
+        assertFailsWith<ArithmeticException> { RealInterval(-1.0, 4.0).sqrt() }
+    }
 
     @Test
     fun includesInteriorExtremaAndNarrowsAwayFromThem() {
