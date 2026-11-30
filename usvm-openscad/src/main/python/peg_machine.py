@@ -38,8 +38,8 @@ BINARY = dict(
     GreaterThanOrEqualOp=">=",
 )
 BUILTINS = set(
-    "abs ceil floor round sqrt pow sin cos tan asin acos atan atan2 sign min max len str norm "
-    "is_undef is_bool is_num is_string is_list is_function concat search ord chr cross parent_module".split()
+    "abs ceil floor round sqrt exp ln log pow sin cos tan asin acos atan atan2 sign min max len str norm "
+    "is_undef is_bool is_num is_string is_list is_function concat lookup search ord chr cross parent_module".split()
 )
 
 
@@ -373,7 +373,10 @@ class Compiler:
                 return lit(math.pi)
             return self.fail(n, "Unresolved variable " + name)
         if t == "StringLiteral" and "\\" in n.val:
-            return self.fail(n, "Escaped string literal")
+            escapes = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\"}
+            if any(match[1] not in escapes for match in re.finditer(r"\\(.)", n.val, re.S)):
+                return self.fail(n, "Unrecognized OpenSCAD string escape")
+            return lit(re.sub(r"\\(.)", lambda match: escapes[match[1]], n.val, flags=re.S))
         if t in ("NumberLiteral", "BooleanLiteral", "StringLiteral"):
             return lit(n.val)
         if t == "UndefinedLiteral":
@@ -460,7 +463,7 @@ class Compiler:
             if name in BUILTINS and all(k is None for k, _ in args):
                 if name == "search":
                     valid = 2 <= len(args) <= 4
-                elif name in {"atan2", "cross", "pow"}:
+                elif name in {"atan2", "cross", "lookup", "pow"}:
                     valid = len(args) == 2
                 elif name in {"concat", "str"}:
                     valid = True
@@ -487,6 +490,37 @@ class Compiler:
 
     def elements(self, n, env):
         t = type(n).__name__
+        if t == "ListCompCFor":
+            local = env.copy()
+            slots = {}
+            initial = []
+            for assignment in n.inits:
+                name = assignment.name.name
+                if name in slots or name.startswith("$"):
+                    return self.fail(n, "Repeated or special C-style loop variable")
+                slots[name] = self.fresh(name)
+                initial.append([slots[name], self.expr(assignment.expr, local)])
+                local[name] = ["var", slots[name]]
+            introduced = {}
+            for assignment in n.incrs:
+                name = assignment.name.name
+                if name.startswith("$"):
+                    return self.fail(n, "Special C-style loop variable")
+                if name not in slots:
+                    slots[name] = self.fresh(name)
+                    seen = introduced[name] = self.fresh("assigned")
+                    initial.append([seen, lit(False)])
+                    local[name] = ["if", ["var", seen], ["var", slots[name]], self.expr(assignment.name, env)]
+            if len({a.name.name for a in n.incrs}) != len(n.incrs):
+                return self.fail(n, "Repeated assignment in a C-style increment")
+            updates = []
+            for assignment in n.incrs:
+                name = assignment.name.name
+                updates.append([slots[name], self.expr(assignment.expr, local)])
+                if name in introduced:
+                    updates.append([introduced[name], lit(True)])
+            loop = ["cfor", self.expr(n.condition, local), self.elements(n.body, local), updates]
+            return ["let", initial, ["op", "flatten1", loop]]
         if t == "ListCompFor":
             return self.loop(
                 n.assignments, env, lambda local: self.elements(n.body, local)
@@ -723,6 +757,12 @@ def discover(source, libraries=()):
     return result
 
 
+def enter_module(name, body):
+    stack = "$#moduleStack"
+    pushed = ["op", "concat", ["vec", lit(name)], ["var", stack]]
+    return ["let", [[stack, pushed], ["$parent_modules", ["op", "len", ["var", stack]]]], body]
+
+
 class SourceMachine:
     def __init__(self, project, overrides):
         self.project = project
@@ -737,6 +777,15 @@ class SourceMachine:
     def fresh(self, name):
         self.serial += 1
         return f"#src{self.serial}:{name}"
+
+    def native_version(self):
+        if not hasattr(self, "_version"):
+            result = subprocess.run(["openscad", "--version"], capture_output=True, text=True, check=True, timeout=15)
+            match = re.search(r"OpenSCAD version (\d+)\.(\d+)(?:\.(\d+))?(?:[^.\d]|$)", result.stderr + result.stdout)
+            if not match:
+                raise ValueError("Cannot determine the installed OpenSCAD version")
+            self._version = [int(value or 0) for value in match.groups()]
+        return self._version
 
     def stored_closures(self, scope):
         """Recognize inert closure literals, aliases, and literal lookup tables.
@@ -795,12 +844,14 @@ class SourceMachine:
         if key not in self.functions:
             self.pending[key] = target, kind, name
         if target is caller:
-            return ["call", key, args]
+            call = ["call", key, args]
+            return enter_module(name, call) if kind == "module" else call
         # Capture arguments in the caller before entering the library's globals.
         captured = [[self.fresh("arg"), expr] for _, expr in args]
         refs = [[label, ["var", bound]] for (label, _), (bound, _) in zip(args, captured)]
         body = self.initialize(target, ["call", key, refs])
-        return ["let", captured, body] if captured else body
+        call = ["let", captured, body] if captured else body
+        return enter_module(name, call) if kind == "module" else call
 
     def definitions(self):
         while self.pending:
@@ -813,6 +864,8 @@ class SourceMachine:
             for param in node.parameters:
                 pname = param.name.name
                 entry["params"].append([pname, compiler.expr(param.default, {}) if param.default else None])
+                if pname in env:
+                    entry["allowRepeatedParameters"] = True
                 env[pname] = ["var", pname]
             if kind == "module":
                 # Calls carrying children are specialized at their call site.
@@ -836,21 +889,24 @@ class SourceCompiler(Compiler):
         self.machine = machine
         self.scope = scope
         self.children = []
+        self.local_symbols = {}
 
     def fresh(self, name):
         return self.machine.fresh(name)
 
     def expr(self, n, env):
         kind = type(n).__name__
+        if kind == "FunctionLiteral":
+            return self.closure(n, env)
         if kind == "Identifier":
             name = n.name
+            if name.startswith("$") and name != "$children":
+                return ["dynamic", name]
             if name in env:
                 return self.fail(n, "Function as value") if isinstance(env[name], tuple) else env[name]
             if name in self.machine.stored_closures(self.scope):
                 slot = ["var", self.scope.global_key(name)]
                 return ["if", slot, self.fail(n, "Reading a stored function value: " + name), lit(None)]
-            if name in self.CONFIG_DEFAULTS:
-                return ["var", name]
             if name in self.scope.globals or name in self.machine.overrides:
                 if name.startswith("$"):
                     return self.fail(n, "Dynamic global outside the profile: " + name)
@@ -860,18 +916,64 @@ class SourceCompiler(Compiler):
                 return lit(None)
         if kind == "PrimaryCall" and hasattr(n.left, "name"):
             name = n.left.name
+            local = self.local_symbols.get(("function", name))
+            if local is not None and name not in env:
+                return ["call", local, self.arguments(n.arguments, env)]
+            if local is not None and name in env:
+                return self.fail(n, "Function and variable with the same local name: " + name)
             if name not in env and name in self.machine.stored_closures(self.scope):
                 return self.fail(n, "Calling a stored function value: " + name)
             target = self.scope.resolve("function", name)
+            if name in env and not isinstance(env[name], tuple):
+                value = env[name]
+                invoke = ["invoke", value, self.arguments(n.arguments, env)]
+                if target is None and name not in BUILTINS:
+                    return invoke
+                fallback = (self.machine.call(self.scope, target, "function", name, self.arguments(n.arguments, env))
+                            if target is not None else super().expr(n, env))
+                return ["if", ["op", "is_function", value], invoke, fallback]
+            if target is None and not n.arguments and name in ("version", "version_num"):
+                version = self.machine.native_version()
+                return lit(version if name == "version" else version[0]*10000 + version[1]*100 + version[2])
             if name not in env and target is not None:
                 return self.machine.call(self.scope, target, "function", name, self.arguments(n.arguments, env))
             if name == "parent_module":
-                return self.fail(n, "Module call-stack introspection")
+                if not n.arguments:
+                    index = lit(1)
+                elif len(n.arguments) == 1 and not hasattr(n.arguments[0], "name"):
+                    index = self.expr(n.arguments[0].expr, env)
+                else:
+                    return self.fail(n, "Unsupported parent_module arguments")
+                return ["op", "index", ["var", "$#moduleStack"], index]
         if kind == "EchoOp":
             return self.evaluate_args(n.arguments, env, self.expr(n.body, env))
         if kind == "CommentedExpr":
             return self.expr(n.expr, env)
         return super().expr(n, env)
+
+    def arguments(self, ns, env):
+        def actual(node):
+            if type(node).__name__ == "FunctionLiteral":
+                return self.closure(node, env)
+            if type(node).__name__ == "Identifier" and isinstance(env.get(node.name), tuple):
+                function, lexical = env[node.name]
+                return self.closure(function, lexical)
+            return self.expr(node, env)
+        return [[arg.name.name if hasattr(arg, "name") else None, actual(arg.expr)] for arg in ns]
+
+    def closure(self, node, env, recursive=None):
+        key = self.fresh("lambda")
+        local = env.copy()
+        if recursive is not None:
+            local[recursive] = ["var", key]
+        params = []
+        for param in node.parameters:
+            name = param.name.name
+            params.append([name, self.expr(param.default, env) if param.default is not None else None])
+            local[name] = ["var", name]
+        self.machine.functions[key] = {"params": params, "body": self.expr(node.body, local),
+                                       "source": self.span.position(node)}
+        return ["closure", key]
 
     def evaluate_args(self, arguments, env, body):
         bindings = [[self.fresh("argument"), value] for _, value in self.arguments(arguments, env)]
@@ -884,12 +986,17 @@ class SourceCompiler(Compiler):
         introduced = set()
         for assignment in assignments:
             name = assignment.name.name
-            values, new_env = super().bind([assignment], local)
+            if type(assignment.expr).__name__ == "FunctionLiteral":
+                key = self.fresh(name)
+                values = [[key, self.closure(assignment.expr, local, recursive=name)]]
+                new_env = local | {name: ["var", key]}
+            else:
+                values, new_env = super().bind([assignment], local)
             bindings.extend(values)
             if name not in introduced:
                 introduced.add(name)
                 local = new_env
-                if name in self.CONFIG_DEFAULTS:
+                if name.startswith("$") and name != "$children":
                     bindings.append([name, local[name]])
                     local[name] = ["var", name]
         return bindings, local
@@ -898,22 +1005,80 @@ class SourceCompiler(Compiler):
         ns = ns if isinstance(ns, list) else [ns]
         # Reassignments replace the RHS in the first declaration's slot.
         assignments = {}
+        declarations = {}
         statements = []
         for node in ns:
             kind = type(node).__name__
             if kind == "Assignment":
                 assignments[node.name.name] = node
             elif kind in ("FunctionDeclaration", "ModuleDeclaration"):
-                return self.fail(node, "Nested declarations in a module block")
+                declarations[kind.removesuffix("Declaration").lower(), node.name.name] = node
             else:
                 statements.append(node)
+        if declarations:
+            return self.declaration_block(assignments, declarations, statements, env)
         bindings, local = self.bind(assignments.values(), env)
         body = ["op", "concat", *[self.module(child, local) for child in statements]]
         return ["let", bindings, body] if bindings else body
 
+    def declaration_block(self, assignments, declarations, statements, env):
+        # A nested declaration sees its defining block, even when called through a
+        # sibling or under a same-named loop variable. Private $-slots survive a
+        # machine call; let restores the outer frame after a recursive activation.
+        compiler = SourceCompiler(self.machine, self.scope, self.span)
+        compiler.children = self.children
+        compiler.local_symbols = self.local_symbols.copy()
+        for (kind, name), node in declarations.items():
+            compiler.local_symbols[kind, name] = self.fresh(kind + ":" + name)
+
+        if any(isinstance(value, tuple) for value in env.values()) or any(
+            type(node.expr).__name__ == "FunctionLiteral" for node in assignments.values()
+        ):
+            return self.fail(next(iter(declarations.values())), "Nested closures capturing a function value")
+
+        bindings = []
+        closure = {}
+        for name in dict.fromkeys([*env, *assignments]):
+            if name.startswith("$"):
+                if name in env and name not in assignments:
+                    closure[name] = env[name]
+                continue
+            # Only expose the old value until this assignment's RHS completes.
+            initial = env[name] if name in env else self.expr(assignments[name].name, env)
+            slot = "$" + self.fresh(name)
+            bindings.append([slot, initial])
+            closure[name] = ["var", slot]
+
+        for (kind, name), node in declarations.items():
+            nested = SourceCompiler(self.machine, self.scope, self.span)
+            nested.local_symbols = compiler.local_symbols
+            local = closure.copy()
+            params = []
+            for param in node.parameters:
+                pname = param.name.name
+                params.append([pname, nested.expr(param.default, closure) if param.default else None])
+                local[pname] = ["var", pname]
+            if kind == "module":
+                local["$children"] = lit(0)
+                body = nested.block(node.children, local)
+            else:
+                body = nested.expr(node.expr, local)
+            self.machine.functions[compiler.local_symbols[kind, name]] = {
+                "source": self.span.position(node), "params": params, "body": body,
+            }
+
+        for name, assignment in assignments.items():
+            value = compiler.expr(assignment.expr, closure)
+            slot = name if name.startswith("$") else closure[name][1]
+            bindings.append([slot, value])
+            if name.startswith("$"):
+                closure[name] = ["var", name]
+        body = ["op", "concat", *[compiler.module(child, closure) for child in statements]]
+        return ["let", bindings, body]
+
     def loop_key(self, name):
         # A called function sees the current iteration's special variables.
-        return name if name in self.CONFIG_DEFAULTS else super().loop_key(name)
+        return name if name.startswith("$") else super().loop_key(name)
 
     def selected_children(self, n, env):
         if not n.arguments:
@@ -942,14 +1107,15 @@ class SourceCompiler(Compiler):
         compiler = SourceCompiler(self.machine, target, span)
         # Child expressions retain the caller's lexical names. Inlined formal
         # parameters below get fresh machine names, so they cannot capture them.
-        if any(type(child).__name__ in ("Assignment", "FunctionDeclaration", "ModuleDeclaration")
-               for child in n.children):
-            return self.fail(n, "Declarations in deferred child blocks")
+        if any(type(child).__name__ in ("FunctionDeclaration", "ModuleDeclaration") for child in n.children):
+            return self.fail(n, "Nested callable declarations in deferred child blocks")
+        assignments = {child.name.name: child for child in n.children if type(child).__name__ == "Assignment"}
+        bindings, child_env = self.bind(assignments.values(), env)
+        compiler.children = [self.module(child, child_env) for child in n.children
+                             if type(child).__name__ not in ("Assignment", "ModularModifierDisable")]
         self.machine.inlining.add(key)
         try:
-            compiler.children = [self.module(child, env) for child in n.children
-                                 if type(child).__name__ != "ModularModifierDisable"]
-            args = self.arguments(n.arguments, env)
+            args = self.arguments(n.arguments, child_env)
             params = [p.name.name for p in module.parameters]
             captured, supplied = [], {}
             positional = 0
@@ -975,7 +1141,7 @@ class SourceCompiler(Compiler):
             body = ["let", defaults, compiler.block(module.children, local)]
             if target is not self.scope:
                 body = self.machine.initialize(target, body)
-            return ["let", captured, body]
+            return ["let", bindings, enter_module(name, ["let", captured, body])]
         finally:
             self.machine.inlining.remove(key)
 
@@ -994,6 +1160,11 @@ class SourceCompiler(Compiler):
             return self.loop(n.assignments, env, lambda local: self.block(n.body, local))
         if kind == "ModularCall":
             name = n.name.name
+            local = self.local_symbols.get(("module", name))
+            if local is not None:
+                if n.children:
+                    return self.fail(n, "Deferred children passed to a nested module")
+                return enter_module(name, ["call", local, self.arguments(n.arguments, env)])
             target = self.scope.resolve("module", name)
             if target is not None:
                 if n.children:
@@ -1004,8 +1175,14 @@ class SourceCompiler(Compiler):
             if name in self.PRIMITIVES:
                 return self.evaluate_args(n.arguments, env, lit([]))
             if name in self.GROUPS:
-                if any(hasattr(arg, "name") and arg.name.name.startswith("$") for arg in n.arguments):
-                    return self.fail(n, "Special arguments to built-in geometry modules")
+                specials = [arg.name.name for arg in n.arguments if hasattr(arg, "name") and arg.name.name.startswith("$")]
+                if specials:
+                    if name not in ("rotate_extrude", "linear_extrude") or specials != ["$fn"]:
+                        return self.fail(n, "Special arguments to built-in geometry modules")
+                    args = self.arguments(n.arguments, env)
+                    slots = [[self.fresh("arg"), expr] for _, expr in args]
+                    fn = next(slot for (label, _), (slot, _) in zip(args, slots) if label == "$fn")
+                    return ["let", slots + [["$fn", ["var", fn]]], self.block(n.children, env)]
                 return self.evaluate_args(n.arguments, env, self.block(n.children, env))
             return self.fail(n, "Unknown module: " + name)
         return super().module(n, env)
@@ -1054,7 +1231,7 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
             goal = ["let", [["#result", call]], check]
         else:
             goal = ["let", [["#result", call]], lit(True)]
-    config = [[key, lit(value)] for key, value in SourceCompiler.CONFIG_DEFAULTS.items()]
+    config = [["$#moduleStack", lit([])], *[[key, lit(value)] for key, value in SourceCompiler.CONFIG_DEFAULTS.items()]]
     program = {"inputs": domains, "functions": machine.definitions(), "goal": ["let", config, goal]}
     if name is not None:
         program["source"] = span.position(node)

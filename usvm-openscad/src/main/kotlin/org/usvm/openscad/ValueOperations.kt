@@ -9,6 +9,13 @@ import kotlin.math.floor
 import kotlin.math.pow
 import kotlin.math.round
 import kotlin.math.sin
+import kotlin.math.asin
+import kotlin.math.atan
+import kotlin.math.atan2
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.log10
+import kotlin.math.tan
 import kotlin.math.sqrt
 
 /** Scalar and finite aggregate operations shared by the paths of the OpenSCAD machine.
@@ -78,6 +85,7 @@ object ValueOperations {
             "is_num" -> a is Number && !a.toDouble().isNaN()
             "is_string" -> a is String
             "is_bool" -> a is Boolean
+            "is_function" -> a is FunctionValue
             "is_list" -> a is List<*>
             "min", "max" -> extremum(name, args)
             "abs" -> (a as? Number)?.toDouble()?.let(::abs)
@@ -90,33 +98,77 @@ object ValueOperations {
                 Math.copySign(if (magnitude - integral >= 0.5) integral + 1 else integral, x)
             }
             "sqrt" -> (a as? Number)?.toDouble()?.let(::sqrt)
-            "acos" -> (args.singleOrNull() as? Number)?.toDouble()?.let(::acosDegrees)
+            "ln" -> (a as? Number)?.toDouble()?.let(::ln)
+            "log" -> (a as? Number)?.toDouble()?.let(::log10)
+            "exp" -> (a as? Number)?.toDouble()?.let(::exp)
+            "sin", "cos", "tan" -> (a as? Number)?.toDouble()?.let { trigDegrees(name, it) }
+            "asin", "acos", "atan" -> (args.singleOrNull() as? Number)?.toDouble()?.let { inverseDegrees(name, it) }
+            "atan2" -> if (a is Number && b is Number) {
+                val angle = Math.toDegrees(atan2(a.toDouble(), b.toDouble()))
+                val whole = round(angle)
+                if (abs(angle - whole) < 3e-14) whole else angle
+            } else null
+            "cross" -> cross(a, b)
             "norm" -> (a as? List<*>)?.let { dot(it, it) }?.let(::sqrt)
             "sign" -> (a as? Number)?.toDouble()?.let { if (it > 0) 1.0 else if (it < 0) -1.0 else 0.0 }
+            "lookup" -> lookup(a, b)
             "search" -> search(args)
             else -> throw UnsupportedOperationException("Unknown OpenSCAD primitive '$name'")
         }
     }
 
-    private fun acosDegrees(x: Double): Double {
-        val degrees = acos(x) * (180.0 / Math.PI)
-        if (!degrees.isFinite()) return degrees
-        // OpenSCAD returns an exact integer angle if its degree cosine gives
-        // back the input. For instance acos(0.5) compares equal to 60.
-        val whole = round(degrees)
-        val acute = minOf(whole, 180.0 - whole)
-        val magnitude = when (acute) {
-            30.0 -> sqrt(0.75)
-            45.0 -> sqrt(0.5)
-            60.0 -> 0.5
-            else -> if (acute < 45.0) {
-                cos(acute * (Math.PI / 180.0))
-            } else {
-                sin((90.0 - acute) * (Math.PI / 180.0))
+    /** OpenSCAD angles are in degrees. Exact special angles affect comparisons in CAD libraries. */
+    private fun trigDegrees(name: String, x: Double): Double {
+        if (!x.isFinite() || abs(x) >= Math.scalb(360.0, 52)) return Double.NaN
+        if (name == "tan") {
+            val turns = floor(x / 180.0)
+            if (abs(turns) > Int.MAX_VALUE) throw UnsupportedOperationException("Tangent argument outside native range")
+            val phase = x - turns * 180.0
+            val acute = minOf(phase, 180.0 - phase)
+            val odd = turns.toLong() % 2 != 0L
+            val magnitude = when (acute) {
+                0.0 -> if (odd) -0.0 else 0.0
+                30.0 -> sqrt(1.0 / 3.0)
+                45.0 -> 1.0
+                60.0 -> sqrt(3.0)
+                90.0 -> if (odd) Double.NEGATIVE_INFINITY else Double.POSITIVE_INFINITY
+                else -> tan(Math.toRadians(acute))
             }
+            return if (phase > 90.0) -magnitude else magnitude
         }
-        val recovered = if (whole > 90.0) -magnitude else magnitude
-        return if (recovered == x) whole else degrees
+        val phase = if (x >= 0.0 && x < 360.0) x else x - floor(x / 360.0) * 360.0
+        val half = if (phase >= 180.0) phase - 180.0 else phase
+        val acute = minOf(half, 180.0 - half)
+        val sine = name == "sin"
+        val magnitude = when (acute) {
+            30.0 -> if (sine) 0.5 else sqrt(0.75)
+            45.0 -> sqrt(0.5)
+            60.0 -> if (sine) sqrt(0.75) else 0.5
+            else -> if (sine == (acute < 45.0)) sin(Math.toRadians(if (sine) acute else 90.0 - acute))
+                    else cos(Math.toRadians(if (sine) 90.0 - acute else acute))
+        }
+        val negative = (phase >= 180.0) xor (!sine && half > 90.0)
+        return if (negative) -magnitude else magnitude
+    }
+
+    private fun inverseDegrees(name: String, x: Double): Double {
+        val radians = when (name) {
+            "acos" -> acos(x)
+            "asin" -> asin(x)
+            else -> atan(x)
+        }
+        val degrees = radians * (180.0 / Math.PI)
+        if (!degrees.isFinite()) return degrees
+        val whole = round(degrees)
+        return if (trigDegrees(name.drop(1), whole) == x) whole else degrees
+    }
+
+    private fun cross(a: Any?, b: Any?): Any? {
+        if (a !is List<*> || b !is List<*> || a.size != b.size || a.size !in 2..3) return null
+        val left = a.map { (it as? Number)?.toDouble() ?: return null }
+        val right = b.map { (it as? Number)?.toDouble() ?: return null }
+        fun minor(i: Int, j: Int) = left[i] * right[j] - left[j] * right[i]
+        return if (a.size == 2) minor(0, 1) else listOf(minor(1, 2), minor(2, 0), minor(0, 1))
     }
 
     /** Position of an observed 3D child in the supported translation-only geometry profile. */
@@ -161,6 +213,7 @@ object ValueOperations {
     }
 
     private fun equal(a: Any?, b: Any?): Boolean = when {
+        a is FunctionValue && b is FunctionValue -> throw UnsupportedOperationException("Function comparison")
         a is Number && b is Number -> a.toDouble() == b.toDouble()
         a is List<*> && b is List<*> -> a.size == b.size && a.indices.all { equal(a[it], b[it]) }
         else -> a == b
@@ -266,6 +319,33 @@ object ValueOperations {
         return best
     }
 
+    private fun lookup(key: Any?, table: Any?): Double? {
+        val x = (key as? Number)?.toDouble()?.takeIf(Double::isFinite) ?: return null
+        val rows = table as? List<*> ?: return null
+        if (rows.isEmpty()) return null
+        var lower: Pair<Double, Double>? = null
+        var upper: Pair<Double, Double>? = null
+        for ((index, raw) in rows.withIndex()) {
+            val row = raw as? List<*>
+            val k = (row?.getOrNull(0) as? Number)?.toDouble()
+            val v = (row?.getOrNull(1) as? Number)?.toDouble()
+            if (row?.size != 2 || k == null || v == null) {
+                // OpenSCAD requires a valid initial pair and ignores malformed subsequent rows.
+                if (index == 0) return null
+                continue
+            }
+            // A NaN in the initial key prevents the native evaluator from bracketing any input.
+            if (index == 0 && k.isNaN()) return Double.NaN
+            if (k == x) return v
+            if (k < x && (lower == null || k > lower.first)) lower = k to v
+            if (k > x && (upper == null || k < upper.first)) upper = k to v
+        }
+        val left = lower ?: return upper?.second
+        val right = upper ?: return left.second
+        val fraction = (x - left.first) / (right.first - left.first)
+        return right.second * fraction + left.second * (1.0 - fraction)
+    }
+
     private fun search(args: List<Any?>): List<Any?>? {
         val needle = args.getOrNull(0)
         if (needle !is String && needle !is Number && needle !is List<*>) return null
@@ -312,6 +392,7 @@ object ValueOperations {
     }
 
     fun render(value: Any?): String = when (value) {
+        is FunctionValue -> throw UnsupportedOperationException("Rendering a function value")
         null -> "undef"
         is List<*> -> value.joinToString(", ", "[", "]") { if (it is String) "\"$it\"" else render(it) }
         is Range -> "[${render(value.start)} : ${render(value.step)} : ${render(value.end)}]"

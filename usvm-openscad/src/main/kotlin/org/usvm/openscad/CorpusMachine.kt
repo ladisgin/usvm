@@ -37,6 +37,7 @@ private fun literal(value: JsonElement): Any? = when {
 
 private typealias SymbolicValue = Int
 private typealias Environment = Map<String, SymbolicValue>
+internal data class FunctionValue(val key: String, val captured: Map<String, Int>)
 private typealias Action = (MachineState) -> Unit
 
 /** Values and pending actions are immutable across forks. Each fork owns its stacks and refers to a distinct symbolic path condition. */
@@ -219,6 +220,7 @@ private class Executor(private val program: JsonObject) : UInterpreter<MachineSt
         val node = expr.asJsonArray
         when (val tag = node[0].text()) {
             "lit" -> state.stack.addLast(diagrams.constant(literal(node[1])))
+            "dynamic" -> state.stack.addLast(state.env[node[1].text()] ?: diagrams.constant(null))
             "var" -> {
                 val name = node[1].text()
                 val value = state.env[name]
@@ -258,10 +260,21 @@ private class Executor(private val program: JsonObject) : UInterpreter<MachineSt
                     state.todo.addLast(eval(pair[1]))
                 }
             }
+            "closure" -> state.stack.addLast(diagrams.constant(FunctionValue(node[1].text(), state.env)))
+            "invoke" -> {
+                val args = node[2].asJsonArray.map { it.asJsonArray }
+                state.todo.addLast { s -> s.todo.addLast(invokeClosure(s.pop(), args)) }
+                state.todo.addLast(eval(node[1]))
+            }
             "call" -> {
                 val args = node[2].asJsonArray.map { it.asJsonArray }
                 state.todo.addLast { call(it, node[1].text(), args.map { a -> if (a[0].isJsonNull) null else a[0].text() }) }
                 for (arg in args.asReversed()) state.todo.addLast(eval(arg[1]))
+            }
+            "cfor" -> {
+                val outer = state.env
+                state.todo.addLast { it.env = outer }
+                state.todo.addLast(conditionalLoop(node, diagrams.constant(null)))
             }
             "for" -> {
                 state.todo.addLast { s ->
@@ -297,6 +310,27 @@ private class Executor(private val program: JsonObject) : UInterpreter<MachineSt
         }
     }
 
+    private fun conditionalLoop(node: JsonArray, acc: SymbolicValue): Action = { state ->
+        state.todo.addLast { s ->
+            branch(s, s.pop(), { live ->
+                live.todo.addLast { afterBody ->
+                    val next = lift(afterBody, listOf(acc, afterBody.pop())) { Item(it[0] as Item?, it[1]) }
+                    afterBody.todo.addLast(conditionalLoop(node, next))
+                    // Native OpenSCAD binds each increment before evaluating the next.
+                    for (binding in node[3].asJsonArray.asList().asReversed()) {
+                        val pair = binding.asJsonArray
+                        afterBody.todo.addLast { it.env = it.env + (pair[0].text() to it.pop()) }
+                        afterBody.todo.addLast(eval(pair[1]))
+                    }
+                }
+                live.todo.addLast(eval(node[2]))
+            }, { done ->
+                done.stack.addLast(lift(done, listOf(acc)) { (it.single() as Item?)?.collect().orEmpty() })
+            })
+        }
+        state.todo.addLast(eval(node[1]))
+    }
+
     private fun iteration(
         name: String, body: JsonElement, sequence: SymbolicValue, index: Int, acc: SymbolicValue, outer: Environment,
     ): Action = { state ->
@@ -315,25 +349,41 @@ private class Executor(private val program: JsonObject) : UInterpreter<MachineSt
         })
     }
 
-    private fun call(state: MachineState, name: String, names: List<String?>) {
+    private fun invokeClosure(target: SymbolicValue, args: List<JsonArray>): Action = { state ->
+        val representative = diagrams.evaluate(target, requireNotNull(diagrams.witness(state.path)))
+        val matches = lift(state, listOf(target)) { it.single() == representative }
+        branch(state, matches, { live ->
+            if (representative is FunctionValue) {
+                val labels = args.map { if (it[0].isJsonNull) null else it[0].text() }
+                live.todo.addLast { call(it, representative.key, labels, representative.captured +
+                        (representative.key to diagrams.constant(representative))) }
+                for (arg in args.asReversed()) live.todo.addLast(eval(arg[1]))
+            } else stop(live, "Invocation of a value without a function body")
+        }, { other -> other.todo.addLast(invokeClosure(target, args)) })
+    }
+
+    private fun call(state: MachineState, name: String, names: List<String?>, captures: Environment = emptyMap()) {
         val fn = functions[name]?.asJsonObject
         if (fn == null) return stop(state, "Unresolved call: $name")
         if (state.depth >= maxCallDepth) return stop(state, "Call-depth budget exceeded", "budget_exhausted")
         val params = fn.getAsJsonArray("params").map { it.asJsonArray }
         val paramNames = params.map { it[0].text() }
-        require(paramNames.distinct().size == paramNames.size) { "Repeated formal parameter in $name" }
         val supplied = mutableMapOf<String, SymbolicValue>()
         val arguments = state.pop(names.size)
         var positional = 0
         for ((i, argName) in names.withIndex()) {
             val param = argName ?: paramNames.getOrNull(positional++)
-            if (param == null || param !in paramNames || supplied.put(param, arguments[i]) != null) {
+            if (param == null || (param !in paramNames && argName?.startsWith('$') != true) ||
+                (supplied.put(param, arguments[i]) != null && (argName != null || paramNames.count { it == param } < 2))) {
                 return stop(state, "Unsupported argument binding for $name")
             }
         }
         val caller = state.env
         val oldSource = state.source
-        state.env = globals + caller.filterKeys { it.startsWith('$') }
+        // A closure retains lexical slots of its defining activation. User
+        // special variables and the module call stack belong to the caller.
+        val lexical = captures.filterKeys { !it.startsWith('$') || it.startsWith("$#") && it != "$#moduleStack" }
+        state.env = globals + caller.filterKeys { it.startsWith('$') } + lexical
         state.source = fn["source"] ?: oldSource
         state.depth++
         depthReached = maxOf(depthReached, state.depth)
@@ -350,6 +400,10 @@ private class Executor(private val program: JsonObject) : UInterpreter<MachineSt
             s.env = s.env + paramNames.zip(defaults) + supplied
         }
         for (param in params.asReversed()) {
+            val formal = param[0].text()
+            if (formal.startsWith('$')) {
+                state.todo.addLast { it.env = it.env + (formal to it.stack.last()) }
+            }
             if (param[1].isJsonNull) state.todo.addLast { it.stack.addLast(diagrams.constant(null)) }
             else state.todo.addLast(eval(param[1]))
         }

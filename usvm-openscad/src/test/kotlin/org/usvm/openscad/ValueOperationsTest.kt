@@ -70,6 +70,23 @@ class ValueOperationsTest {
     }
 
     @Test
+    fun lookupBracketsUnsortedKeysAndKeepsTheirFirstValues() {
+        val rows = listOf(listOf(2, 20), listOf(0, 0), listOf(1, 3), listOf(1, 9))
+        assertEquals(0.0, op("lookup", -1, rows))
+        assertEquals(3.0, op("lookup", 1, rows))
+        assertEquals(11.5, op("lookup", 1.5, rows))
+        assertEquals(20.0, op("lookup", 3, rows))
+        assertEquals(10.0, op("lookup", 3, listOf(listOf(1, 10))))
+        assertEquals(50.0, op("lookup", 1, listOf(listOf(0, 0), "skip", listOf(2, 100))))
+        assertNull(op("lookup", 0, listOf(listOf(1, 10, 7), listOf(2, 20))))
+        assertNull(op("lookup", 0, listOf(listOf(1, "value"))))
+        assertNull(op("lookup", true, rows))
+        assertNull(op("lookup", Double.POSITIVE_INFINITY, rows))
+        assertNull(op("lookup", 1, emptyList<Any?>()))
+        assertTrue((op("lookup", 0, listOf(listOf(Double.NaN, 4), listOf(2, 8))) as Double).isNaN())
+    }
+
+    @Test
     fun searchesMatchTheConcreteInterpreter() {
         assertEquals(listOf(0.0, 1.0), op("search", "abc", "abab"))
         assertEquals(listOf(1.0), op("search", listOf(true), listOf(false, true, "alt"), 1, null))

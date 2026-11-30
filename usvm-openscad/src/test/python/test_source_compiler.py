@@ -103,6 +103,64 @@ class SourceCompilerTest(unittest.TestCase):
                          "let($preview=false) assert(!ispreview()); assert(ispreview());")
         self.assertEqual("no_violation", self.run_model(src)["status"])
 
+    def test_degrees_cross_and_exponential(self):
+        src = self.write("math.scad", "assert(cos(90)==0 && sin(-30)==-0.5 && tan(45)==1);"
+                         "assert(asin(0.5)==30 && atan(1)==45 && atan2(1,0)==90);"
+                         "assert(exp(0)==1 && log(100)==2 && ln(1)==0 && exp(1000)>1e300);"
+                         "assert(cross([1,2],[3,4])==-2 && cross([1,0,0],[0,1,0])==[0,0,1]);")
+        self.assertEqual("no_violation", self.run_model(src)["status"])
+
+    def test_stateful_comprehension_preserves_initial_scope_and_update_order(self):
+        src = self.write("loop.scad", "n=1; j=7; assert([for(i=0; i<n; i=i+1,j=i) [i,j]]"
+                         " == (n==0 ? [] : n==1 ? [[0,7]] : [[0,7],[1,1]]));")
+        self.assertEqual("no_violation", self.run_model(src, {"n": [0, 1, 2]})["status"])
+        self.assertEqual("candidate", self.run_model(src, {"n": [3]})["status"])
+
+    def test_higher_order_argument_captures_its_defining_invocation(self):
+        src = self.write("lambda.scad", "function apply(f,y)=is_function(f) ? f(y):0;"
+                         "function g(y)=apply(function(x)y+x, 7); assert(g(v)==7+v); v=0;")
+        self.assertEqual("no_violation", self.run_model(src, {"v": [-1, 3]})["status"])
+
+    def test_dynamic_configuration_and_repeated_formals(self):
+        src = self.write("params.scad", "function inner()=$setting; function f(a=3,b=4,a)=a;"
+                         "assert(is_undef(inner())); let($setting=6) assert(inner()==6);"
+                         "assert(is_undef(f()) && f(1)==1 && f(1,2,3)==3);")
+        self.assertEqual("no_violation", self.run_model(src)["status"])
+
+    def test_deferred_block_assignments_run_in_call_scope(self):
+        src = self.write("child.scad", "x=1; module m(v){assert(v==2 && x==1 && $s==3);"
+                         "let($s=4) children(0);} m(x){x=2; $s=3; assert(x==2 && $s==4);}")
+        self.assertEqual("no_violation", self.run_model(src)["status"])
+        src = self.write("child.scad", "module ignore(){} ignore(){x=assert(false) 1; cube();}")
+        self.assertEqual("candidate", self.run_model(src)["status"])
+
+    def test_recursive_lambda_default_and_callable_namespace(self):
+        src = self.write("f.scad", "function go(n)=let(f=function(x,k=0) x==0?k:f(x-1,k+1)) f(n);"
+                         "function clamp(x,min,max)=max(min(x,max),min);"
+                         "assert(go(3)==3 && clamp(7,1,5)==5);")
+        self.assertEqual("no_violation", self.run_model(src)["status"])
+
+    def test_capture_and_dynamic_defaults_follow_native_scope(self):
+        samples = [
+            "assert(let(f=let($v=5) function() $v) f()==5);",
+            "module rec(n,cb=undef){function v()=n; if(n==1) rec(2,function()v()); "
+            "else assert(cb()==2);} rec(1);",
+            "function f($q=4,x=$q)=x; $q=5; assert(f($q=8)==5);",
+            "assert(1/sin(-0.0)==1/0);",
+            "function f()=$parent_modules; module m(){let($parent_modules=8) assert(f()==1);} m();",
+        ]
+        for text in samples:
+            with self.subTest(text=text):
+                self.assertEqual("candidate", self.run_model(self.write("model.scad", text))["status"])
+        src = self.write("for.scad", "assert([for(i=0;i<3;i=i+1,i=i+1)i]==[0,2]);")
+        self.assertEqual("unsupported", self.run_model(src)["status"])
+
+    def test_parent_module_stack_tracks_calls_and_deferred_children(self):
+        src = self.write("stack.scad", "module p(){children();} module q(){"
+                         "assert($parent_modules==2 && parent_module(0)==\"q\" && parent_module()==\"p\");}"
+                         "assert(is_undef($parent_modules)); p() translate([0,0]) q();")
+        self.assertEqual("no_violation", self.run_model(src)["status"])
+
     def test_malformed_directive_is_a_source_diagnostic(self):
         src = self.write("model.scad", "use <forgot-to-close.scad")
         with self.assertRaisesRegex(ValueError, "Unterminated use"):
@@ -117,7 +175,8 @@ class SourceCompilerTest(unittest.TestCase):
         self.assertEqual("no_violation", self.run_model(src, contract="check")["status"])
         with src.open("a", encoding="utf8") as file:
             file.write("function local()=let(f=function() 7) is_undef(f);")
-        for name in ("read", "call", "local"):
+        self.assertEqual("no_violation", self.run_model(src, function="local")["status"])
+        for name in ("read", "call"):
             with self.subTest(entry=name):
                 self.assertEqual("unsupported", self.run_model(src, function=name)["status"])
         src = self.write("closures.scad", "f=function() 2; assert(f==3);")

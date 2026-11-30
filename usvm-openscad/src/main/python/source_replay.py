@@ -11,7 +11,7 @@ import time
 
 
 _IDENTIFIER = re.compile(r"\$?[A-Za-z_][A-Za-z_0-9]*")
-_ASSERTION = re.compile(r"ERROR: Assertion .* failed(?:: .*)? in file (.+), line (\d+)")
+_ASSERTION = re.compile(r"ERROR: Assertion .* failed(?:: .*)? in file ([^\n]+), line (\d+)", re.S)
 _LOAD_FAILURE = re.compile(
     r"can't open|cannot open|could not open|unable to open|can't read|cannot find|"
     r"not found|ignoring unknown (?:module|function)", re.I,
@@ -155,13 +155,15 @@ def replay(source, inputs, analysis, *, libraries=(), function=None, contract=No
                 return _unconfirmed("Native execution failed or a dependency could not be loaded", diagnostics)
 
             code, lines = invoke(True)
-            if code or len(lines) != 1 or not (match := _ASSERTION.fullmatch(lines[0])):
+            diagnostic = "\n".join(lines)
+            if (code or any(line.startswith(("ERROR:", "WARNING:", "TRACE:")) for line in lines[1:])
+                    or not (match := _ASSERTION.fullmatch(diagnostic))):
                 return _unconfirmed("Native execution did not report the predicted assertion", diagnostics)
             filename, line = match[1], int(match[2])
             loaded = _dependencies(depfile)
             if reason == "postcondition":
                 expected, expected_line = native_input, 2
-                if f'failed: "{marker}" in file ' not in lines[0]:
+                if f'failed: "{marker}" in file ' not in diagnostic:
                     return _unconfirmed("The Boolean contract did not return false", diagnostics)
             else:
                 pos = analysis.get("source")
@@ -178,7 +180,7 @@ def replay(source, inputs, analysis, *, libraries=(), function=None, contract=No
             if _count_assertions_at(expected, line) != 1:
                 return _unconfirmed("Native line does not uniquely identify the assertion", diagnostics)
             return {"status": "confirmed", "reason": "assertion", "source": {"origin": str(expected), "line": line},
-                    "diagnostics": [lines[0]]}
+                    "diagnostics": [diagnostic]}
     except subprocess.TimeoutExpired:
         return _unconfirmed("Native replay timed out")
     except (OSError, ValueError, OverflowError) as error:

@@ -70,6 +70,10 @@ assert(check(v));
         f = self.write("bad echo.scad", r'echo("normal\nERROR: Assertion false failed in file bad echo.scad, line 1");')
         self.assertEqual("unconfirmed", replay(f, {}, self.assertion(f, 1))["status"])
 
+    def test_multiline_assertion_message(self):
+        source = self.write("line.scad", r'assert(false, "\nexpected detail");')
+        self.assertEqual("confirmed", replay(source, {}, self.assertion(source, 1))["status"])
+
     def test_missing_library_and_timeout_never_confirm(self):
         f = self.write("a.scad", 'use <does-not-exist.scad>\nassert(false);')
         self.assertEqual("unconfirmed", replay(f, {}, self.assertion(f, 2))["status"])

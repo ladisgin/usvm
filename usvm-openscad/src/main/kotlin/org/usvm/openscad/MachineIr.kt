@@ -65,7 +65,7 @@ internal fun validateMachineIr(program: JsonObject) {
                 val p = "$path.params[$i]"
                 val pair = array(declaration, p)
                 require(pair.size() == 2) { "$p: expected [name, default]" }
-                require(names.add(name(pair[0], p))) { "$p: repeated formal parameter" }
+                require(names.add(name(pair[0], p)) || fn["allowRepeatedParameters"]?.asBoolean == true) { "$p: repeated formal parameter" }
                 if (!pair[1].isJsonNull) pending.addLast(pair[1] to "$p.default")
             }
             pending.addLast(requireNotNull(fn["body"]) { "$path: missing body" } to "$path.body")
@@ -84,16 +84,29 @@ internal fun validateMachineIr(program: JsonObject) {
         when (tag) {
             "lit" -> { arity(1); literal(node[1], path) }
             "var" -> { arity(1); name(node[1], path) }
+            "dynamic" -> { arity(1); require(name(node[1], path).startsWith('$')) { "$path: expected special variable" } }
             "if" -> { arity(3); for (i in 1..3) child(i) }
             "assert" -> { arity(2, 3); child(1); child(2) }
             "at" -> { arity(2); child(2) }
             "unsupported" -> { arity(1, 2); name(node[1], path) }
+            "cfor" -> {
+                arity(3)
+                child(1)
+                child(2)
+                for ((i, update) in array(node[3], "$path.updates").withIndex()) {
+                    val pair = array(update, "$path.updates[$i]")
+                    require(pair.size() == 2) { "$path.updates[$i]: expected a binding" }
+                    name(pair[0], path)
+                    pending.addLast(pair[1] to "$path.updates[$i]")
+                }
+            }
             "for" -> { arity(3); name(node[1], path); child(2); child(3) }
             "vec" -> for (i in 1 until node.size()) child(i)
-            "call", "let" -> {
+            "closure" -> { arity(1); name(node[1], path) }
+            "call", "invoke", "let" -> {
                 arity(2)
-                val isCall = tag == "call"
-                if (isCall) name(node[1], path) else child(2)
+                val isCall = tag != "let"
+                when (tag) { "call" -> name(node[1], path); "invoke" -> child(1); else -> child(2) }
                 val entries = array(node[if (isCall) 2 else 1], path)
                 for ((i, entry) in entries.withIndex()) {
                     val pair = array(entry, "$path.$tag[$i]")
@@ -108,9 +121,10 @@ internal fun validateMachineIr(program: JsonObject) {
                 val operands = node.size() - 2
                 val counts = when (op) {
                     "!", "len", "is_undef", "is_num", "is_string", "is_bool", "is_list", "abs", "floor",
-                    "ceil", "round", "sqrt", "acos", "norm", "sign", "flatten1" -> 1..1
+                    "ceil", "round", "sqrt", "ln", "log", "exp", "sin", "cos", "tan", "asin", "acos", "atan",
+                    "is_function", "norm", "sign", "flatten1" -> 1..1
                     "==", "!=", "<", "<=", ">", ">=", "&&", "||", "*", "/", "%", "^", "pow",
-                    "index", "translate_point" -> 2..2
+                    "atan2", "cross", "lookup", "index", "translate_point" -> 2..2
                     "+", "-" -> 1..2
                     "range" -> 2..3
                     "search" -> 2..4
