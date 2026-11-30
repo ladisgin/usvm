@@ -1,0 +1,93 @@
+package org.usvm.openscad
+
+import org.usvm.approximation.AngleUnit
+import org.usvm.approximation.RealInterval
+import org.usvm.approximation.RealTheoryBackend
+import org.usvm.approximation.TrigonometricFunction
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+
+internal class IntervalRefinement(message: String) : RuntimeException(message)
+
+internal fun containsInterval(value: Any?): Boolean = when (value) {
+    is RealInterval -> true
+    is List<*> -> value.any(::containsInterval)
+    else -> false
+}
+
+internal fun intervalTruth(value: RealInterval): Boolean = when {
+    value.lower > 0 || value.upper < 0 -> true
+    value.lower == 0.0 && value.upper == 0.0 -> false
+    else -> throw IntervalRefinement("Interval truth depends on whether its value is zero")
+}
+
+private fun numeric(value: Any?): RealInterval = when {
+    value is RealInterval -> value
+    value is Number && value.toDouble().isFinite() -> RealInterval(value.toDouble(), value.toDouble())
+    else -> throw UnsupportedOperationException("Expected finite scalar arguments for interval arithmetic")
+}
+
+private fun compare(op: String, a: RealInterval, b: RealInterval): Boolean = when (op) {
+    ">" -> compare("<", b, a)
+    ">=" -> compare("<=", b, a)
+    "!=" -> !compare("==", a, b)
+    "<" -> when {
+        a.upper < b.lower -> true
+        a.lower >= b.upper -> false
+        else -> throw IntervalRefinement("Overlapping intervals in <")
+    }
+    "<=" -> when {
+        a.upper <= b.lower -> true
+        a.lower > b.upper -> false
+        else -> throw IntervalRefinement("Overlapping intervals in <=")
+    }
+    else -> when {
+        a.upper < b.lower || a.lower > b.upper -> false
+        a.lower == a.upper && b.lower == b.upper && a.lower == b.lower -> true
+        else -> throw IntervalRefinement("Overlapping intervals in ==")
+    }
+}
+
+/** Keep structural operations that are independent of scalar contents. Every other
+ * interval-bearing operation must opt in explicitly, including operations on nested lists. */
+internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheoryBackend): Any? {
+    val first = args.firstOrNull()
+    val second = args.getOrNull(1)
+    when (op) {
+        "!" -> return !ValueOperations.truth(first)
+        "is_num" -> return first is RealInterval || ValueOperations.apply(op, args) == true
+        "is_bool", "is_undef", "is_string", "is_function", "is_list", "len", "concat", "flatten1" ->
+            return ValueOperations.apply(op, args)
+        "index" -> if (!containsInterval(second)) return ValueOperations.apply(op, args)
+    }
+
+    fun a() = numeric(first)
+    fun b() = numeric(second)
+    return try {
+        when (op) {
+            "+" -> if (args.size == 1) a() else a() + b()
+            "-" -> if (args.size == 1) -a() else a() - b()
+            "*" -> a() * b()
+            "/" -> a() / b()
+            "<", "<=", ">", ">=", "==", "!=" -> compare(op, a(), b())
+            "sin", "cos", "tan" -> backend.enclose(TrigonometricFunction.valueOf(op.uppercase()), AngleUnit.DEGREES, a())
+            "asin" -> a().asinDegrees()
+            "acos" -> a().acosDegrees()
+            "atan" -> a().atanDegrees()
+            "atan2" -> a().atan2Degrees(b())
+            "abs" -> a().let {
+                when {
+                    it.lower >= 0 -> it
+                    it.upper <= 0 -> -it
+                    else -> RealInterval(0.0, maxOf(abs(it.lower), it.upper))
+                }
+            }
+            "floor" -> a().let { RealInterval(floor(it.lower), floor(it.upper)) }
+            "ceil" -> a().let { RealInterval(ceil(it.lower), ceil(it.upper)) }
+            else -> throw UnsupportedOperationException("Unsupported operation on a continuous value: $op")
+        }
+    } catch (error: ArithmeticException) {
+        throw IntervalRefinement(error.message ?: "Interval arithmetic requires refinement")
+    }
+}

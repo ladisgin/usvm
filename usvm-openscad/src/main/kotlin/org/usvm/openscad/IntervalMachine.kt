@@ -1,0 +1,121 @@
+package org.usvm.openscad
+
+import com.google.gson.JsonObject
+import org.usvm.approximation.IntervalDecision
+import org.usvm.approximation.IntervalSearch
+import org.usvm.approximation.IntervalSearchStatus
+import org.usvm.approximation.RealInterval
+import java.math.BigDecimal
+import java.math.BigInteger
+
+private class IntervalStepLimit : RuntimeException()
+
+/** Every abstract evaluation uses the same instructions and finite choice diagrams as
+ * an ordinary execution. Only a subsequent concrete execution can supply a witness. */
+internal fun analyzeIntervals(
+    program: JsonObject,
+    execute: (Map<String, Any>, Boolean, Int, GeometryExecution) -> JsonObject,
+): JsonObject {
+    val inputs = program.getAsJsonObject("inputs")
+    require(program["continuousInputs"].isJsonObject) { "continuousInputs must be an object" }
+    val bounds = program.getAsJsonObject("continuousInputs").entrySet().associate { (name, value) ->
+        val input = inputs[name]
+        require(input != null && input.asJsonArray.size() == 1 && input.asJsonArray[0].isJsonPrimitive &&
+                input.asJsonArray[0].asJsonPrimitive.isNumber) { "Expected one numeric placeholder for $name" }
+        require(value.isJsonArray && value.asJsonArray.size() == 2) { "Expected two interval endpoints for $name" }
+        val exact = value.asJsonArray.map {
+            require(it.isJsonPrimitive && it.asJsonPrimitive.isNumber) { "Expected numeric endpoints for $name" }
+            it.asBigDecimal
+        }
+        require(exact[0] <= exact[1]) { "Reversed real interval for $name" }
+        val endpoints = exact.map { decimal ->
+            val binary = decimal.toDouble()
+            require(binary.isFinite() && (binary != 0.0 || decimal.signum() == 0) &&
+                    (decimal.stripTrailingZeros().scale() > 0 || BigDecimal(binary).compareTo(decimal) == 0)) {
+                "Real endpoint out of binary64 range or inexact integer for $name"
+            }
+            binary
+        }
+        require(exact[0].compareTo(exact[1]) == 0 || endpoints[0] < endpoints[1]) {
+            "Distinct real endpoints collapse to one binary64 value for $name"
+        }
+        name to RealInterval(endpoints[0], endpoints[1])
+    }
+    require(bounds.isNotEmpty()) { "continuousInputs must contain at least one interval" }
+
+    val maxBoxes = program["intervalMaxBoxes"]?.let {
+        require(it.isJsonPrimitive && it.asJsonPrimitive.isNumber) { "intervalMaxBoxes must be a positive integer" }
+        requireNotNull(it.asString.toIntOrNull()?.takeIf { count -> count > 0 }) { "intervalMaxBoxes must be a positive integer" }
+    } ?: 1024
+    val limits = program.getAsJsonObject("limits")
+    val maxSteps = limits?.get("maxSteps")?.asInt ?: 1_000_000
+    val geometry = GeometryExecution(limits?.get("maxNodes")?.asInt ?: 150_000, limits?.get("maxGeometryEvaluations")?.asInt ?: 512)
+
+    var steps = 0
+    var forks = 0L
+    var assertions = 0L
+    var peakNodes = 0
+    var peakDepth = 0
+    var boxes = 0
+    var points = 0L
+    var unresolved: JsonObject? = null
+
+    fun evaluate(values: Map<String, Any>, intervalEvaluation: Boolean): JsonObject {
+        if (steps >= maxSteps) throw IntervalStepLimit()
+        if (intervalEvaluation) boxes++ else points++
+        val report = execute(values, intervalEvaluation, maxSteps - steps, geometry)
+        val metrics = report.getAsJsonObject("metrics")
+        steps += metrics["steps"].asInt
+        forks += metrics["forks"].asLong
+        assertions += metrics["assertionChecks"].asLong
+        peakNodes = maxOf(peakNodes, metrics["diagramNodes"].asInt)
+        peakDepth = maxOf(peakDepth, metrics["maxCallDepth"].asInt)
+        return report
+    }
+
+    fun outcome(status: String, reason: String) = JsonObject().apply {
+        addProperty("status", status)
+        addProperty("reason", reason)
+    }
+
+    val result = try {
+        val search = IntervalSearch.search(bounds, maxBoxes, assess = { region ->
+            val assessment = evaluate(region, true)
+            when (assessment["status"].asString) {
+                "no_violation" -> IntervalDecision.SATISFIED
+                "refine", "candidate" -> IntervalDecision.REFINE
+                else -> {
+                    if (unresolved == null) unresolved = assessment
+                    IntervalDecision.UNKNOWN
+                }
+            }
+        }, witnessAt = { point ->
+            evaluate(point, false).takeIf { it["status"].asString == "candidate" }
+        })
+        when (search.status) {
+            IntervalSearchStatus.WITNESS -> requireNotNull(search.witness)
+            IntervalSearchStatus.SATISFIED -> outcome("no_violation", "Interval enclosures cover the entire input domain")
+            IntervalSearchStatus.BUDGET_EXHAUSTED -> outcome("budget_exhausted", "Interval box budget exceeded")
+            IntervalSearchStatus.INCONCLUSIVE -> unresolved ?: outcome("inconclusive", "Could not resolve an interval condition")
+        }
+    } catch (_: IntervalStepLimit) {
+        outcome("budget_exhausted", "Total interval instruction budget exceeded")
+    }
+
+    result.add("metrics", JsonObject().apply {
+        addProperty("boxesChecked", boxes)
+        addProperty("pointsChecked", points)
+        addProperty("steps", steps)
+        addProperty("forks", forks)
+        addProperty("assertionChecks", assertions)
+        addProperty("peakDiagramNodes", peakNodes)
+        addProperty("maxCallDepth", peakDepth)
+        addProperty("geometryNodes", geometry.nodeCount)
+        addProperty("geometryEvaluations", geometry.evaluations)
+        addProperty("geometryCacheHits", geometry.cacheHits)
+        addProperty("finiteCombinations", inputs.entrySet().fold(BigInteger.ONE) { count, (name, values) ->
+            if (name in bounds) count else count * values.asJsonArray.size().toBigInteger()
+        })
+    })
+    return result
+}

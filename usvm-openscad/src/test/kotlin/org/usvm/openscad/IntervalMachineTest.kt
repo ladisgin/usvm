@@ -1,0 +1,93 @@
+package org.usvm.openscad
+
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import org.usvm.approximation.AngleUnit
+import org.usvm.approximation.IntervalRealTheory
+import org.usvm.approximation.RealTheoryBackend
+import org.usvm.approximation.TrigonometricFunction
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+class IntervalMachineTest {
+    private val angle = """["var","angle"]"""
+    private val sine = """["op","sin",$angle]"""
+
+    private fun program(goal: String, bounds: String = "[0,180]"): JsonObject = JsonParser.parseString(
+        """{"inputs":{"angle":[0],"enabled":[false,true]},"continuousInputs":{"angle":$bounds},"goal":$goal}"""
+    ).asJsonObject
+
+    @Test
+    fun intervalGuardFindsAnInteriorWitnessWithAnIndependentFiniteChoice() {
+        val guard = """["if",["var","enabled"],["op","<",$sine,["lit",0.99]],["lit",true]]"""
+        val report = CorpusMachine.analyze(program("""["assert",$guard,["lit",true],{"line":5}]"""))
+        assertEquals("candidate", report["status"].asString)
+        assertEquals("assertion", report["reason"].asString)
+        assertEquals(5, report["source"].asJsonObject["line"].asInt)
+        assertEquals(90.0, report["inputs"].asJsonObject["angle"].asDouble)
+        assertTrue(report["inputs"].asJsonObject["enabled"].asBoolean)
+    }
+
+    @Test
+    fun trigBackendCertifiesAWholeIntervalWithoutPointEvaluation() {
+        var calls = 0
+        val theory = RealTheoryBackend { op, unit, argument ->
+            calls++
+            assertEquals(TrigonometricFunction.SIN, op)
+            assertEquals(AngleUnit.DEGREES, unit)
+            IntervalRealTheory.enclose(op, unit, argument)
+        }
+        val report = CorpusMachine.analyze(program("""["op","<=",$sine,["lit",1]]"""), theory)
+        assertEquals("no_violation", report["status"].asString)
+        assertEquals(1, calls)
+        assertEquals(1, report["metrics"].asJsonObject["boxesChecked"].asInt)
+        assertEquals(0, report["metrics"].asJsonObject["pointsChecked"].asInt)
+    }
+
+    @Test
+    fun aDeclinedTheoryCertificateIsInconclusiveDespitePassingPointChecks() {
+        val declined = RealTheoryBackend { _, _, _ -> throw UnsupportedOperationException("uncertified sin") }
+        val report = CorpusMachine.analyze(program("""["op","<=",$sine,["lit",1]]"""), declined)
+        assertEquals("unsupported", report["status"].asString)
+        assertEquals("uncertified sin", report["reason"].asString)
+        assertTrue(report["metrics"].asJsonObject["pointsChecked"].asLong > 0)
+    }
+
+    @Test
+    fun successfulConcreteSamplesCannotResolveAnUnsupportedBox() {
+        // str is a discrete formatting operation. All concrete points produce a string,
+        // but formatting an interval as a string would erase its uncertainty.
+        val expr = """["op","is_string",["op","str",["vec",$angle]]]"""
+        val report = CorpusMachine.analyze(program(expr))
+        assertEquals("unsupported", report["status"].asString)
+        assertTrue(report["metrics"].asJsonObject["pointsChecked"].asInt > 0)
+    }
+
+    @Test
+    fun exhaustedRealBoxAndInstructionBudgetsStayIncomplete() {
+        // This identity requires tracking the dependency between the two occurrences.
+        val identity = program("""["op","==",$angle,$angle]""")
+        identity.addProperty("intervalMaxBoxes", 2)
+        val budget = CorpusMachine.analyze(identity)
+        assertEquals("budget_exhausted", budget["status"].asString)
+        assertEquals(2, budget["metrics"].asJsonObject["boxesChecked"].asInt)
+        identity.add("limits", JsonParser.parseString("""{"maxSteps":1}"""))
+        val steps = CorpusMachine.analyze(identity)
+        assertEquals("budget_exhausted", steps["status"].asString)
+        assertEquals(1, steps["metrics"].asJsonObject["steps"].asInt)
+    }
+
+    @Test
+    fun rejectsMalformedContinuousInput() {
+        assertFailsWith<IllegalArgumentException> { CorpusMachine.analyze(program("""["lit",true]""", "[4,2]")) }
+        for (bounds in listOf("[1e-400,1e-400]", "[9007199254740993.0,9007199254740993e0]",
+                              "[9007199254740993,9007199254740993]", "[0.10000000000000000001,0.1]")) {
+            assertFailsWith<IllegalArgumentException> { CorpusMachine.analyze(program("""["lit",true]""", bounds)) }
+        }
+        val malformed = program("""["lit",true]""")
+        malformed.add("continuousInputs", JsonParser.parseString("""{"enabled":[0,1]}"""))
+        assertFailsWith<IllegalArgumentException> { CorpusMachine.analyze(malformed) }
+    }
+}

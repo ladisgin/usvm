@@ -1,5 +1,6 @@
 package org.usvm.openscad
 
+import org.usvm.approximation.RealInterval
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.acos
@@ -28,6 +29,7 @@ object ValueOperations {
     fun truth(value: Any?): Boolean = when (value) {
         null -> false
         is Boolean -> value
+        is RealInterval -> intervalTruth(value)
         is Number -> value.toDouble() != 0.0
         is String -> value.isNotEmpty()
         is List<*> -> value.isNotEmpty()

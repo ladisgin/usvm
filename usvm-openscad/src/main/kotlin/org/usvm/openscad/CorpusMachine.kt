@@ -3,6 +3,11 @@ package org.usvm.openscad
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
+import org.usvm.approximation.SmtLibTrigOracle
+import org.usvm.approximation.SolverCheckedRealTheory
+import org.usvm.approximation.TrigSolver
+import org.usvm.approximation.IntervalRealTheory
+import org.usvm.approximation.RealTheoryBackend
 import org.usvm.StepResult
 import org.usvm.UInterpreter
 import org.usvm.runSymbolicMachine
@@ -11,12 +16,44 @@ import org.usvm.stopstrategies.StopStrategy
 import org.usvm.ps.DfsPathSelector
 import java.math.BigInteger
 
-/** Symbolic execution over finite input domains. Values and path conditions are handles
- * in the same reduced ordered multi-valued decision diagram. */
+/** Execute the finite choices with decision diagrams. Optional continuous inputs place
+ * interval enclosures in the leaves and adaptively subdivide the real input box. */
 object CorpusMachine {
     fun analyze(program: JsonObject): JsonObject {
+        val selection = program["trigCheck"] ?: return analyze(program, IntervalRealTheory)
+        require(program.has("continuousInputs") && selection.isJsonPrimitive && selection.asJsonPrimitive.isString) {
+            "trigCheck requires continuousInputs and a solver name"
+        }
+        val solver = when (selection.asString) {
+            "cvc5" -> TrigSolver.CVC5
+            "dreal" -> TrigSolver.DREAL
+            else -> throw IllegalArgumentException("Unknown trigCheck solver")
+        }
+        val executable = System.getenv("USVM_" + solver.name) ?: selection.asString
+        val oracle = SmtLibTrigOracle(solver, executable, timeoutMillis = 5000)
+        val answers = JsonObject()
+        val backend = SolverCheckedRealTheory(oracle = { query ->
+            oracle.check(query).also { answer ->
+                answers.addProperty(answer.name, (answers[answer.name]?.asLong ?: 0L) + 1)
+            }
+        })
+        return analyzeWithBackend(program, backend).apply { add("theoryAnswers", answers) }
+    }
+
+    fun analyze(program: JsonObject, backend: RealTheoryBackend): JsonObject {
+        require(!program.has("trigCheck")) { "Choose an injected backend or a trigCheck solver" }
+        return analyzeWithBackend(program, backend)
+    }
+
+    private fun analyzeWithBackend(program: JsonObject, backend: RealTheoryBackend): JsonObject {
         validateMachineIr(program)
-        return Executor(program).run()
+        require(!program.has("intervalMaxBoxes") || program.has("continuousInputs")) {
+            "intervalMaxBoxes requires continuousInputs"
+        }
+        if (!program.has("continuousInputs")) return Executor(program).run()
+        return analyzeIntervals(program) { values, intervalEvaluation, steps, geometry ->
+            Executor(program, values, if (intervalEvaluation) backend else null, steps, geometry).run()
+        }
     }
 }
 
@@ -71,7 +108,13 @@ private class Item(val previous: Item?, val value: Any?) {
 private data class InputAxis(val name: String, val choices: JsonArray)
 private data class Outcome(val status: String, val reason: String, val source: JsonElement?, val model: IntArray?)
 
-private class Executor(private val program: JsonObject) : UInterpreter<MachineState>() {
+private class Executor(
+    private val program: JsonObject,
+    private val overrides: Map<String, Any> = emptyMap(),
+    private val intervalBackend: RealTheoryBackend? = null,
+    stepBudget: Int? = null,
+    sharedGeometry: GeometryExecution? = null,
+) : UInterpreter<MachineState>() {
     private val limits = program.getAsJsonObject("limits") ?: JsonObject()
     private fun limit(key: String, default: Int): Int {
         val value = limits[key] ?: return default
@@ -79,9 +122,9 @@ private class Executor(private val program: JsonObject) : UInterpreter<MachineSt
             ?: throw IllegalArgumentException("Expected a positive integer for limits.$key")
     }
     private val maxNodes = limit("maxNodes", 150_000)
-    private val maxSteps = limit("maxSteps", 1_000_000)
+    private val maxSteps = stepBudget ?: limit("maxSteps", 1_000_000)
     private val maxCallDepth = limit("maxCallDepth", 128)
-    private val geometry = GeometryExecution(maxNodes, limit("maxGeometryEvaluations", 512))
+    private val geometry = sharedGeometry ?: GeometryExecution(maxNodes, limit("maxGeometryEvaluations", 512))
     private val functions = program.getAsJsonObject("functions") ?: JsonObject()
     private val axes = requireNotNull(program.getAsJsonObject("inputs")) { "Missing inputs" }.entrySet().map { (name, values) ->
         require(values.isJsonArray && !values.asJsonArray.isEmpty) { "Expected nonempty choices for $name" }
@@ -101,13 +144,18 @@ private class Executor(private val program: JsonObject) : UInterpreter<MachineSt
     fun run(): JsonObject = try {
         diagrams = DecisionDiagrams(axes.map { it.choices.size() }, maxNodes)
         explore()
+    } catch (e: IntervalRefinement) {
+        report(Outcome("refine", e.message ?: "Undecided interval condition", null, null))
     } catch (e: DiagramBudgetExceeded) {
         report(Outcome("budget_exhausted", e.message ?: "Decision diagram budget exceeded", null, null))
     }
 
     private fun explore(): JsonObject {
         for ((axis, input) in axes.withIndex()) {
-            globals[input.name] = diagrams.variable(axis, input.choices.map(::literal))
+            val value = overrides[input.name]
+            globals[input.name] = if (value == null) {
+                diagrams.variable(axis, input.choices.map(::literal))
+            } else diagrams.constant(value)
         }
         val goal = requireNotNull(program["goal"]) { "Missing goal" }
         val initial = MachineState(diagrams.constant(true), globals)
@@ -153,7 +201,11 @@ private class Executor(private val program: JsonObject) : UInterpreter<MachineSt
         outcome.source?.let { add("source", it) }
         outcome.model?.let { model ->
             add("inputs", JsonObject().apply {
-                for ((i, axis) in axes.withIndex()) add(axis.name, axis.choices[model[i]])
+                for ((i, axis) in axes.withIndex()) {
+                    val input = overrides[axis.name]
+                    if (input is Double) addProperty(axis.name, input)
+                    else if (input == null) add(axis.name, axis.choices[model[i]])
+                }
             })
         }
         add("metrics", JsonObject().apply {
@@ -308,7 +360,9 @@ private class Executor(private val program: JsonObject) : UInterpreter<MachineSt
                                 null -> values
                                 "geom_node" -> geometry.node(values)
                                 "geom_check" -> geometry.check(values)
-                                else -> ValueOperations.apply(name, values)
+                                else -> if (intervalBackend != null && values.any(::containsInterval)) {
+                                    intervalOperation(name, values, intervalBackend)
+                                } else ValueOperations.apply(name, values)
                             }
                         })
                     }

@@ -1,5 +1,6 @@
-"""Inspect OpenSCAD sources or search a finite input domain and confirm violations."""
+"""Inspect OpenSCAD sources, analyze parameter domains and confirm violations."""
 import argparse
+from decimal import Decimal, InvalidOperation
 import itertools
 import json
 import math
@@ -61,6 +62,32 @@ def finite_domains(specs, max_nodes):
         else:
             domains[name] = spec
     return domains
+
+
+def analysis_domains(specs, max_nodes, trig_mode):
+    if not isinstance(specs, dict):
+        raise InputError("--inputs expects a JSON object")
+    continuous = {}
+    choices = dict(specs)
+    for name, spec in specs.items():
+        if not isinstance(spec, dict) or "real" not in spec:
+            continue
+        if trig_mode != "interval":
+            raise InputError(f"{name}: a real interval requires --trig-mode interval")
+        ends = spec["real"]
+        if (set(spec) != {"real"} or not isinstance(ends, list) or len(ends) != 2
+                or any(type(x) not in (int, float) or not finite_literal(x) for x in ends)
+                or ends[0] > ends[1] or any(type(x) is int and int(float(x)) != x for x in ends)):
+            raise InputError(f"{name}: real expects two ordered finite binary64 endpoints")
+        # Write a whole-valued double as its exact integer. A shortest exponential
+        # spelling can denote a different mathematical integer to the IR reader.
+        continuous[name] = [int(x) if isinstance(x, float) and x.is_integer() else x for x in ends]
+        # The source compiler needs the name for its formal/global bindings.
+        # The interval machine replaces this single IR choice with the current box.
+        choices[name] = [ends[0]]
+    if trig_mode == "interval" and not continuous:
+        raise InputError('--trig-mode interval requires a domain such as {"a":{"real":[0,90]}}')
+    return finite_domains(choices, max_nodes), continuous
 
 
 def slider_domains(source):
@@ -140,6 +167,12 @@ def make_parser():
     analyze.add_argument("--geometry", metavar="JSON|@FILE", help="check a property of the final rendered geometry")
     analyze.add_argument("--geometry-engine", choices=("symbolic", "native"),
                          help="construct symbolic CSG (default), or render each input with OpenSCAD")
+    analyze.add_argument("--trig-mode", choices=("point", "interval"), default="point",
+                         help="point evaluates finite choices; interval also accepts closed real domains")
+    analyze.add_argument("--trig-check", choices=("cvc5", "dreal"),
+                         help="require an external solver to certify forward-trigonometric intervals")
+    analyze.add_argument("--interval-max-boxes", type=positive_int,
+                         help="maximum number of boxes assessed in interval mode")
     analyze.add_argument("--inputs", metavar="JSON|@FILE",
                          help='finite choices, e.g. \'{"x":[1,2],"y":{"min":1,"max":10}}\'')
     analyze.add_argument("--max-geometry-evaluations", type=positive_int,
@@ -180,8 +213,31 @@ def run_machine(program, timeout):
     return json.loads(stdout)
 
 
-def read_json_argument(value):
+def read_json_argument(value, *, check_real_bounds=False):
     text = Path(value[1:]).read_text(encoding="utf-8") if value.startswith("@") else value
+    if check_real_bounds:
+        # Inspect the original decimal spelling before the ordinary binary64 JSON decoder
+        # erases underflow, the ordering of adjacent endpoints, or an integer precision loss.
+        try:
+            exact = json.loads(text, object_pairs_hook=distinct_keys, parse_float=Decimal)
+        except InvalidOperation as error:
+            raise InputError("Invalid numeric input domain") from error
+        for name, spec in (exact.items() if isinstance(exact, dict) else ()):
+            ends = spec.get("real") if isinstance(spec, dict) else None
+            if not isinstance(ends, list) or len(ends) != 2 or not all(type(x) in (Decimal, int) for x in ends):
+                continue
+            if ends[0] > ends[1]:
+                raise InputError(f"{name}: reversed real interval")
+            for x in ends:
+                try:
+                    binary = float(x)
+                except OverflowError as error:
+                    raise InputError(f"{name}: real endpoint out of binary64 range") from error
+                if (not math.isfinite(binary) or (binary == 0 and x != 0) or
+                        (x == Decimal(x).to_integral_value() and Decimal.from_float(binary) != x)):
+                    raise InputError(f"{name}: real endpoint out of binary64 range or inexact integer")
+            if ends[0] < ends[1] and float(ends[0]) == float(ends[1]):
+                raise InputError(f"{name}: distinct real endpoints collapse to one binary64 value")
     return json.loads(text, object_pairs_hook=distinct_keys)
 
 
@@ -263,11 +319,22 @@ def execute(args):
         specs = slider_domains(source) if mode == "model" else {}
         domain_source = "customizer" if specs else "defaults"
     else:
-        specs = read_json_argument(args.inputs)
+        specs = read_json_argument(args.inputs, check_real_bounds=args.trig_mode == "interval")
         domain_source = "explicit"
-    domains = finite_domains(specs, args.max_nodes or 150_000)
+    domains, continuous = analysis_domains(specs, args.max_nodes or 150_000, args.trig_mode)
+    if args.trig_check and not continuous:
+        raise InputError("--trig-check requires --trig-mode interval")
+    if args.interval_max_boxes and not continuous:
+        raise InputError("--interval-max-boxes requires --trig-mode interval")
+    if continuous and args.geometry_engine == "native":
+        raise InputError("Native enumeration requires finite domains")
     report = {"source": str(source), "mode": mode, "entry": target.get(mode),
               "inputDomains": specs, "domainSource": domain_source}
+    if continuous:
+        report["trigMode"] = "interval"
+        report["continuousInputs"] = continuous
+        if args.trig_check:
+            report["trigCheck"] = args.trig_check
     geometry = None
     if args.max_geometry_evaluations and (args.geometry is None or args.geometry_engine == "native"):
         raise InputError("--max-geometry-evaluations requires symbolic geometry")
@@ -286,6 +353,12 @@ def execute(args):
             entry = GeometryEntry(source, roots, args.module, domains)
             return enumerate_geometry(report, entry, domains, geometry, args.max_steps or 1_000_000, args.timeout)
     program = compile_source(source, domains, libraries=roots, geometry=geometry, **target)
+    if continuous:
+        program["continuousInputs"] = continuous
+        if args.trig_check:
+            program["trigCheck"] = args.trig_check
+        if args.interval_max_boxes:
+            program["intervalMaxBoxes"] = args.interval_max_boxes
     program["limits"] = {key: value for key, value in (("maxSteps", args.max_steps),
                          ("maxGeometryEvaluations", args.max_geometry_evaluations),
                          ("maxNodes", args.max_nodes), ("maxCallDepth", args.max_call_depth)) if value is not None}

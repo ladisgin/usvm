@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 class InstalledPipelineTest(unittest.TestCase):
@@ -31,6 +32,51 @@ class InstalledPipelineTest(unittest.TestCase):
         report = json.loads(proc.stdout)
         self.assertEqual(status, report["status"], report)
         return report
+
+    def test_continuous_trig_can_find_an_interior_witness(self):
+        source = self.write("check.scad", "function check(x) = sin(180*x) <= 0.99;")
+        args = ("analyze", source, "--contract", "check")
+        self.run_cli(0, "no_violation", *args, "--inputs", '{"x":[0,1,2,3]}')
+        report = self.run_cli(1, "confirmed", *args, "--trig-mode", "interval", "--inputs", '{"x":{"real":[0,3]}}')
+        x = report["analysis"]["inputs"]["x"]
+        self.assertTrue(0 < x < 3 and not float(x).is_integer())
+        self.assertEqual("postcondition", report["replay"]["reason"])
+
+    def test_interval_proof_and_box_budget(self):
+        source = self.write("check.scad", "function check(a) = sin(a)+cos(a) < 1.5;")
+        args = ("analyze", source, "--contract", "check", "--trig-mode", "interval",
+                "--inputs", '{"a":{"real":[0,90]}}')
+        result = self.run_cli(0, "no_violation", *args)
+        self.assertGreater(result["analysis"]["metrics"]["boxesChecked"], 1)
+        self.run_cli(3, "budget_exhausted", *args, "--interval-max-boxes", "1")
+
+    @unittest.skipUnless(os.name == "posix", "uses a local executable fixture")
+    def test_delta_sat_cannot_certify_a_continuous_contract(self):
+        source = self.write("check.scad", "function check(a) = sin(a)<=1;")
+        solver = self.write("solver fixture", "#!/bin/sh\necho 'delta-sat with delta = 0.001'\n")
+        solver.chmod(0o755)
+        with patch.dict(os.environ, {"USVM_DREAL": str(solver)}):
+            report = self.run_cli(3, "unsupported", "analyze", source, "--contract", "check",
+                                  "--trig-mode", "interval", "--trig-check", "dreal",
+                                  "--inputs", '{"a":{"real":[-180,180]}}')
+        self.assertEqual({"DELTA_SAT": 1}, report["analysis"]["theoryAnswers"])
+
+    def test_interval_domain_requires_opt_in_and_finite_ordered_ends(self):
+        source = self.write("check.scad", "a=0; assert(sin(a)<=1);")
+        args = ("analyze", source)
+        self.run_cli(2, "error", *args, "--inputs", '{"a":{"real":[0,90]}}')
+        for value in ('[5,0]', '[true,5]', '[0,1e999]', '[1]', '[9007199254740993,9007199254740993]',
+                      '[9007199254740993.0,9007199254740993e0]', '[1e-400,1e-400]', '[0.10000000000000000001,0.1]',
+                      '[0.1,0.10000000000000000001]'):
+            self.run_cli(2, "error", *args, "--trig-mode", "interval", "--inputs", '{"a":{"real":' + value + '}}')
+        # Different decimal spellings may round to the same exactly representable whole double.
+        bounded = self.write("positive.scad", "a=0; assert(a>0);")
+        for value in ("1000000000000000128", "1000000000000000128.0", "1000000000000000128.5"):
+            report = self.run_cli(0, "no_violation", "analyze", bounded, "--trig-mode", "interval",
+                                  "--inputs", '{"a":{"real":[' + value + ',' + value + ']}}')
+            self.assertEqual([1000000000000000128]*2, report["continuousInputs"]["a"])
+        self.run_cli(2, "error", *args, "--trig-check", "cvc5")
+        self.run_cli(2, "error", *args, "--interval-max-boxes", "2")
 
     def test_project_inspection_and_imports(self):
         source = self.write("project/main.scad", "include <settings.scad>\nuse <sizing.scad>\n")

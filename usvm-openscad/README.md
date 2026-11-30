@@ -85,6 +85,25 @@ The interpreter uses USVM's exploration loop and depth-first path selector. A st
 
 The source frontend supports nested functions and modules, lexical captures, function arguments, dynamic configuration variables and C-style list comprehensions with sequential updates. Numeric operations include degree-based trigonometry, logarithms, exponentials, cross products and scalar table interpolation with `lookup`. The machine also models defaults, recursion, short-circuit conditions, binary64 arithmetic, vectors, ranges and selected translations of module children. `no_violation` applies to the supplied finite domain and goal. Execution of an unsupported operation gives `unsupported`. `budget_exhausted` reports an incomplete search. The optional `limits` object accepts positive integers for `maxSteps` (default 1000000), `maxNodes` (150000), and `maxCallDepth` (128).
 
+### Continuous numeric inputs
+
+Use `--trig-mode interval` to analyze a closed interval with binary64 endpoints. Fractional endpoints are rounded to the nearest binary64 value. The report lists the effective bounds in `continuousInputs`. The reader rejects inexact integer bounds, overflow, underflow to zero, reversed bounds and distinct endpoints that collapse to a single value. A finite array or an integer range keeps its existing meaning, including when mixed with a continuous input. For example, integer values 0, 1, 2 and 3 all satisfy `function check(x) = sin(180*x) <= 0.99;`. The continuous query also covers the angles between them.
+
+```sh
+"$cli" analyze angles.scad --contract check --trig-mode interval \
+  --inputs '{"x":{"real":[0,3]}}'
+```
+
+The interpreter propagates interval values through the same machine instructions used for finite choices. It tracks reachable minima and maxima across periodic turns and rounds arithmetic bounds outwards. When a comparison is undecided, it probes concrete points and splits the closed box. A point can supply a witness. Only coverage of every box can produce `no_violation`. An unresolved operation, singularity, exhausted box budget or timeout can leave a property inconclusive. The source CLI replays candidate inputs with OpenSCAD.
+
+The default box limit is 1024 (`--interval-max-boxes`). The instruction limit spans both box and point evaluations. Forward trig supports angles up to 2^36 degrees in magnitude. The interval profile includes scalar arithmetic, comparisons, sine, cosine, tangent and inverse trig. Operations such as building a solid with a continuous radius can require a concrete input. The metrics distinguish boxes assessed, concrete points probed and finite combinations. The analysis models finite binary64 enclosures of real input domains and includes numerical allowances for degree conversion and frontend arithmetic.
+
+#### Independent solver checks
+
+Append `--trig-check cvc5` or `--trig-check dreal` to require a solver check of each interval-dependent forward-trig enclosure. Install the chosen executable on PATH or set `USVM_CVC5` or `USVM_DREAL` to its path. A bounded SMT-LIB query asks whether an ideal real function value anywhere in the current argument interval can fall outside its proposed bounds. Degree conversion encloses pi with rational bounds. Only `unsat` certifies the enclosure. The JSON analysis reports solver answers. A timeout, unavailable solver, `unknown`, `sat` or dReal's `delta-sat` leaves the enclosure uncertified. A separate concrete run can still find a witness. The per-query solver timeout is five seconds and the overall machine timeout still applies.
+
+Other USVM frontends can use the `org.usvm.approximation` package in `usvm-core`. `RealTheoryBackend.enclose(function, unit, argument)` accepts radian or degree intervals. `IntervalRealTheory` implements the numeric enclosures. `SolverCheckedRealTheory` can wrap a backend with a `TrigRangeOracle`. `TrigRangeQuery.toSmtLib` and `SmtLibTrigOracle` provide SMT-LIB export and optional process transport. The OpenSCAD Kotlin entry point accepts an injected backend via `CorpusMachine.analyze(program, backend)`.
+
 ### Checking rendered geometry
 
 The following property checks whether any material obstructs a rectangular passage in a 3D part. The same invocation accepts a project directory, library paths, or a named module via `--module`.
