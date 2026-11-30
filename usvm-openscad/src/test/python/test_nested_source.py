@@ -59,11 +59,25 @@ m(3);
             "confirmed",
         )
 
-    def test_recursive_deferred_children_have_explicit_result(self):
+    def test_recursive_deferred_children_capture_the_defining_activations(self):
         self.check(
-            "module m() { module inner(n) { if(n>0) inner(n-1) children(); else children(); }"
-            "inner(2) cube(); } m();",
-            "unsupported",
+            """
+module outer(p) {
+    module rec(n) {
+        function count() = $children;
+        assert(count() == (n == 2 ? 3 : 1));
+        if (n > 0) rec(n-1) let($v=$v+n) children(n == 2 ? [2,0,2] : 0);
+        else let($v=10) children();
+    }
+    rec(2) {
+        assert(p == 7 && $v == 13) echo("first");
+        assert(false);
+        assert(p == 7 && $v == 13) echo("third");
+    }
+}
+outer(7);
+""",
+            "no_violation",
         )
 
     def test_reentrant_block_restores_outer_slots(self):

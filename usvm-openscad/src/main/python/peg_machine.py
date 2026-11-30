@@ -844,7 +844,6 @@ class SourceMachine:
         self.pending_lambdas = {}
         self.expressions = []
         self.local_declarations = {}
-        self.inlining = set()
         self.serial = 0
 
     def fresh(self, name):
@@ -969,7 +968,7 @@ class SourceMachine:
         finally:
             self.initializing.remove(scope.path)
 
-    def call(self, caller, target, kind, name, args, local_key=None):
+    def call(self, caller, target, kind, name, args, local_key=None, children=None):
         if local_key is None:
             span = target.symbols[kind, name]
             node = self.project.node(span)
@@ -980,6 +979,12 @@ class SourceMachine:
         args, extras = self.user_arguments(args, node.parameters, caller, target)
         if args is None:
             return ["unsupported", "Extended argument binding with special parameters"]
+        if children is not None:
+            if any(label.startswith("$") for label, _ in args):
+                return ["unsupported", "Dynamic argument in a module with children"]
+            if any(param.name.name.startswith("$") for param in node.parameters):
+                return ["unsupported", "Dynamic parameter in a module with children"]
+            args.append(["#children", children])
         # Undeclared ordinary labels introduce lexical names in this body.
         # Specialize by names only, keeping values symbolic and defaults in
         # the original definition scope.
@@ -1026,9 +1031,14 @@ class SourceMachine:
                 entry["params"].append([extra, None])
                 env[extra] = ["var", extra]
             if kind == "module":
-                # Calls carrying children are specialized at their call site.
-                env["$children"] = lit(0)
-                entry["body"] = compiler.group(compiler.block(node.children, env))
+                entry["params"].append(["#children", lit([])])
+                # Internal lexical bindings also survive ordinary calls made by
+                # nested functions that refer to this module's $children.
+                slot = "$" + self.fresh("children")
+                compiler.child_list = ["var", slot]
+                env["$children"] = ["op", "len", compiler.child_list]
+                body = compiler.group(compiler.block(node.children, env))
+                entry["body"] = ["let", [[slot, ["var", "#children"]]], body]
             else:
                 entry["body"] = compiler.expr(node.expr, env)
         return self.functions
@@ -1048,7 +1058,7 @@ class SourceCompiler(Compiler):
         super().__init__(None, span)
         self.machine = machine
         self.scope = scope
-        self.children = []
+        self.child_list = None
         self.local_symbols = {}
 
     def fresh(self, name):
@@ -1216,7 +1226,7 @@ class SourceCompiler(Compiler):
         # sibling or under a same-named loop variable. Private $-slots survive a
         # machine call; let restores the outer frame after a recursive activation.
         compiler = SourceCompiler(self.machine, self.scope, self.span)
-        compiler.children = self.children
+        compiler.child_list = self.child_list
         compiler.local_symbols = self.local_symbols.copy()
         for (kind, name), node in declarations.items():
             compiler.local_symbols[kind, name] = self.fresh(kind + ":" + name)
@@ -1262,23 +1272,31 @@ class SourceCompiler(Compiler):
 
     def selected_children(self, n, env, root_site=None):
         if not n.arguments:
-            return self.root_group(root_site, self.group(["op", "concat", *self.children])) if "$children" in env else lit([])
+            if self.child_list is None:
+                return lit([])
+            child = self.fresh("child")
+            items = ["op", "flatten1", ["for", child, self.child_list, ["invoke", ["var", child], []]]]
+            return self.root_group(root_site, self.group(items))
         if len(n.arguments) != 1 or hasattr(n.arguments[0], "name"):
             return self.fail(n, "Unsupported children selector")
         index = self.fresh("childIndex")
-        # for handles both a single index and a range or vector of indices.
-        selected = lit([])
         value = ["var", index]
-        rounded = self.fresh("truncatedIndex")
-        for i, child in reversed(list(enumerate(self.children))):
-            selected = ["if", ["op", "==", ["var", rounded], lit(i)], child, selected]
         truncate = ["if", ["op", "<", value, lit(0)], ["op", "ceil", value], ["op", "floor", value]]
-        number = ["let", [[rounded, truncate]], selected]
+        number = lit([])
+        if self.child_list is not None:
+            rounded = self.fresh("truncatedIndex")
+            candidate = self.fresh("candidateIndex")
+            item = ["var", candidate]
+            indices = ["op", "range", lit(0), lit(1), ["op", "-", ["op", "len", self.child_list], lit(1)]]
+            child = ["if", ["op", "==", ["var", rounded], item],
+                     ["invoke", ["op", "index", self.child_list, item], []], lit([])]
+            # Keep the selector as a comparison so an interval can prove or refine it.
+            number = ["let", [[rounded, truncate]], ["op", "flatten1", ["for", candidate, indices, child]]]
         select = ["if", ["op", "is_num", value], number, lit([])]
         selector = self.expr(n.arguments[0].expr, env)
         if not self.machine.geometry:
             return ["op", "flatten1", ["for", index, selector, select]]
-        if "$children" not in env:
+        if self.child_list is None:
             return lit([])
         # A numeric selector emits its child directly. Vector and range selectors
         # emit a group, even when every index is out of bounds.
@@ -1291,54 +1309,25 @@ class SourceCompiler(Compiler):
         return ["let", [[key, selector]], ["if", ["op", "is_num", ref], ["let", [[index, ref]], number], compound]]
 
     def with_children(self, n, env, target, nested_key=None):
-        name = n.name.name
-        if nested_key is None:
-            span = target.symbols["module", name]
-            module = self.machine.project.node(span)
-            compiler = SourceCompiler(self.machine, target, span)
-            lexical = {}
-        else:
-            module, definition, lexical = self.machine.local_declarations[nested_key]
-            span = definition.span
-            compiler = SourceCompiler(self.machine, definition.scope, span)
-            compiler.local_symbols = definition.local_symbols
-        key = span.origin, span.start + module.position.start_offset
-        if key in self.machine.inlining:
-            return self.fail(n, "Recursive module calls with deferred children")
-        # Child expressions retain the caller's lexical names. Inlined formal
-        # parameters below get fresh machine names, so they cannot capture them.
         if any(type(child).__name__ in ("FunctionDeclaration", "ModuleDeclaration") for child in n.children):
             return self.fail(n, "Nested callable declarations in deferred child blocks")
         assignments = {child.name.name: child for child in n.children if type(child).__name__ == "Assignment"}
         bindings, child_env = self.bind(assignments.values(), env)
-        compiler.children = [self.module(child, child_env) for child in n.children
-                             if type(child).__name__ not in ("Assignment", "ModularModifierDisable", "CommentLine", "CommentSpan")]
-        self.machine.inlining.add(key)
-        try:
-            args, _ = self.machine.user_arguments(self.arguments(n.arguments, child_env), module.parameters, self.scope, target)
-            if args is None:
-                return self.fail(n, "Extended argument binding with special parameters")
-            captured, supplied = [], {}
-            for label, expr in args:
-                if label.startswith("$"):
-                    return self.fail(n, "Dynamic argument in a module with children")
-                bound = self.fresh(label)
-                captured.append([bound, expr])
-                supplied[label] = ["var", bound]
-            defaults, local = [], lexical | supplied | {"$children": lit(len(compiler.children))}
-            for param in module.parameters:
-                pname = param.name.name
-                if pname.startswith("$"):
-                    return self.fail(n, "Dynamic parameter in a module with children")
-                bound = self.fresh(pname)
-                defaults.append([bound, compiler.expr(param.default, lexical)])
-                local[pname] = supplied.get(pname, ["var", bound])
-            body = ["let", defaults, compiler.group(compiler.block(module.children, local))]
-            if target is not self.scope:
-                body = self.machine.initialize(target, body)
-            return ["let", bindings, enter_module(name, ["let", captured, body])]
-        finally:
-            self.machine.inlining.remove(key)
+        children = ["vec"]
+        for child in n.children:
+            if type(child).__name__ in ("Assignment", "ModularModifierDisable", "CommentLine", "CommentSpan"):
+                continue
+            # Capture the caller's lexical frame now. Invocation uses the special
+            # variables and module stack active at the eventual children() call.
+            key = self.fresh("child")
+            self.machine.functions[key] = {"params": [], "source": self.span.position(child),
+                                           "body": self.module(child, child_env)}
+            children.append(["closure", key])
+        call = self.machine.call(self.scope, target, "module", n.name.name,
+                                 self.arguments(n.arguments, child_env), nested_key, children=children)
+        if call[0] == "unsupported":
+            return self.fail(n, call[1])
+        return ["let", bindings, call] if bindings else call
 
     @staticmethod
     def geom_node(name, args, children):

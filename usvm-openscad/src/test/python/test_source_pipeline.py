@@ -33,6 +33,29 @@ class InstalledPipelineTest(unittest.TestCase):
         self.assertEqual(status, report["status"], report)
         return report
 
+    def test_recursive_children_remain_lazy_and_obey_execution_budgets(self):
+        source = self.write("recursive.scad", """
+depth = 3;
+module first(n) {
+    if (n > 0) second(n) children(1);
+    else children(1);
+}
+module second(n) {
+    first(n-1) {
+        assert(false);
+        children();
+    }
+}
+first(depth) { assert(false); echo(depth); }
+""")
+        args = ("analyze", source, "--inputs", '{"depth":[0,1,3]}', "--observe-echo")
+        report = self.run_cli(0, "observed", *args, "--max-steps", "3000", "--max-call-depth", "30")
+        values = [e["arguments"][0]["value"] for e in report["analysis"]["echoEvents"]]
+        self.assertCountEqual([0, 1, 3], values)
+        for flag, limit in (("--max-call-depth", "4"), ("--max-steps", "50")):
+            with self.subTest(flag=flag):
+                self.run_cli(3, "budget_exhausted", *args, flag, limit)
+
     def test_echo_and_faces_share_the_selected_call_arguments(self):
         source = self.write("observations.scad", """
 module mesh(x) {

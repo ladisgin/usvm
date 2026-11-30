@@ -91,6 +91,19 @@ class GeometryCompilerTest(unittest.TestCase):
     def test_call_to_function_from_local_vector(self):
         self.volume("module part(){p=3; f=[function(x)p+x]; cube(f[0](1));}part();", 64, 64)
 
+    def test_recursive_child_wrappers_preserve_geometry(self):
+        source = """
+        module move(n) {
+            if (n > 0) move(n-1) translate([n,0,0]) children();
+            else children();
+        }
+        union() {
+            move(2) cube(2);
+            translate([4.5,0,0]) cube(2);
+        }
+        """
+        self.volume(source, 14, 14)
+
     def test_nested_module_forwards_child_through_a_sibling(self):
         source = """
         module part(width) {
