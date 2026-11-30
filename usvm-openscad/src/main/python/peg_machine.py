@@ -819,6 +819,25 @@ def enter_module(name, body):
     return ["let", [[stack, pushed], ["$parent_modules", ["op", "len", ["var", stack]]]], body]
 
 
+def user_actuals(parameters, args, library_globals):
+    # Only unnamed actuals advance the positional cursor. OpenSCAD discards
+    # excess and overwritten expressions before evaluating the surviving ones.
+    positions = iter(p.name.name for p in parameters)
+    supplied = {}
+    for label, value in args:
+        name = next(positions, None) if label is None else label
+        if name is not None:
+            supplied[name] = value
+    declared = {p.name.name for p in parameters}
+    extras = sorted(n for n in supplied if n not in declared and not n.startswith("$"))
+    if extras or len(supplied) < len(args):
+        # Supplied specials, formal defaults and imported configuration can
+        # change the dynamic frame in which ordinary actuals are evaluated.
+        if any(n.startswith("$") for n in declared | supplied.keys() | library_globals):
+            return None, extras
+    return supplied, extras
+
+
 class SourceMachine:
     def __init__(self, project, overrides, geometry=False):
         self.project = project
@@ -832,7 +851,7 @@ class SourceMachine:
         self.global_lambdas = {}
         self.pending_lambdas = {}
         self.expressions = []
-        self.nested_modules = {}
+        self.local_declarations = {}
         self.inlining = set()
         self.serial = 0
 
@@ -915,10 +934,26 @@ class SourceMachine:
         finally:
             self.initializing.remove(scope.path)
 
-    def call(self, caller, target, kind, name, args):
-        key = f"{kind}:{target.path}:{name}"
+    def call(self, caller, target, kind, name, args, local_key=None):
+        if local_key is None:
+            span = target.symbols[kind, name]
+            node = self.project.node(span)
+            key = f"{kind}:{target.path}:{name}"
+        else:
+            node, _, _ = self.local_declarations[local_key]
+            key = local_key
+        library_globals = target.globals.keys() if target is not caller else set()
+        supplied, extras = user_actuals(node.parameters, args, library_globals)
+        if supplied is None:
+            return ["unsupported", "Extended argument binding with special parameters"]
+        # Undeclared ordinary labels introduce lexical names in this body.
+        # Specialize by names only, keeping values symbolic and defaults in
+        # the original definition scope.
+        if extras:
+            key += "(" + ",".join(extras) + ")"
+        args = list(supplied.items())
         if key not in self.functions:
-            self.pending[key] = target, kind, name
+            self.pending[key] = target, kind, name, node, local_key, extras
         if target is caller:
             call = ["call", key, args]
             return enter_module(name, call) if kind == "module" else call
@@ -935,18 +970,28 @@ class SourceMachine:
                 key, (compiler, node) = self.pending_lambdas.popitem()
                 compiler.define_closure(key, node, {}, None)
                 continue
-            key, (scope, kind, name) = self.pending.popitem()
-            span = scope.symbols[kind, name]
-            node = self.project.node(span)
-            compiler = SourceCompiler(self, scope, span)
+            key, (scope, kind, name, node, local_key, extras) = self.pending.popitem()
+            lexical = {}
+            if local_key is None:
+                span = scope.symbols[kind, name]
+                compiler = SourceCompiler(self, scope, span)
+            else:
+                _, definition, lexical = self.local_declarations[local_key]
+                span = definition.span
+                compiler = SourceCompiler(self, scope, span)
+                compiler.local_symbols = definition.local_symbols
             entry = self.functions[key] = {"source": span.position(node), "params": []}
             env = {}
             for param in node.parameters:
                 pname = param.name.name
-                entry["params"].append([pname, compiler.expr(param.default, {}) if param.default else None])
+                entry["params"].append([pname, compiler.expr(param.default, lexical) if param.default else None])
                 if pname in env:
                     entry["allowRepeatedParameters"] = True
                 env[pname] = ["var", pname]
+            env = lexical | env
+            for extra in extras:
+                entry["params"].append([extra, None])
+                env[extra] = ["var", extra]
             if kind == "module":
                 # Calls carrying children are specialized at their call site.
                 env["$children"] = lit(0)
@@ -1022,7 +1067,7 @@ class SourceCompiler(Compiler):
         name = n.left.name
         local = self.local_symbols.get(("function", name))
         if local is not None:
-            return ["call", local, args]
+            return self.machine.call(self.scope, self.scope, "function", name, args, local)
         target = self.scope.resolve("function", name)
         if target is not None:
             return self.machine.call(self.scope, target, "function", name, args)
@@ -1153,30 +1198,9 @@ class SourceCompiler(Compiler):
             bindings.append([slot, initial])
             closure[name] = ["var", slot]
 
-        # A sibling may instantiate any of these modules before its declaration.
-        # Retain its defining lexical slots for specializing a deferred child call.
         for (kind, name), node in declarations.items():
-            if kind == "module":
-                key = compiler.local_symbols[kind, name]
-                self.machine.nested_modules[key] = node, compiler, closure.copy()
-
-        for (kind, name), node in declarations.items():
-            nested = SourceCompiler(self.machine, self.scope, self.span)
-            nested.local_symbols = compiler.local_symbols
-            local = closure.copy()
-            params = []
-            for param in node.parameters:
-                pname = param.name.name
-                params.append([pname, nested.expr(param.default, closure) if param.default else None])
-                local[pname] = ["var", pname]
-            if kind == "module":
-                local["$children"] = lit(0)
-                body = nested.group(nested.block(node.children, local))
-            else:
-                body = nested.expr(node.expr, local)
-            self.machine.functions[compiler.local_symbols[kind, name]] = {
-                "source": self.span.position(node), "params": params, "body": body,
-            }
+            key = compiler.local_symbols[kind, name]
+            self.machine.local_declarations[key] = node, compiler, closure.copy()
 
         for name, assignment in assignments.items():
             value = compiler.expr(assignment.expr, closure)
@@ -1233,7 +1257,7 @@ class SourceCompiler(Compiler):
             compiler = SourceCompiler(self.machine, target, span)
             lexical = {}
         else:
-            module, definition, lexical = self.machine.nested_modules[nested_key]
+            module, definition, lexical = self.machine.local_declarations[nested_key]
             span = definition.span
             compiler = SourceCompiler(self.machine, definition.scope, span)
             compiler.local_symbols = definition.local_symbols
@@ -1250,22 +1274,18 @@ class SourceCompiler(Compiler):
                              if type(child).__name__ not in ("Assignment", "ModularModifierDisable", "CommentLine", "CommentSpan")]
         self.machine.inlining.add(key)
         try:
-            args = self.arguments(n.arguments, child_env)
-            params = [p.name.name for p in module.parameters]
+            library_globals = target.globals.keys() if target is not self.scope else set()
+            args, _ = user_actuals(module.parameters, self.arguments(n.arguments, child_env), library_globals)
+            if args is None:
+                return self.fail(n, "Extended argument binding with special parameters")
             captured, supplied = [], {}
-            positional = 0
-            for label, expr in args:
-                if label is None:
-                    if positional >= len(params):
-                        return self.fail(n, "Extra argument to " + name)
-                    label = params[positional]
-                    positional += 1
-                if label not in params or label in supplied:
-                    return self.fail(n, "Unsupported argument binding for " + name)
+            for label, expr in args.items():
+                if label.startswith("$"):
+                    return self.fail(n, "Dynamic argument in a module with children")
                 bound = self.fresh(label)
                 captured.append([bound, expr])
                 supplied[label] = ["var", bound]
-            defaults, local = [], lexical | {"$children": lit(len(compiler.children))}
+            defaults, local = [], lexical | supplied | {"$children": lit(len(compiler.children))}
             for param in module.parameters:
                 pname = param.name.name
                 if pname.startswith("$"):
@@ -1391,7 +1411,7 @@ class SourceCompiler(Compiler):
             if local is not None:
                 if n.children:
                     return self.with_children(n, env, self.scope, local)
-                return enter_module(name, ["call", local, self.arguments(n.arguments, env)])
+                return self.machine.call(self.scope, self.scope, "module", name, self.arguments(n.arguments, env), local)
             target = self.scope.resolve("module", name)
             if target is not None:
                 if n.children:

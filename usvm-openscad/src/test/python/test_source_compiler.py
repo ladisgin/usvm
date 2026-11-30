@@ -151,6 +151,52 @@ class SourceCompilerTest(unittest.TestCase):
                          "function g(y)=apply(function(x)y+x, 7); assert(g(v)==7+v); v=0;")
         self.assertEqual("no_violation", self.run_model(src, {"v": [-1, 3]})["status"])
 
+    def test_user_argument_binding_matches_openscad(self):
+        self.write("lib.scad", """
+            extra=25;
+            function values(a=7,b=8,c=extra)=[a,b,c,extra];
+            module check(a=7,b=8,c=extra) {
+                function nested(arg=c)=[arg,extra];
+                assert(nested()==[25,11] && nested(extra=6)==[25,6]);
+                assert([a,b,c,extra]==[2,8,25,11]);
+                children();
+            }
+        """)
+        src = self.write("model.scad", """
+            use <lib.scad>
+            extra=11;
+            assert(values(c=1,2)==[2,8,1,25]);
+            assert(values(1,2,3,assert(false) 0)==[1,2,3,25]);
+            assert(values(1,a=2,extra=undef)==[2,8,25,undef]);
+            check(a=assert(false) 0,2,extra=extra);
+            check(a=assert(false) 0,2,extra=extra) assert(extra==11);
+        """)
+        self.assertEqual("no_violation", self.run_model(src)["status"])
+        native = self.root / "model.echo"
+        subprocess.run(["openscad", "-o", native, src], check=True, timeout=30)
+        self.assertNotIn("ERROR:", native.read_text())
+
+    def test_extended_binding_with_special_actual_is_inconclusive(self):
+        calls = [("b", "b=9,b=$s,$s=8"), ("b", "b=$s,extra=9,$s=8"),
+                 ("b,$s=8", "b=9,b=$s")]
+        for formals, args in calls:
+            with self.subTest(formals=formals, args=args):
+                src = self.write("order.scad", f"$s=3; function f({formals})=b; assert(f({args})==3);")
+                self.assertEqual("unsupported", self.run_model(src)["status"])
+                output = self.root / "order.echo"
+                subprocess.run(["openscad", "-o", output, src], check=True, timeout=30)
+                self.assertIn("ERROR: Assertion", output.read_text())
+
+    def test_extended_binding_with_imported_special(self):
+        self.write("settings.scad", "$s=8; function f(b)=b; module m(b){assert(b==3); children();}")
+        for call in ("assert(f(b=9,b=$s)==3);", "m(b=9,b=$s) cube();"):
+            with self.subTest(call=call):
+                src = self.write("order.scad", "use <settings.scad>\n$s=3;" + call)
+                self.assertEqual("unsupported", self.run_model(src)["status"])
+                output = self.root / "order.echo"
+                subprocess.run(["openscad", "-o", output, src], check=True, timeout=30)
+                self.assertIn("ERROR: Assertion", output.read_text())
+
     def test_dynamic_configuration_and_repeated_formals(self):
         src = self.write("params.scad", "function inner()=$setting; function f(a=3,b=4,a)=a;"
                          "assert(is_undef(inner())); let($setting=6) assert(inner()==6);"
