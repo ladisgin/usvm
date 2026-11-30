@@ -45,6 +45,12 @@ internal fun validateMachineIr(program: JsonObject) {
         require(!choices.isEmpty) { "inputs.$key: empty domain" }
         choices.forEach { literal(it, "inputs.$key") }
     }
+    program["observation"]?.let {
+        require(name(it, "observation") == "polyhedron_faces") { "Unknown machine observation" }
+        require(!program.has("continuousInputs") && inputs.entrySet().all { (_, values) -> values.asJsonArray.size() == 1 }) {
+            "polyhedron_faces requires one finite input configuration"
+        }
+    }
     program["limits"]?.let { value ->
         for ((key, limit) in obj(value, "limits").entrySet()) {
             require(key in setOf("maxSteps", "maxNodes", "maxCallDepth", "maxGeometryEvaluations")) { "limits.$key: unknown budget" }

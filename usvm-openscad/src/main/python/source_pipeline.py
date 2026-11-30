@@ -165,7 +165,10 @@ def make_parser():
     mode.add_argument("--function", metavar="NAME", help="check assertions while evaluating a function")
     mode.add_argument("--module", metavar="NAME", help="check assertions while invoking a module")
     mode.add_argument("--contract", metavar="NAME", help="require a named function to return true")
-    analyze.add_argument("--geometry", metavar="JSON|@FILE", help="check a property of the final rendered geometry")
+    query = analyze.add_mutually_exclusive_group()
+    query.add_argument("--polyhedron-faces", action="store_true",
+                       help="inspect local points and faces of one polyhedron in a single configuration")
+    query.add_argument("--geometry", metavar="JSON|@FILE", help="check a property of the final rendered geometry")
     analyze.add_argument("--geometry-engine", choices=("symbolic", "native"),
                          help="construct symbolic CSG (default), or render each input with OpenSCAD")
     analyze.add_argument("--trig-mode", choices=("point", "interval", "taylor"), default="point",
@@ -342,10 +345,15 @@ def execute(args):
             report["taylorTerms"] = args.taylor_terms if args.taylor_terms is not None else 5
         if args.trig_check:
             report["trigCheck"] = args.trig_check
+    if args.polyhedron_faces and (mode not in ("model", "module") or continuous or
+                                  any(len(values) != 1 for values in domains.values())):
+        raise InputError("--polyhedron-faces requires a model or module and one finite input configuration")
     geometry = None
     if args.max_geometry_evaluations and (args.geometry is None or args.geometry_engine == "native"):
         raise InputError("--max-geometry-evaluations requires symbolic geometry")
-    if args.geometry_engine and args.geometry is None:
+    if args.polyhedron_faces and args.geometry_engine == "native":
+        raise InputError("--polyhedron-faces requires the symbolic geometry engine")
+    if args.geometry_engine and args.geometry is None and not args.polyhedron_faces:
         raise InputError("--geometry-engine requires --geometry")
     if args.geometry is not None:
         from geometry_kernel import validate_query
@@ -359,7 +367,7 @@ def execute(args):
                 raise InputError("--max-call-depth applies to symbolic execution")
             entry = GeometryEntry(source, roots, args.module, domains)
             return enumerate_geometry(report, entry, domains, geometry, args.max_steps or 1_000_000, args.timeout)
-    program = compile_source(source, domains, libraries=roots, geometry=geometry, **target)
+    program = compile_source(source, domains, libraries=roots, geometry=geometry, inspect_faces=args.polyhedron_faces, **target)
     if continuous:
         program["continuousInputs"] = continuous
         if args.trig_mode == "taylor":
@@ -389,9 +397,11 @@ def execute(args):
                 concrete = {"status": "unconfirmed", "reason": str(error)}
         else:
             concrete = replay(source, analysis["inputs"], analysis, libraries=roots, timeout=args.timeout,
-                              final_render=geometry is not None, **target)
+                              final_render=geometry is not None or args.polyhedron_faces, **target)
         report.update(status=concrete["status"], replay=concrete)
         return report, 1 if concrete["status"] == "confirmed" else 3
+    if status == "observed":
+        return report, 0
     if status == "no_violation":
         if geometry is None and mode != "contract" and analysis["metrics"]["assertionChecks"] == 0:
             report.update(status="no_assertions_reached",

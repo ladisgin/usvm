@@ -167,6 +167,7 @@ private class Executor(
     private var completed = BigInteger.ZERO
     private var depthReached = 0
     private var incomplete: Outcome? = null
+    private var observedFaces: JsonObject? = null
     private var candidate: Outcome? = null
     private var alternative: MachineState? = null
 
@@ -189,7 +190,17 @@ private class Executor(
         val goal = requireNotNull(program["goal"]) { "Missing goal" }
         val initial = MachineState(diagrams.constant(true), globals)
         initial.todo.addLast { state ->
-            val falseModel = firstFalse(state, state.pop())
+            val result = state.pop()
+            if (program.has("observation")) {
+                try {
+                    observedFaces = geometry.polyhedronFaces(diagrams.evaluate(result, IntArray(axes.size)))
+                    completed++
+                } catch (e: UnsupportedOperationException) {
+                    stop(state, e.message ?: "Unsupported polyhedron")
+                }
+                return@addLast
+            }
+            val falseModel = firstFalse(state, result)
             if (falseModel != null) {
                 val at = goal.asJsonArray
                 val source = program["source"] ?: when (at[0].text()) {
@@ -214,6 +225,10 @@ private class Executor(
         val outcome = candidate ?: if (!selector.isEmpty()) {
             Outcome("budget_exhausted", "Instruction budget exceeded", selector.peek().source, null)
         } else incomplete ?: Outcome("no_violation", "All input models satisfy the goal", null, null)
+        if (observedFaces != null && outcome.status == "no_violation")
+            return report(Outcome("observed", "Inspected polyhedron arguments", null, null)).apply {
+                add("polyhedron", observedFaces)
+            }
         return report(outcome)
     }
 

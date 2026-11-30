@@ -1417,11 +1417,14 @@ class SourceCompiler(Compiler):
         return super().module(n, env)
 
 
-def compile_source(source, domains, *, libraries=(), function=None, module=None, contract=None, geometry=None):
+def compile_source(source, domains, *, libraries=(), function=None, module=None, contract=None, geometry=None, inspect_faces=False):
     """Build a machine query from an OpenSCAD model or named library entry point."""
     if sum(entry is not None for entry in (function, module, contract)) > 1:
         raise ValueError("Select one function, module, or contract")
-    if geometry is not None and (function is not None or contract is not None):
+    if inspect_faces and geometry is not None:
+        raise ValueError("Select a face observation or a rendered geometry property")
+    build_csg = geometry is not None or inspect_faces
+    if build_csg and (function is not None or contract is not None):
         raise ValueError("Geometry requires a model or module entry point")
     if not isinstance(domains, dict) or any(
         not is_identifier(name) or name.startswith("$")
@@ -1434,8 +1437,10 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
     # Capture command-line inputs in dynamic machine bindings so a formal with
     # the same name cannot shadow an OpenSCAD -D override in another library.
     overrides = {param: "$#input:" + param for param in domains} if name is None else {}
-    machine = SourceMachine(project, overrides, geometry is not None)
+    machine = SourceMachine(project, overrides, build_csg)
     def postcondition(shapes):
+        if inspect_faces:
+            return shapes
         if geometry is None:
             return lit(True)
         return ["op", "geom_check", lit(json.dumps(geometry, allow_nan=False, sort_keys=True)), shapes]
@@ -1467,9 +1472,11 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
             goal = ["let", [["#result", call]], check]
         else:
             goal = ["let", [["#result", call]], postcondition(["var", "#result"])]
-    defaults = SourceCompiler.CONFIG_DEFAULTS | {"$preview": geometry is None}
+    defaults = SourceCompiler.CONFIG_DEFAULTS | {"$preview": not build_csg}
     config = [["$#moduleStack", lit([])], *[[key, lit(value)] for key, value in defaults.items()]]
     program = {"inputs": domains, "functions": machine.definitions(), "goal": ["let", config, goal]}
+    if inspect_faces:
+        program["observation"] = "polyhedron_faces"
     if machine.expressions:
         program["expressions"] = machine.expressions
     if machine.dxf_assets:

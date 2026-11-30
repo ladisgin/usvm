@@ -25,6 +25,29 @@ class GeometryPipelineTest(unittest.TestCase):
         self.assertEqual(status, report["status"], report)
         return report
 
+    def test_polyhedron_faces_before_difference(self):
+        self.model.write_text("""
+module mesh(k=2) {
+    difference() {
+        cube(5);
+        translate([10,0,0]) polyhedron(faces=[[0,2,1]], points=[[0,0,0],[k,0,0],[0,k,0]]);
+    }
+}
+mesh();
+mesh();
+""")
+        args = [self.cli, "analyze", self.model, "--polyhedron-faces"]
+        run = subprocess.run([*args, "--module", "mesh", "--inputs", '{"k":[3]}'],
+                             text=True, capture_output=True, check=True, timeout=90)
+        report = json.loads(run.stdout)
+        self.assertEqual("observed", report["status"])
+        self.assertEqual({"points": [[0,0,0],[3,0,0],[0,3,0]], "faces": [[0,2,1]]},
+                         report["analysis"]["polyhedron"])
+        self.assertEqual(0, report["analysis"]["metrics"]["geometryEvaluations"])
+        ambiguous = subprocess.run(args, text=True, capture_output=True, timeout=90)
+        self.assertEqual(3, ambiguous.returncode)
+        self.assertIn("multiple", json.loads(ambiguous.stdout)["analysis"]["reason"])
+
     def test_original_module_and_material(self):
         self.model.write_text("use <sleeve.scad>\n")
         (self.work / "sleeve.scad").write_text("""
