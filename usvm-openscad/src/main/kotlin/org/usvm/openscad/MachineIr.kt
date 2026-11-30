@@ -45,9 +45,13 @@ internal fun validateMachineIr(program: JsonObject) {
         require(!choices.isEmpty) { "inputs.$key: empty domain" }
         choices.forEach { literal(it, "inputs.$key") }
     }
+    program["observeEcho"]?.let {
+        require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "observeEcho: expected a Boolean" }
+        require(!it.asBoolean || !program.has("continuousInputs")) { "observeEcho requires finite inputs" }
+    }
     program["limits"]?.let { value ->
         for ((key, limit) in obj(value, "limits").entrySet()) {
-            require(key in setOf("maxSteps", "maxNodes", "maxCallDepth", "maxGeometryEvaluations")) { "limits.$key: unknown budget" }
+            require(key in setOf("maxSteps", "maxNodes", "maxCallDepth", "maxGeometryEvaluations", "maxEchoRecords")) { "limits.$key: unknown budget" }
             require(limit.isJsonPrimitive && limit.asJsonPrimitive.isNumber &&
                 limit.asString.toIntOrNull()?.let { it > 0 } == true) { "limits.$key: expected a positive integer" }
         }
@@ -110,10 +114,19 @@ internal fun validateMachineIr(program: JsonObject) {
             "for" -> { arity(3); name(node[1], path); child(2); child(3) }
             "vec" -> for (i in 1 until node.size()) child(i)
             "closure" -> { arity(1); name(node[1], path) }
-            "call", "invoke", "let", "file" -> {
-                arity(2)
-                val isCall = tag == "call" || tag == "invoke"
-                when (tag) { "call" -> name(node[1], path); "invoke" -> child(1); else -> child(2) }
+            "call", "invoke", "let", "file", "echo" -> {
+                arity(if (tag == "echo") 3 else 2)
+                val isCall = tag == "call" || tag == "invoke" || tag == "echo"
+                when (tag) {
+                    "call" -> name(node[1], path)
+                    "invoke" -> child(1)
+                    "echo" -> {
+                        require(program["observeEcho"]?.asBoolean == true) { "$path: echo requires observeEcho" }
+                        obj(node[1], "$path.source")
+                        child(3)
+                    }
+                    else -> child(2)
+                }
                 val entries = array(node[if (isCall) 2 else 1], path)
                 for ((i, entry) in entries.withIndex()) {
                     val pair = array(entry, "$path.$tag[$i]")

@@ -33,6 +33,117 @@ class InstalledPipelineTest(unittest.TestCase):
         self.assertEqual(status, report["status"], report)
         return report
 
+    def test_path_specific_echo_order_and_expression_value(self):
+        library = self.write("echo/lib.scad",
+            'function select(x) = (echo("guard", x) x > 0) ? (echo(positive=x) x+1) : 9;\n')
+        source = self.write("trace.scad", """use <echo/lib.scad>
+x=0;
+module show(x) {
+  if (x >= 0) echo(select(x), result=x*2) echo("child");
+  if (false && (echo("unreachable condition") true)) echo("unreachable module");
+}
+show(x);
+""")
+        report = self.run_cli(0, "observed", "analyze", source, "--observe-echo",
+                              "--inputs", '{"x":[-1,0,2,2]}')
+        records = report["analysis"]["echoEvents"]
+        self.assertFalse(any(e["inputs"]["x"] == -1 for e in records))
+        for index, x in enumerate([-1, 0, 2, 2]):
+            events = [e for e in records if e["choices"] == [index]]
+            expected = []
+            if x >= 0:
+                expected.append((library, 1, 23, [(None, "guard"), (None, x)]))
+                if x > 0:
+                    expected.append((library, 1, 50, [("positive", x)]))
+                expected.extend([(source, 4, 15, [(None, x+1 if x > 0 else 9), ("result", x*2)]),
+                                 (source, 4, 43, [(None, "child")])])
+            actual = [(Path(e["source"]["origin"]), e["source"]["line"], e["source"]["column"],
+                       [(a["name"], a["value"]) for a in e["arguments"]]) for e in events]
+            self.assertEqual(expected, actual)
+            self.assertTrue(all(e["inputs"] == {"x": x} for e in events))
+            for event in events:
+                loc = event["source"]
+                self.assertTrue(Path(loc["origin"]).read_text()[loc["startOffset"]:loc["endOffset"]].startswith("echo("))
+            native = subprocess.run(["openscad", "-D", f"x={x}", "-o", self.cwd / "trace.echo", source],
+                                    capture_output=True, check=True)
+            lines = (self.cwd / "trace.echo").read_text().splitlines()
+            expected_lines = []
+            if x >= 0:
+                expected_lines.append(f'ECHO: "guard", {x}')
+                if x > 0:
+                    expected_lines.append(f"ECHO: positive = {x}")
+                expected_lines.extend([f"ECHO: {x+1 if x > 0 else 9}, result = {x*2}", 'ECHO: "child"'])
+            self.assertEqual(expected_lines, lines, native.stderr)
+
+    def test_echo_arguments_run_once_and_budget_preserves_prefix(self):
+        source = self.write("args.scad", """function mark(x) = echo(x) x;
+echo(mark(1), v=mark(2), v=undef) echo();
+""")
+        report = self.run_cli(0, "observed", "analyze", source, "--observe-echo")
+        args = [[(a["name"], a["value"]) for a in e["arguments"]] for e in report["analysis"]["echoEvents"]]
+        self.assertEqual([[(None, 1)], [(None, 2)], [(None, 1), ("v", 2), ("v", None)], []], args)
+        limited = self.run_cli(3, "budget_exhausted", "analyze", source, "--observe-echo", "--max-echo-records", "2")
+        self.assertEqual(report["analysis"]["echoEvents"][:2], limited["analysis"]["echoEvents"])
+        default = self.run_cli(3, "no_assertions_reached", "analyze", source)
+        self.assertNotIn("echoEvents", default["analysis"])
+
+    def test_echo_matches_native_binding_and_ignored_operands(self):
+        source = self.write("binding-order.scad", """function id(a,b)=a;
+function mk()=function() echo("closure") 1;
+q=id(mk(),mk());
+echo(q());
+module m(x=42) { function inner(z)=z; echo(inner(echo("inner") x)); }
+m(echo("actual") 3);
+g=function(x) x;
+echo(g(echo("invoke") 4));
+echo(search(string_or_vector=echo("s") [1], match_value=echo("v") 1));
+hull(echo("unused hull operand") 2) echo("child");
+cube(1, false, echo("unused cube operand") 3);
+union(echo("unused union operand") 1) echo("union child");
+""")
+        report = self.run_cli(0, "observed", "analyze", source, "--observe-echo")
+        values = [e["arguments"][0]["value"] for e in report["analysis"]["echoEvents"]]
+        self.assertEqual(["closure", 1, "actual", "inner", 3, "invoke", 4, "s", "v", [[]], "child", "union child"], values)
+        native = self.cwd / "bindings.echo"
+        subprocess.run(["openscad", "-o", native, source], check=True)
+        lines = [line.removeprefix("ECHO: ") for line in native.read_text().splitlines() if line.startswith("ECHO: ")]
+        self.assertEqual(values, [json.loads(line) for line in lines])
+
+    def test_echo_special_and_discarded_actuals(self):
+        source = self.write("actuals.scad", """function f(x)=x;
+cube(echo($fn) 1, $fn=42);
+cube($fn=41, size=echo($fn) 1);
+echo(f(echo($fn) $fn, $fn=48));
+echo(f($fn, $fn=49));
+echo(f(x=echo("shadowed") 1, x=2));
+echo(f(1, echo("excess") 2));
+g=function(x) x;
+echo(g(3, echo("unused") 4));
+""")
+        report = self.run_cli(0, "observed", "analyze", source, "--observe-echo")
+        values = [e["arguments"][0]["value"] for e in report["analysis"]["echoEvents"]]
+        self.assertEqual([42, 0, 48, 48, 49, 2, 1, 3], values)
+        native = self.cwd / "actuals.echo"
+        subprocess.run(["openscad", "-o", native, source], check=True)
+        self.assertEqual(values, [json.loads(line[6:]) for line in native.read_text().splitlines()
+                                  if line.startswith("ECHO: ")])
+
+    def test_echo_with_computed_actual_and_special_formal_is_inconclusive(self):
+        for definition in ('function f($fn=17,x)=x; echo(f(x=$fn));',
+                           'g=function(x,$p) x; echo(g(echo($p) $p,42));'):
+            source = self.write("special-formal.scad", definition)
+            report = self.run_cli(3, "unsupported", "analyze", source, "--observe-echo")
+            self.assertIn("special formal", report["analysis"]["reason"])
+            self.assertEqual([], report["analysis"]["echoEvents"])
+
+    def test_echo_in_unordered_call_bindings_is_inconclusive(self):
+        source = self.write("bindings.scad", """function f(a,b) = a+b;
+echo(f(echo("first") 1, echo("second") 2));
+""")
+        report = self.run_cli(3, "unsupported", "analyze", source, "--observe-echo")
+        self.assertIn("binding order", report["analysis"]["reason"])
+        self.assertEqual([], report["analysis"]["echoEvents"])
+
     def test_positional_for_iterators(self):
         source = self.write("iterators.scad", """
 iterator = 42;

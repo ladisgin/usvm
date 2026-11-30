@@ -159,6 +159,8 @@ private class Executor(
         require(values.isJsonArray && !values.asJsonArray.isEmpty) { "Expected nonempty choices for $name" }
         InputAxis(name, values.asJsonArray)
     }
+    private val echoEvents = if (program["observeEcho"]?.asBoolean == true) JsonArray() else null
+    private val maxEchoRecords = limit("maxEchoRecords", 10_000)
     private val globals = mutableMapOf<String, SymbolicValue>()
     private lateinit var diagrams: DecisionDiagrams
     private var steps = 0
@@ -237,6 +239,7 @@ private class Executor(
                 }
             })
         }
+        echoEvents?.let { add("echoEvents", it) }
         add("metrics", JsonObject().apply {
             addProperty("geometryNodes", geometry.nodeCount)
             addProperty("geometryEvaluations", geometry.evaluations)
@@ -353,6 +356,12 @@ private class Executor(
                 state.todo.addLast { branch(it, it.pop(), eval(node[2]), eval(node[3])) }
                 state.todo.addLast(eval(node[1]))
             }
+            "echo" -> {
+                val args = node[2].asJsonArray.map { it.asJsonArray }
+                state.todo.addLast(eval(node[3]))
+                state.todo.addLast { recordEcho(it, node[1], args) }
+                for (arg in args.asReversed()) state.todo.addLast(eval(arg[1]))
+            }
             "assert" -> {
                 state.todo.addLast { s ->
                     assertionChecks++
@@ -432,6 +441,35 @@ private class Executor(
         }
     }
 
+    private fun recordEcho(state: MachineState, source: JsonElement, args: List<JsonArray>) {
+        if ("$#echoBindingOrder" in state.env) {
+            state.source = source
+            return stop(state, "Echo in arguments with unspecified binding order")
+        }
+        val events = requireNotNull(echoEvents)
+        val values = lift(state, state.pop(args.size)) { leaves ->
+            JsonArray().apply {
+                for ((i, value) in leaves.withIndex()) add(JsonObject().apply {
+                    add("name", args[i][0])
+                    add("value", ValueOperations.echoValue(value))
+                })
+            }
+        }
+        if (diagrams.cardinality(state.path) > (maxEchoRecords - events.size()).toBigInteger()) {
+            throw DiagramBudgetExceeded("Echo output exceeds $maxEchoRecords event/input records")
+        }
+        diagrams.forEachModel(state.path) { model ->
+            events.add(JsonObject().apply {
+                add("inputs", JsonObject().apply {
+                    for ((i, axis) in axes.withIndex()) add(axis.name, axis.choices[model[i]])
+                })
+                add("choices", JsonArray().apply { model.forEach { add(it) } })
+                add("source", source)
+                add("arguments", diagrams.evaluate(values, model) as JsonArray)
+            })
+        }
+    }
+
     private fun conditionalLoop(node: JsonArray, acc: SymbolicValue): Action = { state ->
         state.todo.addLast { s ->
             branch(s, s.pop(), { live ->
@@ -476,10 +514,31 @@ private class Executor(
         val matches = lift(state, listOf(target)) { it.single() == representative }
         branch(state, matches, { live ->
             if (representative is FunctionValue) {
-                val labels = args.map { if (it[0].isJsonNull) null else it[0].text() }
+                val fn = functions[representative.key]?.asJsonObject
+                val actuals = if (echoEvents == null || fn == null) args else {
+                    val formals = fn.getAsJsonArray("params").map { it.asJsonArray[0].text() }
+                    val positional = formals.iterator()
+                    val retained = linkedMapOf<String, JsonArray>()
+                    for (arg in args) {
+                        val label = if (!arg[0].isJsonNull) arg[0].text() else if (positional.hasNext()) positional.next() else continue
+                        retained.remove(label)
+                        retained[label] = JsonArray().apply { add(label); add(arg[1]) }
+                    }
+                    if (formals.any { it.startsWith('$') } && retained.values.any { it[1].asJsonArray[0].text() != "lit" }) {
+                        stop(live, "Computed argument with a special formal during echo observation")
+                        return@branch
+                    }
+                    retained.values.toList()
+                }
+                val labels = actuals.map { if (it[0].isJsonNull) null else it[0].text() }
                 live.todo.addLast { call(it, representative.key, labels, representative.captured +
                         (representative.key to diagrams.constant(representative))) }
-                for (arg in args.asReversed()) live.todo.addLast(eval(arg[1]))
+                if (echoEvents != null && fn?.get("effectfulDefaults")?.asBoolean == true) {
+                    val outer = live.env
+                    live.env = outer + ("$#echoBindingOrder" to diagrams.constant(true))
+                    live.todo.addLast { it.env = outer }
+                }
+                for (arg in actuals.asReversed()) live.todo.addLast(eval(arg[1]))
             } else stop(live, "Invocation of a value without a function body")
         }, { other -> other.todo.addLast(invokeClosure(target, args)) })
     }
@@ -504,7 +563,7 @@ private class Executor(
         val oldSource = state.source
         // A closure retains lexical slots of its defining activation. User
         // special variables and the module call stack belong to the caller.
-        val lexical = captures.filterKeys { !it.startsWith('$') || it.startsWith("$#") && it != "$#moduleStack" }
+        val lexical = captures.filterKeys { !it.startsWith('$') || it.startsWith("$#") && it != "$#moduleStack" && it != "$#echoBindingOrder" }
         state.env = globals + caller.filterKeys { it.startsWith('$') } + lexical
         state.source = fn["source"] ?: oldSource
         state.depth++

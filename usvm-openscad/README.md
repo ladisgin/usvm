@@ -64,6 +64,18 @@ An input JSON object maps names to nonempty arrays of choices (including vectors
 
 The source pipeline checks assertions and Boolean functions over the machine’s finite value/operation profile. Supply a geometry property to check the rendered part. Set `--max-steps`, `--max-nodes`, `--max-call-depth` and `--timeout` to bound search and replay. Run `./gradlew :usvm-openscad:test :usvm-openscad:sourceTest` for machine, frontend and source-to-native integration tests.
 
+### Observing echo
+
+```sh
+"$cli" analyze model.scad --observe-echo --inputs '{"x":[0,1]}'
+```
+
+For finite inputs, `analysis.echoEvents` records each reached expression or module `echo` after evaluating its arguments and before evaluating its expression body or module children. Each record contains the source file, one-based line and column, source offsets, and the arguments in source order with a nullable name and a typed value. JSON null denotes `undef`, an object with `range` gives the three range components, and an object with `number` represents a nonfinite number. Observing a function value is unsupported.
+
+Filter the array by `inputs` for one configuration's execution order. The `choices` array gives zero-based indices in input declaration order, distinguishing repeated domain entries. The default budget is 10000 event/input pairs. Set `--max-echo-records` to change it. A completed observation without an assertion or contract returns `observed` (exit 0), including an empty trace. When checking a property the usual property status applies. An early stop can leave a partial trace. A subprocess timeout can leave no trace.
+
+The source compiler reports an unsupported observation if an event occurs in a supplied argument where other parameter bindings can affect evaluation order. Calls combining computed arguments with multiple special bindings or a computed special binding can also report unsupported. For a function or module declaring a special formal parameter, the observation profile supports literal supplied arguments. OpenSCAD 2021.01 uses an unordered map during argument binding for ordinary user calls. The arguments of `echo` itself are evaluated in source order.
+
 ## Running the symbolic machine
 
 Build with `./gradlew :usvm-openscad:installDist`. The `machine` subcommand reads a JSON program and checks its goal across finite input domains:
