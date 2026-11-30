@@ -3,6 +3,7 @@ package org.usvm.openscad
 import org.usvm.approximation.RealInterval
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
@@ -32,6 +33,29 @@ class IntervalGeometryTest {
         }
         assertTrue(kernel.check(listOf(group(group(good)), body)))
         assertEquals(0, kernel.evaluations)
+    }
+
+    @Test
+    fun intervalBoundsRequireTheWholeRangeToMeetTheTarget() {
+        val goal = IntervalGeometryCheck.ZBounds(null, 4.0, 0.5)
+        val min = RealInterval(-10.0, 0.0)
+        assertTrue(goal.check(min to RealInterval(3.5, 4.5)))
+        assertFalse(goal.check(min to RealInterval(2.5, 3.0)))
+        assertFailsWith<IntervalRefinement> { goal.check(min to RealInterval(4.25, 4.75)) }
+        assertFailsWith<IntervalRefinement> { goal.check(min to RealInterval(3.0, 5.0)) }
+    }
+
+    @Test
+    fun boundsAndTheirPointCandidatesStayAnalyticalInContinuousSearch() {
+        val engine = GeometryExecution(64, 1, continuousSearch = true) { _, _ -> error("unexpected renderer call") }
+        fun body(height: Any) = engine.node(listOf("cube", listOf("size"), listOf(listOf(2, 2, height)), emptyList<Any>()))
+        val good = """{"kind":"bounds","min":[null,null,0],"max":[null,null,10],"tolerance":0.1}"""
+        val query = """{"kind":"all","checks":[$good,$good]}"""
+        assertTrue(engine.check(listOf(query, body(RealInterval(9.99, 10.01)))))
+        assertFalse(engine.check(listOf(good, body(9.0))))
+        assertFailsWith<IntervalRefinement> { engine.check(listOf(good, body(RealInterval(8.0, 12.0)))) }
+        assertEquals(3, engine.boundsChecks)
+        assertEquals(0, engine.evaluations)
     }
 
     @Test

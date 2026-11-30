@@ -38,6 +38,7 @@ internal class GeometryExecution(
     private val maxNodes: Int,
     private val maxEvaluations: Int,
     private val assets: Map<String, ByteArray> = emptyMap(),
+    private val continuousSearch: Boolean = false,
     private val measure: (String, String) -> Boolean = { source, contract -> measureGeometry(source, contract, assets) },
 ) {
     private data class Root(val site: String, val handle: Int, val continuous: Boolean, val conflict: Boolean = false) {
@@ -62,6 +63,8 @@ internal class GeometryExecution(
     var evaluations = 0
         private set
     var boxChecks = 0
+        private set
+    var boundsChecks = 0
         private set
     var sectionEvaluations = 0
         private set
@@ -89,7 +92,7 @@ internal class GeometryExecution(
         if (name !in operators) unsupportedGeometry("Unsupported CSG operator: $name")
         val labels = vector(operands[1])
         fun boundedArgument(value: Any?): Any? = when (value) {
-            is AffineValue -> value.enclose(requireNotNull(facts), value.bounds)
+            is AffineValue -> value.copy(bounds = value.enclose(requireNotNull(facts), value.bounds))
             is List<*> -> value.map(::boundedArgument)
             else -> value
         }
@@ -175,7 +178,19 @@ internal class GeometryExecution(
         val contract = operands[0] as? String ?: unsupportedGeometry("Expected a geometry query string")
         val query = Query(contract, selectedRoots(operands[1]))
         results[query]?.let { cacheHits++; return it }
-        if (query.roots.any { it.continuous }) {
+        val hasIntervals = query.roots.any { it.continuous }
+        val checks = when {
+            hasIntervals -> intervalGeometryChecks(contract)
+            // A concrete candidate in a continuous Z-bound search must use the same analytical
+            // predicate as its enclosing box. Other concrete contracts retain the native kernel.
+            continuousSearch -> try {
+                intervalGeometryChecks(contract).takeIf { list -> list.all { it is IntervalGeometryCheck.ZBounds } }
+            } catch (_: UnsupportedOperationException) {
+                null
+            }
+            else -> null
+        }
+        if (checks != null) {
             boxChecks++
             var visits = 0
             fun classify(shape: Shape, box: GeometryBox, depth: Int): BoxRelation {
@@ -188,12 +203,28 @@ internal class GeometryExecution(
                     classify(node.children[index], probe, depth + 1)
                 }
             }
-            val passed = checkGeometryBoxes(contract) { box ->
-                unionRelations(query.roots.map { classify(it, box, 1) })
+            val extrema by lazy {
+                fun tree(shape: Shape, depth: Int): BoundsNode {
+                    if (++visits > maxNodes || depth > 128) throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
+                    val node = nodes[shape.handle]
+                    return BoundsNode(node.operator, node.labels, node.values, node.children.map { tree(it, depth + 1) })
+                }
+                val roots = query.roots.map { tree(it, 1) }
+                boundsChecks++
+                solidZBounds(roots) ?: symbolicZBounds(roots) ?: throw IntervalRefinement("Cannot enclose attained Z bounds on this parameter box")
             }
-            if (!passed) throw IntervalRefinement("Box relation requires subdivision or a concrete geometry observation")
-            results[query] = true
-            return true
+            val passed = checks.all { check ->
+                when (check) {
+                    is IntervalGeometryCheck.ZBounds -> check.check(extrema)
+                    is IntervalGeometryCheck.Probe -> {
+                        if (unionRelations(query.roots.map { classify(it, check.box, 1) }) != check.required)
+                            throw IntervalRefinement("Box relation requires subdivision or a concrete geometry observation")
+                        true
+                    }
+                }
+            }
+            results[query] = passed
+            return passed
         }
         val source = render(query.roots)
         val passed = observe(source, contract)

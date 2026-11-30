@@ -1,0 +1,271 @@
+package org.usvm.openscad
+
+import org.usvm.approximation.RealInterval
+import java.math.BigDecimal
+import kotlin.math.abs
+
+internal data class BoundsNode(
+    val operator: String, val labels: List<*>, val values: List<*>, val children: List<BoundsNode>,
+)
+
+// Set inclusion in the profile plane. Inner rectangles hold for every parameter
+// assignment; outer rectangles cover every possible result. All sets are regular
+// closed (an edge or a point alone does not generate a solid of revolution).
+private data class Rect(val left: Double, val bottom: Double, val right: Double, val top: Double) {
+    val solid get() = left < right && bottom < top
+    fun clip(b: Rect) = Rect(maxOf(left, b.left), maxOf(bottom, b.bottom), minOf(right, b.right), minOf(top, b.top))
+    fun minus(b: Rect): List<Rect> {
+        val cut = clip(b)
+        if (!cut.solid) return listOf(this)
+        return listOf(Rect(left, bottom, cut.left, top), Rect(cut.right, bottom, right, top),
+            Rect(cut.left, bottom, cut.right, cut.bottom), Rect(cut.left, cut.top, cut.right, top)).filter { it.solid }
+    }
+    fun inset(d: Double) = Rect(left + d, bottom + d, right - d, top - d)
+}
+
+private const val profileWorkLimit = 256
+private const val profileCoordinateLimit = 512.0
+// 2021.01 planar booleans/offsets use a Clipper grid, then rotate_extrude
+// sends vertices through float32. This guard exceeds a grid cell and two
+// float32 ulps throughout the admitted range. Apply it at the geometry
+// operation that introduces rounding, not only at the end of a CSG chain.
+private const val profileSlack = 1.0 / 8192
+private val fragmentLabels = setOf("\$fn", "\$fa", "\$fs")
+private class NoProfileProof : RuntimeException(null, null, false, false)
+private fun unknown(): Nothing = throw NoProfileProof()
+private fun bounded(x: Double): Double = x.takeIf { abs(it) <= profileCoordinateLimit } ?: unknown()
+private fun domain(x: Any?): RealInterval {
+    val v = intervalBoundsOrNull(x) ?: (x as? Number)?.toDouble()?.let { d ->
+        bounded(d)
+        RealInterval(d, d)
+    } ?: unknown()
+    bounded(v.lower)
+    bounded(v.upper)
+    return v
+}
+private fun constant(x: Any?): Double = domain(x).let { if (it.lower == it.upper) it.lower else unknown() }
+private fun rects(items: List<Rect>): List<Rect> {
+    if (items.size > profileWorkLimit) unknown()
+    return items.filter { it.solid }
+}
+private data class Cover(val inner: List<Rect>, val outer: List<Rect>) {
+    fun union(b: Cover) = Cover(rects(inner + b.inner), rects(outer + b.outer))
+    private fun intersect(a: List<Rect>, b: List<Rect>): List<Rect> {
+        if (a.size * b.size > profileWorkLimit) unknown()
+        return rects(a.flatMap { first -> b.map(first::clip) })
+    }
+    fun intersection(b: Cover) = Cover(intersect(inner, b.inner), intersect(outer, b.outer))
+    private fun subtract(a: List<Rect>, b: List<Rect>): List<Rect> =
+        b.fold(a) { remaining, cut -> rects(remaining.flatMap { it.minus(cut) }) }
+    fun difference(b: Cover) = Cover(subtract(inner, b.outer), subtract(outer, b.inner))
+    fun hull(): Cover {
+        if (outer.isEmpty()) return this
+        return Cover(inner, listOf(Rect(outer.minOf { it.left }, outer.minOf { it.bottom },
+            outer.maxOf { it.right }, outer.maxOf { it.top })))
+    }
+}
+private val emptyCover = Cover(emptyList(), emptyList())
+
+// A coordinate exactly representable on both the 2D grid and float32 has
+// an exact conversion. Other endpoints get an outward (or inward) allowance.
+private fun guarded(v: Double, direction: Int): Double {
+    bounded(v)
+    if (v * 65536 == Math.rint(v * 65536) && v.toFloat().toDouble() == v) return v
+    return v + direction * profileSlack
+}
+private fun guarded(r: Rect, inward: Boolean): Rect {
+    val d = if (inward) 1 else -1
+    return Rect(guarded(r.left, d), guarded(r.bottom, d), guarded(r.right, -d), guarded(r.top, -d))
+}
+private fun BoundsNode.args(positional: List<String>, extra: Set<String> = emptySet()): Map<String, Any?> {
+    if (labels.size != values.size) unknown()
+    return geometryArguments(labels, values, positional, extra)
+}
+private fun noArgs(n: BoundsNode) {
+    if (n.labels.isNotEmpty() || n.values.isNotEmpty()) unknown()
+}
+private fun vec2(v: Any?, allowZ: Boolean = false): List<Any?> {
+    val v2 = v as? List<*> ?: unknown()
+    if (v2.size != 2 && !(allowZ && v2.size == 3)) unknown()
+    return v2
+}
+
+private fun primitive(n: BoundsNode): Cover {
+    if (n.children.isNotEmpty()) unknown()
+    if (n.operator == "square") {
+        val args = n.args(listOf("size", "center"))
+        val size = args.getOrDefault("size", 1)
+        val dims = if (size is List<*>) vec2(size).map(::domain) else List(2) { domain(size) }
+        val (w, h) = dims
+        val center = args.getOrDefault("center", false) as? Boolean ?: unknown()
+        fun square(x: Double, y: Double) =
+            if (center) Rect(-x / 2, -y / 2, x / 2, y / 2) else Rect(0.0, 0.0, x, y)
+        if (w.lower < 0 || h.lower < 0 || w.upper <= 0 || h.upper <= 0) unknown()
+        return Cover(rects(listOf(guarded(square(w.lower, h.lower), true))),
+            rects(listOf(guarded(square(w.upper, h.upper), false))))
+    }
+    val args = n.args(listOf("points", "paths", "convexity"))
+    if ("paths" in args || "convexity" in args) unknown()
+    val vertices = (args["points"] as? List<*>)?.map { vec2(it).map(::constant) } ?: unknown()
+    if (vertices.size != 4 || vertices.distinct().size != 4) unknown()
+    val xs = vertices.map { it[0] }.distinct().sorted()
+    val ys = vertices.map { it[1] }.distinct().sorted()
+    if (xs.size != 2 || ys.size != 2 || vertices.indices.any { i ->
+            val a = vertices[i]
+            val b = vertices[(i + 1) % 4]
+            a[0] != b[0] && a[1] != b[1]
+        }) unknown()
+    val box = Rect(xs[0], ys[0], xs[1], ys[1])
+    return Cover(rects(listOf(guarded(box, true))), rects(listOf(guarded(box, false))))
+}
+
+private fun transform(n: BoundsNode, src: Cover): Cover {
+    val v = n.args(listOf("v"))["v"]
+    val xy = if (n.operator == "scale" && v !is List<*>) List(2) { constant(v) }
+        else vec2(v, true).map(::constant)
+    var sx = 1.0
+    var sy = 1.0
+    var dx = 0.0
+    var dy = 0.0
+    when (n.operator) {
+        "scale" -> {
+            sx = xy[0]
+            sy = xy[1]
+            if (sx == 0.0 || sy == 0.0) unknown()
+        }
+        "translate" -> {
+            dx = xy[0]
+            dy = xy[1]
+            if (xy.getOrElse(2) { 0.0 } != 0.0) unknown()
+        }
+        "mirror" -> {
+            // Only unit axes are used here: normalizing a tiny nonzero
+            // vector can underflow and make OpenSCAD drop the transform.
+            if (xy.getOrElse(2) { 0.0 } != 0.0 || abs(xy[0]) + abs(xy[1]) != 1.0 ||
+                (xy[0] == 0.0) == (xy[1] == 0.0)) unknown()
+            if (xy[0] != 0.0) sx = -1.0 else sy = -1.0
+        }
+    }
+    fun map(r: Rect, inward: Boolean): Rect {
+        val x1 = r.left * sx + dx
+        val x2 = r.right * sx + dx
+        val y1 = r.bottom * sy + dy
+        val y2 = r.top * sy + dy
+        return guarded(Rect(minOf(x1, x2), minOf(y1, y2), maxOf(x1, x2), maxOf(y1, y2)), inward)
+    }
+    return Cover(rects(src.inner.map { map(it, true) }), rects(src.outer.map { map(it, false) }))
+}
+
+// Recognize a morphological opening of a rectangular profile. Rounding a
+// rectangle leaves both axial middle strips, and cannot grow it. The two
+// offset radii must be opposites for every valuation, not just share bounds.
+private fun offsetRadius(n: BoundsNode): Any? {
+    val args = n.args(listOf("r"), fragmentLabels)
+    checkFragments(args)
+    return args["r"] ?: unknown()
+}
+private fun checkFragments(args: Map<String, Any?>) {
+    val fn = constant(args.getOrDefault("\$fn", 0))
+    if (fn != 0.0 && (fn !in 3.0..256.0 || fn != Math.rint(fn))) unknown()
+    for (key in listOf("\$fa", "\$fs")) if (key in args && constant(args[key]) < 0.01) unknown()
+}
+private fun offset(n: BoundsNode): Cover {
+    val positive = offsetRadius(n)
+    if (n.children.size != 1) unknown()
+    var child = n.children.single()
+    if (domain(positive).let { it.lower == 0.0 && it.upper == 0.0 }) return planar(child)
+    while (child.operator == "union" && child.children.size == 1) {
+        noArgs(child)
+        child = child.children.single()
+    }
+    if (child.operator != "offset" || child.children.size != 1) unknown()
+    val negative = offsetRadius(child)
+    val p = domain(positive)
+    val m = domain(negative)
+    if (p.lower < 0.0 || m.upper > 0.0) unknown()
+    if (p.lower == p.upper && m.lower == m.upper) {
+        if (p.lower != -m.lower) unknown()
+    } else {
+        val a = AffineValue.of(positive) ?: unknown()
+        val b = AffineValue.of(negative) ?: unknown()
+        val sum = a.subtractForm(b.negated())
+        if (sum.coefficients.isNotEmpty() || sum.offset.abs() + sum.error > BigDecimal.valueOf(1e-10)) unknown()
+    }
+    val src = planar(child.children.single())
+    // Restrict this transfer to a single rectangle; unions or holes can make
+    // the erosion empty or disconnected. Require a robust interior core.
+    val inside = src.inner.singleOrNull() ?: unknown()
+    val outside = src.outer.singleOrNull() ?: unknown()
+    val r = p.upper + 4 * profileSlack
+    if (!inside.inset(r).solid) unknown()
+    val strips = listOf(Rect(inside.left + r, inside.bottom, inside.right - r, inside.top),
+        Rect(inside.left, inside.bottom + r, inside.right, inside.top - r))
+    return Cover(rects(strips.map { it.inset(4 * profileSlack) }), listOf(outside.inset(-4 * profileSlack)))
+}
+
+private fun planar(n: BoundsNode): Cover = when (n.operator) {
+    "square", "polygon" -> primitive(n)
+    "offset" -> offset(n)
+    "translate", "scale", "mirror" -> transform(n, n.children.fold(emptyCover) { a, b -> a.union(planar(b)) })
+    "union", "hull", "intersection", "difference" -> {
+        noArgs(n)
+        val children = n.children.map(::planar)
+        when (n.operator) {
+            "union", "hull" -> children.fold(emptyCover, Cover::union).let { if (n.operator == "hull") it.hull() else it }
+            else -> children.reduceOrNull { a, b -> if (n.operator == "intersection") a.intersection(b) else a.difference(b) }
+                ?: emptyCover
+        }
+    }
+    else -> unknown()
+}
+
+// A convex profile with a material witness and an axis segment (or a
+// robust gap to the axis) cannot produce a pinched solid of revolution.
+private fun convex(n: BoundsNode): Boolean = when (n.operator) {
+    "square", "polygon", "hull" -> true
+    "translate", "scale", "mirror", "offset", "union" -> n.children.singleOrNull()?.let(::convex) == true
+    "intersection" -> n.children.isNotEmpty() && n.children.all(::convex)
+    else -> false
+}
+
+private fun revolve(n: BoundsNode): Pair<RealInterval, RealInterval> {
+    if (n.operator == "union") {
+        noArgs(n)
+        return revolve(n.children.singleOrNull() ?: unknown())
+    }
+    if (n.operator != "rotate_extrude") unknown()
+    // In OpenSCAD 2021.01 the leading positional slots are the legacy
+    // DXF file/layer, even when a child profile is present.
+    if (n.labels.any { it == null }) unknown()
+    val args = n.args(listOf("angle", "convexity"), fragmentLabels)
+    checkFragments(args)
+    if (constant(args.getOrDefault("angle", 360)) != 360.0) unknown()
+    if ("convexity" in args && constant(args["convexity"]) < 1.0) unknown()
+    val child = n.children.singleOrNull() ?: unknown()
+    val profile = planar(child)
+    val exactRectangle = profile.inner.size == 1 && profile.inner == profile.outer
+    if (!exactRectangle && !convex(child)) unknown()
+    if (profile.inner.isEmpty() || profile.outer.isEmpty()) unknown()
+    if (profile.outer.minOf { it.left } < 0.0 && profile.outer.maxOf { it.right } > 0.0) unknown()
+    // Reject sub-grid witness slivers. Volume requires positive radial and
+    // axial extent, even when a bound is attained on the axis of revolution.
+    val material = profile.inner.filter {
+        it.right - it.left > 4 * profileSlack && it.top - it.bottom > 4 * profileSlack
+    }
+    if (material.isEmpty()) unknown()
+    val left = profile.outer.minOf { it.left }
+    val right = profile.outer.maxOf { it.right }
+    val separated = left > 4 * profileSlack || right < -4 * profileSlack
+    val axisSegment = material.any { it.left <= 0 && it.right >= 0 }
+    if (!separated && !axisSegment) unknown()
+    return RealInterval(profile.outer.minOf { it.bottom } - profileSlack, material.minOf { it.bottom } + profileSlack) to
+        RealInterval(material.maxOf { it.top } - profileSlack, profile.outer.maxOf { it.top } + profileSlack)
+}
+
+internal fun symbolicZBounds(roots: List<BoundsNode>): Pair<RealInterval, RealInterval>? = try {
+    revolve(BoundsNode("union", emptyList<Any>(), emptyList<Any>(), roots))
+} catch (_: NoProfileProof) {
+    null
+} catch (_: UnsupportedOperationException) {
+    null
+}

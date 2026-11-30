@@ -61,6 +61,14 @@ internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheory
         "is_bool", "is_undef", "is_string", "is_function", "is_list", "len", "concat", "flatten1", "member" ->
             return ValueOperations.apply(op, args)
         "index" -> if (!containsInterval(second)) return ValueOperations.apply(op, args)
+        "min", "max" -> {
+            val operands = (args.singleOrNull() as? List<*>) ?: args
+            val ranges = operands.map { numeric(it, facts) }
+            // Both extrema are monotone in every operand, including correlated operands.
+            // Evaluation only selects an existing value, so no floating-point padding is needed.
+            return if (op == "min") RealInterval(ranges.minOf { it.lower }, ranges.minOf { it.upper })
+            else RealInterval(ranges.maxOf { it.lower }, ranges.maxOf { it.upper })
+        }
     }
 
     fun a() = numeric(first, facts)

@@ -20,6 +20,18 @@ class IntervalMachineTest {
     ).asJsonObject
 
     @Test
+    fun realMinAndMaxEncloseVariableAndConstantProfiles() {
+        for ((op, comparison, other) in listOf(Triple("max", ">=", "[\"lit\",2]"),
+            Triple("min", "<=", "[\"lit\",2]"))) {
+            for (arguments in listOf("$angle,$other", """["vec",$other,$angle]""")) {
+                val report = CorpusMachine.analyze(program("""["op","$comparison",["op","$op",$arguments],$other]"""))
+                assertEquals("no_violation", report["status"].asString, report.toString())
+                assertEquals(0, report["metrics"].asJsonObject["pointsChecked"].asInt)
+            }
+        }
+    }
+
+    @Test
     fun intervalGuardFindsAnInteriorWitnessWithAnIndependentFiniteChoice() {
         val guard = """["if",["var","enabled"],["op","<",$sine,["lit",0.99]],["lit",true]]"""
         val report = CorpusMachine.analyze(program("""["assert",$guard,["lit",true],{"line":5}]"""))

@@ -49,7 +49,7 @@ internal fun analyzeIntervals(
     } ?: 1024
     val limits = program.getAsJsonObject("limits")
     val maxSteps = limits?.get("maxSteps")?.asInt ?: 1_000_000
-    val geometry = GeometryExecution(limits?.get("maxNodes")?.asInt ?: 150_000, limits?.get("maxGeometryEvaluations")?.asInt ?: 512, readDxfAssets(program))
+    val geometry = GeometryExecution(limits?.get("maxNodes")?.asInt ?: 150_000, limits?.get("maxGeometryEvaluations")?.asInt ?: 512, readDxfAssets(program), continuousSearch = true)
 
     var steps = 0
     var forks = 0L
@@ -113,6 +113,7 @@ internal fun analyzeIntervals(
         addProperty("geometryNodes", geometry.nodeCount)
         addProperty("geometryEvaluations", geometry.evaluations)
         addProperty("geometryBoxChecks", geometry.boxChecks)
+        addProperty("geometryBoundsChecks", geometry.boundsChecks)
         addProperty("geometrySectionEvaluations", geometry.sectionEvaluations)
         addProperty("geometryCacheHits", geometry.cacheHits)
         addProperty("finiteCombinations", inputs.entrySet().fold(BigInteger.ONE) { count, (name, values) ->

@@ -176,23 +176,52 @@ internal fun classifyGeometry(
     }
 }
 
+internal sealed interface IntervalGeometryCheck {
+    data class Probe(val box: GeometryBox, val required: BoxRelation) : IntervalGeometryCheck
+    data class ZBounds(val min: Double?, val max: Double?, val tolerance: Double) : IntervalGeometryCheck {
+        /** Each interval encloses the attained extremum for every configuration on this path. */
+        fun check(extrema: Pair<RealInterval, RealInterval>): Boolean {
+            fun agrees(actual: RealInterval, expected: Double?): Boolean? {
+                if (expected == null) return true
+                // Match the binary64 subtraction used by the native bounds predicate. Its absolute
+                // value is monotone on either side of expected, including at a rounded threshold.
+                val loError = abs(actual.lower - expected)
+                val hiError = abs(actual.upper - expected)
+                if (maxOf(loError, hiError) <= tolerance) return true
+                if (expected !in actual.lower..actual.upper && minOf(loError, hiError) > tolerance) return false
+                return null
+            }
+            val low = agrees(extrema.first, min)
+            val high = agrees(extrema.second, max)
+            if (low == false || high == false) return false
+            if (low == null || high == null) throw IntervalRefinement("Z bounds overlap the contract tolerance")
+            return true
+        }
+    }
+}
+
 /** Read the tokens before constructing geometry checks. A JSON object tree would silently
  * discard duplicate keys, changing the contract compared with the native kernel. */
-internal fun checkGeometryBoxes(contract: String, classify: (GeometryBox) -> BoxRelation): Boolean {
-    val probes = mutableListOf<Pair<GeometryBox, BoxRelation>>()
+internal fun intervalGeometryChecks(contract: String): List<IntervalGeometryCheck> {
+    val checks = mutableListOf<IntervalGeometryCheck>()
     val reader = JsonReader(StringReader(contract)).apply { strictness = Strictness.STRICT }
 
     fun expect(token: JsonToken) {
         if (reader.peek() != token) unsupported("invalid geometry query: expected $token")
     }
 
-    fun coordinates(): List<Double> {
+    fun coordinates(): List<Double?> {
         expect(JsonToken.BEGIN_ARRAY)
         reader.beginArray()
         val axes = List(3) {
-            expect(JsonToken.NUMBER)
-            reader.nextString().toDoubleOrNull()?.takeIf { it.isFinite() && abs(it) <= coordinateLimit }
-                ?: unsupported("query coordinate out of range")
+            if (reader.peek() == JsonToken.NULL) {
+                reader.nextNull()
+                null
+            } else {
+                expect(JsonToken.NUMBER)
+                reader.nextString().toDoubleOrNull()?.takeIf { it.isFinite() && abs(it) <= coordinateLimit }
+                    ?: unsupported("query coordinate out of range")
+            }
         }
         expect(JsonToken.END_ARRAY)
         reader.endArray()
@@ -205,8 +234,9 @@ internal fun checkGeometryBoxes(contract: String, classify: (GeometryBox) -> Box
         reader.beginObject()
         val fields = mutableSetOf<String>()
         var kind: String? = null
-        var low = emptyList<Double>()
-        var high = emptyList<Double>()
+        var low = emptyList<Double?>()
+        var high = emptyList<Double?>()
+        var tolerance = 0.0
         while (reader.hasNext()) {
             val key = reader.nextName()
             if (!fields.add(key)) unsupported("duplicate geometry query field $key")
@@ -217,6 +247,11 @@ internal fun checkGeometryBoxes(contract: String, classify: (GeometryBox) -> Box
                 }
                 "min" -> low = coordinates()
                 "max" -> high = coordinates()
+                "tolerance" -> {
+                    expect(JsonToken.NUMBER)
+                    tolerance = reader.nextString().toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
+                        ?: unsupported("expected a nonnegative bounds tolerance")
+                }
                 "checks" -> {
                     expect(JsonToken.BEGIN_ARRAY)
                     reader.beginArray()
@@ -232,6 +267,17 @@ internal fun checkGeometryBoxes(contract: String, classify: (GeometryBox) -> Box
             if (fields != setOf("kind", "checks")) unsupported("invalid compound geometry query")
             return
         }
+        if (kind == "bounds") {
+            if (fields - "tolerance" != setOf("kind", "min", "max") ||
+                low.take(2).any { it != null } || high.take(2).any { it != null }) {
+                unsupported("only 3D Z bounds are supported")
+            }
+            val lo = low[2]
+            val hi = high[2]
+            if ((lo == null && hi == null) || (lo != null && hi != null && lo > hi)) unsupported("invalid Z bounds")
+            checks.add(IntervalGeometryCheck.ZBounds(lo, hi, tolerance))
+            return
+        }
         if (fields != setOf("kind", "min", "max")) unsupported("invalid geometry box query")
         val required = when (kind) {
             "contains_box" -> BoxRelation.INSIDE
@@ -239,10 +285,10 @@ internal fun checkGeometryBoxes(contract: String, classify: (GeometryBox) -> Box
             else -> unsupported("expected disjoint_box, contains_box or all")
         }
         val axes = low.zip(high).map { (a, b) ->
-            if (a >= b) unsupported("probe must have positive side lengths")
+            if (a == null || b == null || a >= b) unsupported("probe must have positive side lengths")
             RealInterval(a, b)
         }
-        probes.add(GeometryBox(axes) to required)
+        checks.add(IntervalGeometryCheck.Probe(GeometryBox(axes), required))
     }
 
     try {
@@ -254,5 +300,5 @@ internal fun checkGeometryBoxes(contract: String, classify: (GeometryBox) -> Box
         unsupported("invalid geometry query JSON")
     }
     // Validate the entire document before any proof, including leaves following a failed check.
-    return probes.all { (box, required) -> classify(box) == required }
+    return checks
 }
