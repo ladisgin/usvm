@@ -118,6 +118,10 @@ Use `--interval-trace N` to inspect the first N box assessments and concrete pro
 
 #### Dependencies between dimensions
 
+Division by a finite constant can retain the affine dependence on the numerator. The enclosure accounts for rounding both the reciprocal used in the affine form and the concrete quotient. Repeated expressions can compare equal when both values result from a single binary64 rounding of the same exact linear form.
+
+Continuous vectors support negation, dot products and rectangular matrix products. The interval evaluator allows both fused and separate multiply-add rounding. For concrete products and norms, the machine checks the rounding mode of the installed OpenSCAD when the two results first differ. A fixed nonzero `ceil` or `floor` result can determine a loop bound over an entire parameter interval. A varying range operand requests subdivision.
+
 Continuous scalar inputs retain their identities through addition, subtraction and multiplication by a constant. The interpreter keeps exact coefficients and an allowance for binary64 rounding at each arithmetic operation. Thus a contract such as `let(outer=hole+2) outer-hole > 1.99` can pass on the initial box for `hole` from 1 to 100. Comparisons of two input variables, or one input and a constant, can fork the current state with an order assumption. Later comparisons and dimension bounds on that path can reuse it. Other expressions, including products of two unknowns, use interval bounds and may require subdivision. The same rules apply with either continuous trig backend.
 
 #### Taylor series bounds
