@@ -1,5 +1,6 @@
 package org.usvm.openscad
 
+import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import org.usvm.approximation.IntervalDecision
 import org.usvm.approximation.IntervalSearch
@@ -47,6 +48,11 @@ internal fun analyzeIntervals(
         require(it.isJsonPrimitive && it.asJsonPrimitive.isNumber) { "intervalMaxBoxes must be a positive integer" }
         requireNotNull(it.asString.toIntOrNull()?.takeIf { count -> count > 0 }) { "intervalMaxBoxes must be a positive integer" }
     } ?: 1024
+    val traceLimit = program["intervalTraceLimit"]?.let {
+        require(it.isJsonPrimitive && it.asJsonPrimitive.isNumber) { "intervalTraceLimit must be a positive integer" }
+        requireNotNull(it.asString.toIntOrNull()?.takeIf { limit -> limit > 0 }) { "intervalTraceLimit must be a positive integer" }
+    } ?: 0
+    val trace = JsonArray()
     val limits = program.getAsJsonObject("limits")
     val maxSteps = limits?.get("maxSteps")?.asInt ?: 1_000_000
     val geometry = GeometryExecution(limits?.get("maxNodes")?.asInt ?: 150_000, limits?.get("maxGeometryEvaluations")?.asInt ?: 512, readDxfAssets(program), continuousSearch = true)
@@ -65,6 +71,19 @@ internal fun analyzeIntervals(
         if (intervalEvaluation) boxes++ else points++
         val report = execute(values, intervalEvaluation, maxSteps - steps, geometry)
         val metrics = report.getAsJsonObject("metrics")
+        if (trace.size() < traceLimit) trace.add(JsonObject().apply {
+            addProperty("kind", if (intervalEvaluation) "box" else "point")
+            add("inputs", JsonObject().apply {
+                for ((name, value) in values) {
+                    if (value is AffineValue) add(name, JsonArray().apply {
+                        add(value.bounds.lower)
+                        add(value.bounds.upper)
+                    }) else addProperty(name, value as Double)
+                }
+            })
+            for (key in listOf("status", "reason", "source")) report[key]?.let { add(key, it) }
+            add("steps", metrics["steps"])
+        })
         steps += metrics["steps"].asInt
         forks += metrics["forks"].asLong
         assertions += metrics["assertionChecks"].asLong
@@ -102,6 +121,7 @@ internal fun analyzeIntervals(
         outcome("budget_exhausted", "Total interval instruction budget exceeded")
     }
 
+    if (traceLimit > 0) result.add("intervalTrace", trace)
     result.add("metrics", JsonObject().apply {
         addProperty("boxesChecked", boxes)
         addProperty("pointsChecked", points)

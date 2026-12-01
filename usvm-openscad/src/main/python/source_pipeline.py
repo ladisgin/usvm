@@ -181,6 +181,8 @@ def make_parser():
                          help="require an external solver to certify forward-trigonometric intervals")
     analyze.add_argument("--interval-max-boxes", type=positive_int,
                          help="maximum number of boxes assessed over continuous inputs")
+    analyze.add_argument("--interval-trace", type=positive_int, metavar="N",
+                         help="report the first N interval assessments and point probes in execution order")
     analyze.add_argument("--inputs", metavar="JSON|@FILE",
                          help='finite choices, e.g. \'{"x":[1,2],"y":{"min":1,"max":10}}\'')
     analyze.add_argument("--max-geometry-evaluations", type=positive_int,
@@ -336,6 +338,8 @@ def execute(args):
         raise InputError("--trig-check requires --trig-mode interval or taylor")
     if args.interval_max_boxes and not continuous:
         raise InputError("--interval-max-boxes requires --trig-mode interval or taylor")
+    if args.interval_trace and not continuous:
+        raise InputError("--interval-trace requires continuous inputs")
     if args.max_echo_records and not args.observe_echo:
         raise InputError("--max-echo-records requires --observe-echo")
     if args.observe_echo and (continuous or args.geometry_engine == "native"):
@@ -384,6 +388,8 @@ def execute(args):
             program["trigCheck"] = args.trig_check
         if args.interval_max_boxes:
             program["intervalMaxBoxes"] = args.interval_max_boxes
+        if args.interval_trace:
+            program["intervalTraceLimit"] = args.interval_trace
     program["limits"] = {key: value for key, value in (("maxSteps", args.max_steps),
                          ("maxGeometryEvaluations", args.max_geometry_evaluations),
                          ("maxEchoRecords", args.max_echo_records), ("maxNodes", args.max_nodes), ("maxCallDepth", args.max_call_depth)) if value is not None}

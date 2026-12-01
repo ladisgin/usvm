@@ -376,7 +376,17 @@ function check(s) = let(x=rands(0,1,2,seed_value=s))
                 "--inputs", '{"a":{"real":[0,90]}}')
         result = self.run_cli(0, "no_violation", *args)
         self.assertGreater(result["analysis"]["metrics"]["boxesChecked"], 1)
-        self.run_cli(3, "budget_exhausted", *args, "--interval-max-boxes", "1")
+        stopped = self.run_cli(3, "budget_exhausted", *args, "--interval-max-boxes", "1")["analysis"]
+        self.assertNotIn("intervalTrace", stopped)
+        traced = self.run_cli(3, "budget_exhausted", *args, "--interval-max-boxes", "1",
+                              "--interval-trace", "2")["analysis"]
+        box, point = traced.pop("intervalTrace")
+        self.assertEqual(stopped, traced)
+        self.assertEqual(("box", {"a": [0, 90]}, "refine"), (box["kind"], box["inputs"], box["status"]))
+        self.assertIn("source", box)
+        self.assertGreater(box["steps"], 0)
+        self.assertEqual("point", point["kind"])
+        self.assertIsInstance(point["inputs"]["a"], (int, float))
 
     def test_taylor_order_changes_the_bound_and_preserves_replay(self):
         source = self.write("check.scad", "function check(a) = sin(a)<0.51;")
@@ -433,6 +443,7 @@ function check(s) = let(x=rands(0,1,2,seed_value=s))
             self.assertEqual([1000000000000000128]*2, report["continuousInputs"]["a"])
         self.run_cli(2, "error", *args, "--trig-check", "cvc5")
         self.run_cli(2, "error", *args, "--interval-max-boxes", "2")
+        self.run_cli(2, "error", *args, "--interval-trace", "2")
 
     def test_project_inspection_and_imports(self):
         source = self.write("project/main.scad", "include <settings.scad>\nuse <sizing.scad>\n")

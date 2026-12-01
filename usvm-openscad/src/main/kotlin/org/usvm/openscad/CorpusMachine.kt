@@ -73,6 +73,9 @@ object CorpusMachine {
         require(!program.has("intervalMaxBoxes") || program.has("continuousInputs")) {
             "intervalMaxBoxes requires continuousInputs"
         }
+        require(!program.has("intervalTraceLimit") || program.has("continuousInputs")) {
+            "intervalTraceLimit requires continuousInputs"
+        }
         if (!program.has("continuousInputs")) return Executor(program).run()
         return analyzeIntervals(program) { values, intervalEvaluation, steps, geometry ->
             Executor(program, values, if (intervalEvaluation) backend else null, steps, geometry).run()
@@ -172,12 +175,13 @@ private class Executor(
     private var observedFaces: JsonObject? = null
     private var candidate: Outcome? = null
     private var alternative: MachineState? = null
+    private var refinementSource: JsonElement? = null
 
     fun run(): JsonObject = try {
         diagrams = DecisionDiagrams(axes.map { it.choices.size() }, maxNodes)
         explore()
     } catch (e: IntervalRefinement) {
-        report(Outcome("refine", e.message ?: "Undecided interval condition", null, null))
+        report(Outcome("refine", e.message ?: "Undecided interval condition", refinementSource, null))
     } catch (e: DiagramBudgetExceeded) {
         report(Outcome("budget_exhausted", e.message ?: "Decision diagram budget exceeded", null, null))
     }
@@ -237,7 +241,12 @@ private class Executor(
     override fun step(state: MachineState): StepResult<MachineState> {
         steps++
         alternative = null
-        state.todo.removeLast().invoke(state)
+        try {
+            state.todo.removeLast().invoke(state)
+        } catch (e: IntervalRefinement) {
+            refinementSource = state.source
+            throw e
+        }
         return StepResult(listOfNotNull(alternative).asSequence(), state.path != diagrams.constant(false))
     }
 
