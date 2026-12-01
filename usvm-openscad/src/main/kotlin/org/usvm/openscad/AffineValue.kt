@@ -12,6 +12,8 @@ internal data class AffineValue(
     val offset: BigDecimal,
     val error: BigDecimal,
     val input: RealInput? = null,
+    // The concrete value is the binary64 rounding of the exact linear form.
+    private val roundedOnce: Boolean = false,
 ) {
     companion object {
         fun input(name: String, bounds: RealInterval): AffineValue {
@@ -39,7 +41,10 @@ internal data class AffineValue(
     }
 
     fun subtractForm(other: AffineValue): AffineValue = copy(coefficients = combine(other, true),
-        offset = offset - other.offset, error = error + other.error, input = null)
+        offset = offset - other.offset, error = error + other.error, input = null, roundedOnce = false)
+
+    fun sameRoundedValue(other: AffineValue): Boolean =
+        roundedOnce && other.roundedOnce && coefficients == other.coefficients && offset.compareTo(other.offset) == 0
 
     fun linear(op: String, other: AffineValue, interval: RealInterval, facts: OrderFacts): Any {
         val form = when (op) {
@@ -50,12 +55,25 @@ internal data class AffineValue(
                 coefficients.isEmpty() && error.signum() == 0 -> other.scaled(offset)
                 else -> return interval
             }
+            "/" -> {
+                if (other.coefficients.isNotEmpty() || other.error.signum() != 0 || other.offset.signum() == 0) return interval
+                val reciprocal = 1.0 / other.offset.toDouble()
+                if (!reciprocal.isFinite()) return interval
+                val q = BigDecimal(reciprocal)
+                val product = scaled(q)
+                // x/c - x*q = (x/c)*(1-c*q). The interval encloses the true
+                // quotient, including when reciprocal rounding is subnormal.
+                val residual = (BigDecimal.ONE - other.offset * q).abs()
+                val maxQuotient = BigDecimal(maxOf(abs(interval.lower), abs(interval.upper)))
+                product.copy(error = product.error + maxQuotient * residual)
+            }
             else -> return interval
         }
         // One full ulp of the outward result bounds each operation's native rounding,
         // including subnormals. Cap symbolic storage and fall back to the interval.
         val roundoff = BigDecimal(Math.ulp(maxOf(abs(interval.lower), abs(interval.upper))))
-        val rounded = form.copy(bounds = interval, error = form.error + roundoff, input = null)
+        val rounded = form.copy(bounds = interval, error = form.error + roundoff, input = null,
+            roundedOnce = form.error.signum() == 0)
         if (rounded.coefficients.size > 32 || (rounded.coefficients.values + rounded.offset + rounded.error).any {
                 it.precision() > 2048 || abs(it.scale()) > 2048
             }) return interval

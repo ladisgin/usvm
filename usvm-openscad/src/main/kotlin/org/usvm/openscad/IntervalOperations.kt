@@ -134,12 +134,13 @@ internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheory
                 second is AffineValue && first is Number && first.toDouble() == -1.0 -> second.negated()
                 else -> linear(a() * b())
             }
-            "/" -> a() / b()
+            "/" -> linear(a() / b())
             "<", "<=", ">", ">=", "==", "!=" -> {
                 compare(op, a(), b())?.let { return it }
                 val left = AffineValue.of(first)
                 val right = AffineValue.of(second)
                 if (left != null && right != null) {
+                    if (left.sameRoundedValue(right)) return op in listOf("==", "<=", ">=")
                     val (lo, hi) = left.subtractForm(right).exactRange(facts)
                     val signs = RealInterval(lo.signum().toDouble(), hi.signum().toDouble())
                     compare(op, signs, RealInterval(0.0, 0.0))?.let { return it }
