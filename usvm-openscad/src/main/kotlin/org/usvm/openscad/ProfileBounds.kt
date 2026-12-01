@@ -3,7 +3,10 @@ package org.usvm.openscad
 import org.usvm.approximation.RealInterval
 import java.math.BigDecimal
 import kotlin.math.abs
+import kotlin.math.asin
+import kotlin.math.atan
 import kotlin.math.hypot
+import kotlin.math.tan
 
 internal data class BoundsNode(
     val operator: String, val labels: List<*>, val values: List<*>, val children: List<BoundsNode>,
@@ -452,38 +455,152 @@ private fun cornerScale(n: BoundsNode, section: AxialSection, upper: Boolean): D
 // A rectangular side notch ending at y=0 and spanning the sloped edge.
 // square is already sanitized and its translation precedes conversion to
 // the Clipper grid. In particular dy + height is checked as binary64.
-private fun sideNotch(n: BoundsNode, section: AxialSection, factor: Double, gap: Double) {
+private data class Notch(val x: Double, val y: Double, val width: Any?, val depth: Double)
+
+private fun notch(n: BoundsNode, reflected: Boolean): Notch {
     val d = n.vector("translate").map(::constant)
-    val mask = n.children.single().ungroup()
+    var mask = n.children.single().ungroup()
+    if (reflected) {
+        val normal = mask.vector("mirror").map(::constant)
+        if (normal[0] != 0.0 || abs(normal[1]) != 1.0) unknown()
+        mask = mask.children.single().ungroup()
+    }
     if (mask.operator != "square" || mask.children.isNotEmpty()) unknown()
     val args = mask.args(listOf("size", "center"))
     if (args.getOrDefault("center", false) != false) unknown()
     val size = vec2(args["size"])
-    val width = domain(size[0])
-    val depth = constant(size[1])
+    return Notch(d[0], d[1], size[0], constant(size[1]))
+}
+
+private fun sideNotch(n: Notch, section: AxialSection, factor: Double, gap: Double) {
+    val width = domain(n.width)
     val leftLower = (1 - factor) * section.base
-    if (d[1] + depth != 0.0 || depth <= gap || depth + gap >= (factor - 1) * section.height ||
-        d[0] >= -gap || d[0] <= leftLower + gap ||
-        d[0] + width.lower <= section.base + gap || d[0] + width.upper >= profileCoordinateLimit ||
+    if (n.y + n.depth != 0.0 || n.depth <= gap || n.depth + gap >= (factor - 1) * section.height ||
+        n.x >= -gap || n.x <= leftLower + gap ||
+        n.x + width.lower <= section.base + gap || n.x + width.upper >= profileCoordinateLimit ||
         // Slope is at most one. Leave positive radial material below the notch.
-        section.base - depth <= gap + factor / profileGridScale
+        section.base - n.depth <= gap + factor / profileGridScale
     ) unknown()
+}
+
+private data class CornerOpening(val radius: Double, val scaled: BoundsNode)
+
+private fun matchedOpening(n: BoundsNode): CornerOpening {
+    if (n.operator != "offset") unknown()
+    val radius = constant(offsetRadius(n))
+    if (radius <= 0 || !onProfileGrid(radius)) unknown()
+    val inset = n.children.singleOrNull()?.ungroup() ?: unknown()
+    if (inset.operator != "offset" || constant(offsetRadius(inset)) != -radius) unknown()
+    val fn = constant(n.args(listOf("r"), fragmentLabels).getOrDefault("\$fn", 0))
+    if (fn !in 8.0..32.0) unknown()
+    return CornerOpening(radius, inset.children.singleOrNull()?.ungroup() ?: unknown())
+}
+
+private fun roundedSupportSlack(section: AxialSection, scale: Double, radius: Double,
+                                bottomCut: Notch, topCut: Notch): Double {
+    val rim = domain(section.rim)
+    val h = section.height
+    val b = section.base
+    val grid = 1.0 / profileGridScale
+    val room = 64 * grid
+    // At slope <= 1/3 a convex trapezoid eroded by r has horizontal ends
+    // shortened by at most (sqrt(1+s²)+s)*r on the sloping side.
+    // Outward round joins retain the endpoints translated by the original
+    // horizontal normals. Their next vertices turn by >= pi/32; this keeps
+    // their height drop r*(1-cos(pi/32)) above the cleaning tolerance.
+    if (radius < 4096 * grid || scale !in 3.0..32.0 || b !in 2.75 * radius..4 * radius ||
+        rim.lower < b + 0.25 * radius || h !in 8 * radius..16 * radius || rim.upper - b > h / 3 ||
+        scale * grid + room >= radius / 16 || h >= 64 || rim.upper >= 64
+    ) unknown()
+    val lip = topCut.y - h
+    if (topCut.depth != radius || lip <= room || lip > radius / 32 ||
+        -topCut.x !in room..radius / 32 || -bottomCut.x !in room..radius / 32 ||
+        bottomCut.depth > radius / 32 || bottomCut.x + domain(bottomCut.width).lower <= b + room
+    ) unknown()
+    // The reflected rectangle must span the moving side even at h+lip.
+    // Subtract symbolic coordinates before taking bounds: the width can be
+    // max(base,rim)+padding. Leave room for both grid conversions.
+    val width = domain(topCut.width)
+    val margin = lip / 3 - topCut.x + room
+    if (topCut.x + width.upper >= profileCoordinateLimit) unknown()
+    if (width.lower - rim.upper <= margin) {
+        val excess = (AffineValue.of(topCut.width) ?: unknown()).subtractForm(AffineValue.of(section.rim) ?: unknown())
+        if (excess.coefficients.isNotEmpty() || excess.offset - excess.error <= BigDecimal(margin)) unknown()
+    }
+
+    // Each notch reaches the exterior. In the central strip the union has
+    // two pairs of tips, at (-e,0)/(-e,-depth) and (-e',h)/(-e',h+lip).
+    // Their short connecting walls are vertical. The edges on either side
+    // extend horizontally to the right, beyond 'arm'. The right-hand path
+    // between the inner tips stays beyond arm: below the rounded corner its
+    // edges have slope dx/dy <= 1/3; at the corner they stay within 2r of
+    // the source edge. Include transform, clipping and offset grid errors.
+    val arm = b - 2.1 * radius - (scale + 64) * grid
+    // A convex four-sided opening with <=32 fragments has <=38 vertices
+    // (sum of exterior turns = 2*pi, nearest-integer step counts, plus four
+    // arc endpoints). The notch adds at most four, and the other notched
+    // trapezoid has eight. Its horizontal edges at scale*h and h+lip
+    // are strictly above the rounded branch (max y=h), so only six can
+    // cross it. Even counting each crossing twice gives 42+8+2*42*6=554.
+    val unionVertices = 560
+    val clipVertices = 9 * unionVertices + 4 // four sides, up to two copies of each crossing
+    // Removing the current radial neighbour can turn a ray from a fixed tip
+    // only by this sine bound. For a triangle with radial sides a,b >= arm,
+    // CleanPolygon's near-collinearity test bounds its doubled area by
+    // 1.415 cells times its longest side (<=a+b). Close-point removal obeys
+    // the same bound. A double removal cannot span a tip: its partner and
+    // all other vertices are more than the cleaning distance away.
+    val perVertex = asin(2 * 1.416 * grid / arm)
+    val unionAngle = unionVertices * perVertex
+    // Exclude a pi reversal of the two exterior rays. Above h+lip the two
+    // isolated maximum-height corners at scale*h guard the upper path.
+    // Any leftward neighbour of the lower exterior ray is at least h-3r
+    // away vertically. Near either lip the other side of the notch is a
+    // wall longer than 64 cells, transverse to the nearly horizontal rays.
+    if (2 * unionAngle >= atan((h - 3 * radius) / (scale * rim.upper + room))) unknown()
+    // The exterior rays start one lip beyond a source cap and can re-enter
+    // it further right. Their intersection with the cap, even after grid
+    // conversion, must be outside this strip adjacent to the axis. The
+    // opposite cap is further than the strip width from either axis tip.
+    val reach = maxOf(-bottomCut.x, -topCut.x) + 2 * grid
+    val exteriorDistance = (minOf(lip, bottomCut.depth) - 3 * grid) / tan(unionAngle) - reach
+    val clipArm = minOf(arm, h / 2, exteriorDistance) - 3 * grid
+    if (clipArm <= room) unknown()
+    // Rounding the clip intersections can perturb both ends of the initial
+    // radial edge. Subsequent removals have the same area bound; here x>=0
+    // precludes a pi reversal. Before either axis endpoint could be removed,
+    // it still has its vertical partner and a radial edge within pi/4.
+    val clipTurn = asin(2 * 1.416 * grid / clipArm)
+    if (unionAngle + (clipVertices + 2) * clipTurn >= Math.PI / 4) unknown()
+    // Each protected ray starts at its exact cap level just left of x=0.
+    // Before the first possible radial vertex it intersects the axis once.
+    // Source clipping rounds this intersection on the vertical grid line;
+    // its horizontal edge cannot introduce an extra near-axis turn since
+    // the ray leaves its cap monotonically. The final axis corners each
+    // have one long vertical side and a radial neighbour to the right.
+    // The final angle budget above keeps both corners transverse during
+    // cleanup, so the hull retains both as material witnesses.
+    return reach * tan(unionAngle) + 3 * grid + profileSlack
 }
 
 // Clip a union of two copies enlarged about opposite ends of the sloped
 // side to their common source, then take its convex hull. This certificate
 // supplies axial supports only; it is not a replacement polygon for use
 // beneath another offset or transform.
-private fun clippedCornerHull(n: BoundsNode): Taper {
+private fun clippedCornerHull(n: BoundsNode): Pair<Taper, Double> {
     val intersection = n.operands("hull", 1).single().operands("intersection", 2)
     val poly = intersection.singleOrNull { it.operator == "polygon" } ?: unknown()
     val section = axialSection(poly)
     val copies = intersection.single { it !== poly }.operands("union", 2)
         .map { it.operands("difference", 2) }
-    val lower = copies.singleOrNull { emptySquareMask(it[1]) } ?: unknown()
+    val sharp = copies.singleOrNull { emptySquareMask(it[1]) }
+    val lower = sharp ?: copies.singleOrNull {
+        it[1].operator == "translate" && it[1].children.singleOrNull()?.ungroup()?.operator == "mirror"
+    } ?: unknown()
     val upper = copies.single { it !== lower }
     val factor = cornerScale(lower[0], section, upper = false)
-    if (cornerScale(upper[0], section, upper = true) != factor) unknown()
+    val opening = if (sharp == null) matchedOpening(upper[0]) else null
+    if (cornerScale(opening?.scaled ?: upper[0], section, upper = true) != factor) unknown()
     val b = section.base
     val t = domain(section.rim)
     val h = section.height
@@ -499,7 +616,12 @@ private fun clippedCornerHull(n: BoundsNode): Taper {
     val product = factor * (t.upper - b)
     val extent = maxOf(b, t.upper, product)
     if (Math.ulp(product) + Math.ulp(extent) >= (factor - 1) * Math.ulp(t.lower)) unknown()
-    sideNotch(upper[1], section, factor, gap)
+    val bottomCut = notch(upper[1], reflected = false)
+    sideNotch(bottomCut, section, factor, gap)
+    if (opening != null) {
+        val slack = roundedSupportSlack(section, factor, opening.radius, bottomCut, notch(lower[1], reflected = true))
+        return section.bounds to slack
+    }
     // The lower right edge coincides on the integer grid with the source
     // edge. At y=0 the upper right edge is cut and rounded to a coordinate
     // no larger than b; at y=h it is no larger than q. Its linear segment
@@ -507,15 +629,14 @@ private fun clippedCornerHull(n: BoundsNode): Taper {
     // a long horizontal union edge from its negative x to b at y=0. The
     // left boundary of the union remains strictly left of the axis up to h.
     // Clipping to the source retains both axial corners and radial caps.
-    return section.bounds
+    return section.bounds to profileSlack
 }
 
 private fun taperedZBounds(n: BoundsNode): Pair<RealInterval, RealInterval> {
-    val shape = if (n.ungroup().operator == "hull") clippedCornerHull(n) else taper(n)
+    val (shape, slack) = if (n.ungroup().operator == "hull") clippedCornerHull(n) else taper(n) to profileSlack
     // This rotation transfer is restricted to a profile meeting the axis.
     if (shape.left != 0.0) unknown()
-    return RealInterval(shape.bottom - profileSlack, shape.bottom + profileSlack) to
-        RealInterval(shape.top - profileSlack, shape.top + profileSlack)
+    return RealInterval(shape.bottom - slack, shape.bottom + slack) to RealInterval(shape.top - slack, shape.top + slack)
 }
 
 private fun revolve(n: BoundsNode): Pair<RealInterval, RealInterval> {

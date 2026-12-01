@@ -110,6 +110,22 @@ class ProfileBoundsTest {
         assertNull(clipped(lowerMask = square(7, 12)))
         assertNull(clipped(upperMask = translate(-0.01, -0.009, square(7, 0.01))))
         assertNull(clipped(upperMask = translate(-0.01, -0.01, square(2, 0.01))))
+
+        // The upper branch opens around the top corner; the lower one has a
+        // separate mirrored notch. Upper-edge dominance may fail by a grid
+        // cell on this family even though the axis remains protected.
+        fun opening(radius: Double, inner: Double = -radius, facets: Int = 32) =
+            shape("offset", "r" to radius, "\$fn" to facets, children = listOf(offset(inner, rim)))
+        fun topNotch(width: Double, upperLip: Double = 0.01, x: Double = -0.01) = translate(x, 12 + upperLip,
+            shape("mirror", "v" to listOf(0, 1), children = listOf(square(width, 1))))
+        val (roundLow, roundHigh) = assertNotNull(clipped(upper = opening(1.0), lowerMask = topNotch(7.0)))
+        assertTrue(roundLow.lower >= -0.001 && roundLow.upper <= 0.001)
+        assertTrue(roundHigh.lower >= 11.999 && roundHigh.upper <= 12.001)
+        assertNull(clipped(upper = opening(1.0, inner = -2.0), lowerMask = topNotch(7.0)))
+        assertNull(clipped(upper = opening(1.0, facets = 128), lowerMask = topNotch(7.0)))
+        assertNull(clipped(upper = opening(1.0), lowerMask = topNotch(5.0)))
+        assertNull(clipped(upper = opening(1.0), lowerMask = topNotch(7.0, 1.0 / 65536)))
+        assertNull(clipped(upper = opening(1.0), lowerMask = topNotch(7.0, 65.0 / 65536, -1.0 / 32)))
     }
 
     @Test
