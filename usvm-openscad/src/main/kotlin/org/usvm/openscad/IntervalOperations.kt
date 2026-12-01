@@ -82,6 +82,13 @@ internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheory
         "min", "max" -> {
             val operands = (args.singleOrNull() as? List<*>) ?: args
             val ranges = operands.map { numeric(it, facts) }
+            // Preserve the identity of a selected continuous operand, e.g.
+            // max(base, rim) in a notch width correlated with the rim.
+            val i = if (op == "min") ranges.indices.minBy { ranges[it].upper }
+                else ranges.indices.maxBy { ranges[it].lower }
+            if (operands[i] is AffineValue && ranges.indices.all { j ->
+                    i == j || if (op == "min") ranges[i].upper < ranges[j].lower else ranges[i].lower > ranges[j].upper
+                }) return operands[i]
             // Both extrema are monotone in every operand, including correlated operands.
             // Evaluation only selects an existing value, so no floating-point padding is needed.
             return if (op == "min") RealInterval(ranges.minOf { it.lower }, ranges.minOf { it.upper })

@@ -65,6 +65,35 @@ class IntervalMachineTest {
     }
 
     @Test
+    fun minAndMaxPreserveADominantInputAndFindWitnessesAcrossAnOverlap() {
+        val reflected = """["op","-",["lit",10],$angle]"""
+        for ((op, far) in listOf("max" to 3, "min" to 7)) {
+            for (vector in listOf(false, true)) {
+                fun selected(other: String): String {
+                    val args = if (vector) """["vec",$angle,$other]""" else "$other,$angle"
+                    return """["op","$op",$args]"""
+                }
+                fun equality(left: String, right: String): JsonObject {
+                    val input = program("""["op","==",$left,$right]""", "[4,6]")
+                    input.addProperty("intervalMaxBoxes", 1)
+                    return CorpusMachine.analyze(input)
+                }
+                val dominant = equality(selected("""["lit",$far]"""), angle)
+                assertEquals("no_violation", dominant["status"].asString, dominant.toString())
+                assertEquals(1, dominant["metrics"].asJsonObject["boxesChecked"].asInt)
+                assertEquals(0, dominant["metrics"].asJsonObject["pointsChecked"].asInt)
+                for (operand in listOf(angle, reflected)) {
+                    val overlap = equality(selected(reflected), operand)
+                    assertEquals("candidate", overlap["status"].asString, overlap.toString())
+                    val x = overlap["inputs"].asJsonObject["angle"].asDouble
+                    val extremum = if (op == "max") maxOf(x, 10 - x) else minOf(x, 10 - x)
+                    assertTrue(extremum != if (operand == angle) x else 10 - x)
+                }
+            }
+        }
+    }
+
+    @Test
     fun intervalGuardFindsAnInteriorWitnessWithAnIndependentFiniteChoice() {
         val guard = """["if",["var","enabled"],["op","<",$sine,["lit",0.99]],["lit",true]]"""
         val report = CorpusMachine.analyze(program("""["assert",$guard,["lit",true],{"line":5}]"""))
