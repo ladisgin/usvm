@@ -201,6 +201,8 @@ A full revolution also supports a single ordered trapezoid supplied directly as 
 
 Another transfer handles two copies of an axial trapezoid enlarged by the same positive integer factor about opposite ends of its sloped edge. The union of the trimmed copies is intersected with the source trapezoid before the convex hull is taken. The lower copy has an empty rectangular subtraction. The upper copy has a rectangular side notch ending at the lower axial level. The checker verifies the shared profile and scale centres, grid alignment, clearance at both caps, and the ordering of the sloped edges after native rounding. These conditions let it establish the attained Z bounds of the full revolution over a range of upper radii.
 
+The trimmed copies can also have a matched pair of inward and outward round offsets on the upper copy and a reflected rectangular notch on the lower copy. The transfer bounds how far a notch edge can turn as OpenSCAD 2021.01 cleans the planar union and its intersection with the source. It checks clearance near the rotation axis at both ends. A narrow notch or excessive accumulated error leaves the bounds unresolved. The supported opening has a constant grid-aligned radius and 8 to 32 facets on the outward offset.
+
 `geometryBoundsChecks` counts analytical evaluations by axis, `pointsChecked` counts concrete parameter probes, and `geometryEvaluations` counts native geometry evaluations during the search. A confirmed witness has a separate native replay on the original program. A region that passes the bounds check covers its full parameter interval.
 
 ### Inspecting a PEG export
