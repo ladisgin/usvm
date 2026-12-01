@@ -174,6 +174,8 @@ private class Executor(
     private var incomplete: Outcome? = null
     private var observedFaces: JsonObject? = null
     private var candidate: Outcome? = null
+    private var needsGeometryReplay = false
+    private var sawOuterBoundsMiss = false
     private var alternative: MachineState? = null
     private var refinementSource: JsonElement? = null
 
@@ -206,8 +208,12 @@ private class Executor(
                 }
                 return@addLast
             }
-            val falseModel = firstFalse(state, result)
+            val predicate = if (sawOuterBoundsMiss) lift(state, listOf(result)) { (value) ->
+                if (value === OuterBoundsMiss) false else value
+            } else result
+            val falseModel = firstFalse(state, predicate)
             if (falseModel != null) {
+                needsGeometryReplay = diagrams.evaluate(result, falseModel) === OuterBoundsMiss
                 val at = goal.asJsonArray
                 val source = program["source"] ?: when (at[0].text()) {
                     "at" -> at[1]
@@ -217,7 +223,10 @@ private class Executor(
                 candidate = Outcome("candidate", "postcondition", source, falseModel)
             } else completed += diagrams.cardinality(state.path)
         }
-        initial.todo.addLast(eval(goal))
+        // A proposed geometry witness can only be consumed as the result of this
+        // concrete probe. Bindings, operands and nested Boolean tests use ordinary evaluation.
+        val concreteProbe = overrides.isNotEmpty() && intervalBackend == null && !program.has("observation")
+        initial.todo.addLast(eval(goal, terminal = concreteProbe))
         val selector = DfsPathSelector<MachineState>()
         selector.add(listOf(initial))
         runSymbolicMachine(
@@ -254,6 +263,7 @@ private class Executor(
         addProperty("status", outcome.status)
         addProperty("reason", outcome.reason)
         outcome.source?.let { add("source", it) }
+        if (needsGeometryReplay) addProperty("candidateBasis", "outer_geometry_bounds")
         outcome.model?.let { model ->
             add("inputs", JsonObject().apply {
                 for ((i, axis) in axes.withIndex()) {
@@ -328,14 +338,16 @@ private class Executor(
         }
     }
 
-    private fun applyOperation(state: MachineState, name: String?, args: List<SymbolicValue>) {
+    private fun applyOperation(state: MachineState, name: String?, args: List<SymbolicValue>, terminal: Boolean = false) {
         try {
             state.stack.addLast(lift(state, args) { values ->
                 when (name) {
                     null -> values
                     "geom_node" -> geometry.node(values, if (intervalBackend != null) state.orderFacts else null)
                     "geom_root" -> geometry.markRoot(values)
-                    "geom_check" -> geometry.check(values)
+                    "geom_check" -> geometry.check(values, proposeCandidate = terminal).also {
+                        if (it === OuterBoundsMiss) sawOuterBoundsMiss = true
+                    }
                     else -> if (intervalBackend != null && values.any(::containsInterval)) {
                         intervalOperation(name, values, intervalBackend, state.orderFacts)
                     } else ValueOperations.apply(name, values)
@@ -344,7 +356,7 @@ private class Executor(
         } catch (split: OrderSplit) {
             // Finite diagram leaves can disagree about which comparison to evaluate.
             // Retry from the same evaluated operands under each exhaustive real-order assumption.
-            val resume: Action = { applyOperation(it, name, args) }
+            val resume: Action = { applyOperation(it, name, args, terminal) }
             alternative = state.fork(state.path).also {
                 it.orderFacts = state.orderFacts.assume(split, false)
                 it.todo.addLast(resume)
@@ -355,10 +367,10 @@ private class Executor(
         }
     }
 
-    private fun eval(expr: JsonElement): Action = { state ->
+    private fun eval(expr: JsonElement, terminal: Boolean = false): Action = { state ->
         val node = expr.asJsonArray
         when (val tag = node[0].text()) {
-            "expr_ref" -> state.todo.addLast(eval(expressions[node[1].asInt]))
+            "expr_ref" -> state.todo.addLast(eval(expressions[node[1].asInt], terminal))
             "lit" -> state.stack.addLast(diagrams.constant(literal(node[1])))
             "dynamic" -> state.stack.addLast(state.env[node[1].text()] ?: diagrams.constant(null))
             "var" -> {
@@ -370,7 +382,7 @@ private class Executor(
                 val old = state.source
                 state.source = node[1]
                 state.todo.addLast { it.source = old }
-                state.todo.addLast(eval(node[2]))
+                state.todo.addLast(eval(node[2], terminal))
             }
             "unsupported" -> {
                 if (node.size() > 2) state.source = node[2]
@@ -409,7 +421,7 @@ private class Executor(
                     state.env = outer + slots
                 }
                 state.todo.addLast { it.env = outer }
-                state.todo.addLast(eval(node[2]))
+                state.todo.addLast(eval(node[2], terminal))
                 for (binding in bindings.asReversed()) {
                     val name = binding[0].text()
                     val cell = slots[name]
@@ -457,7 +469,7 @@ private class Executor(
                     }
                     state.todo.addLast(eval(args[0]))
                 } else {
-                    state.todo.addLast { s -> applyOperation(s, name, s.pop(args.size)) }
+                    state.todo.addLast { s -> applyOperation(s, name, s.pop(args.size), terminal) }
                     for (arg in args.asReversed()) state.todo.addLast(eval(arg))
                 }
             }

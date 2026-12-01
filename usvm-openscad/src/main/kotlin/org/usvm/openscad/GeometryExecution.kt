@@ -174,7 +174,9 @@ internal class GeometryExecution(
         return Gson().toJsonTree(mapOf("points" to points, "faces" to faces)).asJsonObject
     }
 
-    fun check(operands: List<Any?>): Boolean {
+    fun check(operands: List<Any?>): Boolean = check(operands, proposeCandidate = false) as Boolean
+
+    fun check(operands: List<Any?>, proposeCandidate: Boolean): Any {
         val contract = operands[0] as? String ?: unsupportedGeometry("Expected a geometry query string")
         val query = Query(contract, selectedRoots(operands[1]))
         results[query]?.let { cacheHits++; return it }
@@ -234,8 +236,12 @@ internal class GeometryExecution(
                 val unresolved = failure is IntervalRefinement || failure is UnsupportedOperationException
                 val fixedHorizontal = continuousSearch && !hasIntervals &&
                     checks.any { it is IntervalGeometryCheck.AxisBounds && it.axis != 2 }
-                if (!unresolved || !fixedHorizontal) throw failure
-                observe(render(query.roots), contract)
+                if (!unresolved) throw failure
+                if (fixedHorizontal) observe(render(query.roots), contract)
+                else if (proposeCandidate && continuousSearch && !hasIntervals &&
+                    checks.filterIsInstance<IntervalGeometryCheck.AxisBounds>().any { outsideZEnvelope(roots, it) }
+                ) return OuterBoundsMiss
+                else throw failure
             }
             results[query] = passed
             return passed
