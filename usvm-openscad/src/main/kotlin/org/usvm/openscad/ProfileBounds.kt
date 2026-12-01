@@ -3,6 +3,7 @@ package org.usvm.openscad
 import org.usvm.approximation.RealInterval
 import java.math.BigDecimal
 import kotlin.math.abs
+import kotlin.math.hypot
 
 internal data class BoundsNode(
     val operator: String, val labels: List<*>, val values: List<*>, val children: List<BoundsNode>,
@@ -25,6 +26,7 @@ private data class Rect(val left: Double, val bottom: Double, val right: Double,
 
 private const val profileWorkLimit = 256
 private const val profileCoordinateLimit = 512.0
+private const val profileGridScale = 65536
 // 2021.01 planar booleans/offsets use a Clipper grid, then rotate_extrude
 // sends vertices through float32. This guard exceeds a grid cell and two
 // float32 ulps throughout the admitted range. Apply it at the geometry
@@ -70,9 +72,10 @@ private val emptyCover = Cover(emptyList(), emptyList())
 // an exact conversion. Other endpoints get an outward (or inward) allowance.
 private fun guarded(v: Double, direction: Int): Double {
     bounded(v)
-    if (v * 65536 == Math.rint(v * 65536) && v.toFloat().toDouble() == v) return v
+    if (onProfileGrid(v) && v.toFloat().toDouble() == v) return v
     return v + direction * profileSlack
 }
+private fun onProfileGrid(value: Double) = value * profileGridScale == Math.rint(value * profileGridScale)
 private fun guarded(r: Rect, inward: Boolean): Rect {
     val d = if (inward) 1 else -1
     return Rect(guarded(r.left, d), guarded(r.bottom, d), guarded(r.right, -d), guarded(r.top, -d))
@@ -228,6 +231,47 @@ private fun convex(n: BoundsNode): Boolean = when (n.operator) {
     else -> false
 }
 
+// A single ordered trapezoid with a side on the axis and two horizontal
+// end segments. Its axial levels are fixed; the two widths may vary freely.
+// Keep this proof at the extrusion boundary: clipping or scaling a cleaned
+// contour can remove or magnify features and needs its own numeric transfer.
+private fun taperedZBounds(n: BoundsNode): Pair<RealInterval, RealInterval> {
+    if (n.operator == "union") {
+        noArgs(n)
+        return taperedZBounds(n.children.singleOrNull() ?: unknown())
+    }
+    if (n.operator != "polygon" || n.children.isNotEmpty()) unknown()
+    val args = n.args(listOf("points"))
+    val points = args["points"] as? List<*> ?: unknown()
+    if (points.size != 4) unknown()
+    val vertices = points.map { point ->
+        val (x, y) = vec2(point)
+        domain(x) to constant(y)
+    }
+    fun onAxis(x: RealInterval) = x.lower == 0.0 && x.upper == 0.0
+    val start = vertices.indices.firstOrNull { index ->
+        onAxis(vertices[index].first) && onAxis(vertices[(index + 1) % 4].first)
+    } ?: unknown()
+    val (a, b, c, d) = List(4) { vertices[(start + it) % 4] }
+    if (a.second != d.second || b.second != c.second) unknown()
+    val bottom = minOf(a.second, b.second)
+    val top = maxOf(a.second, b.second)
+    if (!onProfileGrid(bottom) || !onProfileGrid(top)) unknown()
+
+    val height = top - bottom
+    val narrow = minOf(c.first.lower, d.first.lower) - profileSlack
+    val wide = maxOf(c.first.upper, d.first.upper) + profileSlack
+    // After quantizing the radial coordinates, lower-bound the distance
+    // of each vertex from the line through its two neighbours. This also
+    // bounds the adjacent edge lengths. Stay clear of CleanPolygon's
+    // close-point and near-collinearity thresholds (~1.415 grid cells).
+    if (height <= 4 * profileSlack || narrow <= 4 * profileSlack ||
+        height * narrow / hypot(height, wide) <= 4 * profileSlack
+    ) unknown()
+    return RealInterval(bottom - profileSlack, bottom + profileSlack) to
+        RealInterval(top - profileSlack, top + profileSlack)
+}
+
 private fun revolve(n: BoundsNode): Pair<RealInterval, RealInterval> {
     if (n.operator == "union") {
         noArgs(n)
@@ -242,7 +286,14 @@ private fun revolve(n: BoundsNode): Pair<RealInterval, RealInterval> {
     if (constant(args.getOrDefault("angle", 360)) != 360.0) unknown()
     if ("convexity" in args && constant(args["convexity"]) < 1.0) unknown()
     val child = n.children.singleOrNull() ?: unknown()
-    val profile = planar(child)
+    val profile = try {
+        planar(child)
+    } catch (_: NoProfileProof) {
+        // Automatic tessellation uses the larger radius. Too many fragments
+        // can collapse the smaller ring when the 3D mesh is quantized.
+        if (constant(args.getOrDefault("\$fn", 0)) == 0.0) unknown()
+        return taperedZBounds(child)
+    }
     val exactRectangle = profile.inner.size == 1 && profile.inner == profile.outer
     if (!exactRectangle && !convex(child)) unknown()
     if (profile.inner.isEmpty() || profile.outer.isEmpty()) unknown()

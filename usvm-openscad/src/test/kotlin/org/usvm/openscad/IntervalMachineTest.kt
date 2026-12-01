@@ -20,6 +20,20 @@ class IntervalMachineTest {
     ).asJsonObject
 
     @Test
+    fun realInputsAreDistinctFromUndefOnTheWholeDomain() {
+        val undef = """["lit",null]"""
+        for (args in listOf("$angle,$undef", "$undef,$angle")) {
+            val report = CorpusMachine.analyze(program("""["op","!=",$args]"""))
+            assertEquals("no_violation", report["status"].asString, report.toString())
+            val inverse = CorpusMachine.analyze(program("""["op","!",["op","==",$args]]"""))
+            assertEquals("no_violation", inverse["status"].asString, inverse.toString())
+            for (result in listOf(report, inverse)) {
+                assertEquals(0, result["metrics"].asJsonObject["pointsChecked"].asInt)
+            }
+        }
+    }
+
+    @Test
     fun intervalVectorScalingKeepsDivisionOrderAndNestedShape() {
         val x = AffineValue.input("x", org.usvm.approximation.RealInterval(2.0, 3.0))
         val nested = listOf(listOf(6.0), -2.0)

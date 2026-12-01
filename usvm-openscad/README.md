@@ -197,6 +197,8 @@ Use a three-dimensional `bounds` contract, setting coordinates that you wish to 
 
 The analysis encloses the lowest and highest **attained** coordinates of a nonempty solid. It supports X, Y and Z for cubes and bounded translations, including copies with a continuously varying separation. To certify a union, all component envelopes must be separated by a positive gap on at least one common axis. The requested coordinate can lie on another axis. Fixed-facet cylinders and supported solids of revolution have analytical bounds along Z. For a full revolution, it propagates guaranteed material and possible material through a supported planar profile. This includes rectangles, axis-aligned transforms, Boolean clipping, convex hull and matched inward/outward offsets on a rectangular profile. Guards on coordinates, feature sizes and rounding limit which shapes admit a proof. A coarse enclosure that overlaps the tolerance can leave the search inconclusive.
 
+A full revolution also supports a single ordered trapezoid supplied directly as a four-vertex `polygon`. One side lies on the axis, both horizontal edges have positive radial width, and their axial levels are constant on the OpenSCAD 2021.01 planar grid. The widths may vary continuously. This proof requires a fixed integer `$fn` from 3 to 256 and enough clearance for the vertices to survive native contour cleanup.
+
 `geometryBoundsChecks` counts analytical evaluations by axis, `pointsChecked` counts concrete parameter probes, and `geometryEvaluations` counts native geometry evaluations during the search. A confirmed witness has a separate native replay on the original program. A region that passes the bounds check covers its full parameter interval.
 
 ### Inspecting a PEG export

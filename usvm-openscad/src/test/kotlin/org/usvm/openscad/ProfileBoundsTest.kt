@@ -17,6 +17,55 @@ class ProfileBoundsTest {
 
     private fun offset(radius: Any?, profile: BoundsNode) = shape("offset", "r" to radius, children = listOf(profile))
 
+    private fun taper(bottom: Any, top: Any, height: Double = 12.0) =
+        listOf(listOf(0, 0), listOf(0, height), listOf(top, height), listOf(bottom, 0))
+
+    private fun polygon(points: List<List<Any>>) = shape("polygon", "points" to points)
+
+    @Test
+    fun orderedTaperRetainsAxialExtremaOverTheWholeRadiusInterval() {
+        val radius = AffineValue.input("top", RealInterval(4.0, 6.0))
+        val points = taper(3, radius)
+        val reversed = points.reversed()
+        for (order in listOf(points, reversed.drop(1) + reversed.take(1))) {
+            val (low, high) = assertNotNull(revolve(polygon(order)))
+            assertTrue(low.lower >= -0.001 && low.upper <= 0.001)
+            assertTrue(high.lower >= 11.999 && high.upper <= 12.001)
+        }
+    }
+
+    @Test
+    fun taperProofRejectsCollapsedCrossedOrUnorderedProfiles() {
+        val radius = AffineValue.input("top", RealInterval(0.0, 6.0))
+        assertNull(revolve(polygon(taper(3, radius))))
+        assertNull(revolve(polygon(taper(-3, 5))))
+        assertNull(revolve(polygon(taper(3, 5, height = 0.0))))
+        val points = taper(3, 5)
+        assertNull(revolve(polygon(listOf(points[0], points[2], points[1], points[3]))))
+    }
+
+    @Test
+    fun taperProofDeclinesContoursThatCleanupCanRemoveOrAlter() {
+        val thin = polygon(taper(3, 5, height = 1.0 / 65536))
+        val acute = polygon(taper(1.0 / 256, 128, height = 0.25))
+        val robust = polygon(taper(3, 5))
+        assertNull(revolve(thin))
+        assertNull(revolve(acute))
+        assertNull(revolve(shape("scale", "v" to listOf(1, 256), children = listOf(thin))))
+        assertNull(revolve(offset(0, robust)))
+        assertNull(revolve(shape("intersection", children = listOf(robust, square(4, 12)))))
+    }
+
+    @Test
+    fun taperProofRequiresBoundedFixedTessellation() {
+        val top = AffineValue.input("top", RealInterval(500.0, 501.0))
+        val profile = polygon(taper(0.001, top, height = 500.0))
+        val rotation = shape("rotate_extrude", "\$fn" to 0, "\$fa" to 0.05, "\$fs" to 0.01,
+            children = listOf(profile))
+        assertNull(symbolicZBounds(listOf(rotation)))
+        assertNotNull(revolve(profile))
+    }
+
     @Test
     fun differenceClipsAnEntireHorizontalSlab() {
         val clip = shape("translate", "v" to listOf(-1, -10), children = listOf(square(8, 21)))
