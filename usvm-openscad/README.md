@@ -207,6 +207,8 @@ The trimmed copies can also have a matched pair of inward and outward round offs
 
 `geometryBoundsChecks` counts analytical evaluations by axis, `pointsChecked` counts concrete parameter probes, and `geometryEvaluations` counts native geometry evaluations during the search. A confirmed witness has a separate native replay on the original program. A region that passes the bounds check covers its full parameter interval.
 
+When attained Z bounds remain unresolved, a concrete probe in a continuous search can also use an outer box around the selected geometry. For example, the box of a 3D Minkowski sum can exclude the requested top plane. The interpreter records `candidateBasis: "outer_geometry_bounds"` for such a root postcondition candidate. The source CLI checks the original OpenSCAD model before reporting `confirmed`. A box that reaches the plane leaves the attained bound unresolved.
+
 ### Inspecting a PEG export
 
 `PegAstReader.read(json, parserRevision)` imports a positional AST from
