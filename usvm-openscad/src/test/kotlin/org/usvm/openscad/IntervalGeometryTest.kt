@@ -37,7 +37,7 @@ class IntervalGeometryTest {
 
     @Test
     fun intervalBoundsRequireTheWholeRangeToMeetTheTarget() {
-        val goal = IntervalGeometryCheck.ZBounds(null, 4.0, 0.5)
+        val goal = IntervalGeometryCheck.AxisBounds(2, null, 4.0, 0.5)
         val min = RealInterval(-10.0, 0.0)
         assertTrue(goal.check(min to RealInterval(3.5, 4.5)))
         assertFalse(goal.check(min to RealInterval(2.5, 3.0)))
@@ -56,6 +56,38 @@ class IntervalGeometryTest {
         assertFailsWith<IntervalRefinement> { engine.check(listOf(good, body(RealInterval(8.0, 12.0)))) }
         assertEquals(3, engine.boundsChecks)
         assertEquals(0, engine.evaluations)
+    }
+
+    @Test
+    fun boundsCheckEachRequestedAxisAndLeaveUnrequestedAxesFree() {
+        val shape = node("cube", "size" to listOf(2, 4, RealInterval(8.0, 12.0)), "center" to true)
+        val partial = """{"kind":"bounds","min":[-1,null,null],"max":[1,2,null],"tolerance":0.001}"""
+        assertTrue(kernel.check(listOf(partial, shape)))
+        assertEquals(2, kernel.boundsChecks)
+        assertFalse(kernel.check(listOf(partial.replace("1,2,null", "1,3,null"), shape)))
+        assertFailsWith<IntervalRefinement> {
+            kernel.check(listOf(partial.replace("1,2,null", "1,2,5"), shape))
+        }
+        assertFailsWith<UnsupportedOperationException> {
+            kernel.check(listOf(partial.replace("-1,null,null", "9,null,null"), shape))
+        }
+        val empty = """{"kind":"bounds","min":[null,null,null],"max":[null,null,null]}"""
+        assertFailsWith<UnsupportedOperationException> { kernel.check(listOf(empty, shape)) }
+        assertEquals(0, kernel.evaluations)
+    }
+
+    @Test
+    fun nativeHorizontalBoundsApplyOnlyToAnIdenticalConstantTree() {
+        var renders = 0
+        val engine = GeometryExecution(64, 2, continuousSearch = true) { _, _ -> renders++; false }
+        fun shape(r: Any) = engine.node(listOf("sphere", listOf("r"), listOf(r), emptyList<Any>()))
+        val horizontal = """{"kind":"bounds","min":[1,null,null],"max":[null,null,null]}"""
+        val fixed = listOf(horizontal, shape(2))
+        assertFalse(engine.check(fixed))
+        assertFalse(engine.check(fixed))
+        assertEquals(1, engine.cacheHits)
+        assertFailsWith<IntervalRefinement> { engine.check(listOf(horizontal, shape(RealInterval(2.0, 3.0)))) }
+        assertEquals(1, renders)
     }
 
     @Test

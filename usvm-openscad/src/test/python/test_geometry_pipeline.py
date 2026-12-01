@@ -94,6 +94,20 @@ module sleeve(hole, depth) {
         self.assertEqual(7, witness["depth"])
         self.assertTrue(4 <= witness["hole"] <= 8)
 
+    def test_continuous_xyz_bounds_prove_and_replay_a_horizontal_violation(self):
+        self.model.write_text("width=2; translate([1,0,0]) cube([2,width,6]);")
+        args = ("--inputs", '{"width":{"real":[2,4]}}', "--trig-mode", "interval", "--interval-max-boxes", "1")
+        query = {"kind": "bounds", "min": [1, 0, 0], "max": [3, None, 6], "tolerance": 0.001}
+        proof = self.analyze(0, "no_violation", query, *args)
+        metrics = proof["analysis"]["metrics"]
+        self.assertEqual((1, 0, 0), (metrics["boxesChecked"], metrics["pointsChecked"], metrics["geometryEvaluations"]))
+        query["max"] = [3, 1, 6]
+        failure = self.analyze(1, "confirmed", query, *args)
+        width = failure["analysis"]["inputs"]["width"]
+        self.assertTrue(2 <= width <= 4)
+        self.assertEqual(width, failure["replay"]["observation"]["max"][1])
+        self.assertEqual(0, failure["analysis"]["metrics"]["geometryEvaluations"])
+
     def test_branch_narrows_the_size_used_by_geometry(self):
         self.model.write_text("s=1; if(s<10) cube([s,2,2]); else translate([20,0,0]) cube([s,2,2]);")
         query = {"kind": "disjoint_box", "min": [12, 0.5, 0.5], "max": [13, 1.5, 1.5]}

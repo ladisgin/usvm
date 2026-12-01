@@ -181,10 +181,10 @@ internal class GeometryExecution(
         val hasIntervals = query.roots.any { it.continuous }
         val checks = when {
             hasIntervals -> intervalGeometryChecks(contract)
-            // A concrete candidate in a continuous Z-bound search must use the same analytical
+            // A concrete candidate in a continuous bounds search must use the same analytical
             // predicate as its enclosing box. Other concrete contracts retain the native kernel.
             continuousSearch -> try {
-                intervalGeometryChecks(contract).takeIf { list -> list.all { it is IntervalGeometryCheck.ZBounds } }
+                intervalGeometryChecks(contract).takeIf { list -> list.all { it is IntervalGeometryCheck.AxisBounds } }
             } catch (_: UnsupportedOperationException) {
                 null
             }
@@ -203,25 +203,39 @@ internal class GeometryExecution(
                     classify(node.children[index], probe, depth + 1)
                 }
             }
-            val extrema by lazy {
+            val roots by lazy {
                 fun tree(shape: Shape, depth: Int): BoundsNode {
                     if (++visits > maxNodes || depth > 128) throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
                     val node = nodes[shape.handle]
                     return BoundsNode(node.operator, node.labels, node.values, node.children.map { tree(it, depth + 1) })
                 }
-                val roots = query.roots.map { tree(it, 1) }
-                boundsChecks++
-                solidZBounds(roots) ?: symbolicZBounds(roots) ?: throw IntervalRefinement("Cannot enclose attained Z bounds on this parameter box")
+                query.roots.map { tree(it, 1) }
             }
-            val passed = checks.all { check ->
-                when (check) {
-                    is IntervalGeometryCheck.ZBounds -> check.check(extrema)
-                    is IntervalGeometryCheck.Probe -> {
-                        if (unionRelations(query.roots.map { classify(it, check.box, 1) }) != check.required)
-                            throw IntervalRefinement("Box relation requires subdivision or a concrete geometry observation")
-                        true
+            val extrema = mutableMapOf<Int, Pair<RealInterval, RealInterval>>()
+            val passed = try {
+                checks.all { check ->
+                    when (check) {
+                        is IntervalGeometryCheck.AxisBounds -> check.check(extrema.getOrPut(check.axis) {
+                            boundsChecks++
+                            val solid = solidAxisBounds(roots, check.axis)
+                            solid ?: (if (check.axis == 2) symbolicZBounds(roots) else null)
+                                ?: throw IntervalRefinement("Cannot enclose attained bounds on axis ${check.axis}")
+                        })
+                        is IntervalGeometryCheck.Probe -> {
+                            if (unionRelations(query.roots.map { classify(it, check.box, 1) }) != check.required)
+                                throw IntervalRefinement("Box relation requires subdivision or a concrete geometry observation")
+                            true
+                        }
                     }
                 }
+            } catch (failure: RuntimeException) {
+                // The complete selected tree is constant on this path. The same geometry
+                // can also occur at a concrete witness; both use the identical interned tree.
+                val unresolved = failure is IntervalRefinement || failure is UnsupportedOperationException
+                val fixedHorizontal = continuousSearch && !hasIntervals &&
+                    checks.any { it is IntervalGeometryCheck.AxisBounds && it.axis != 2 }
+                if (!unresolved || !fixedHorizontal) throw failure
+                observe(render(query.roots), contract)
             }
             results[query] = passed
             return passed

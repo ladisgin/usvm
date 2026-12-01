@@ -20,6 +20,25 @@ class IntervalMachineTest {
     ).asJsonObject
 
     @Test
+    fun intervalVectorScalingKeepsDivisionOrderAndNestedShape() {
+        val x = AffineValue.input("x", org.usvm.approximation.RealInterval(2.0, 3.0))
+        val nested = listOf(listOf(6.0), -2.0)
+        fun result(op: String, left: Any, right: Any): List<*> =
+            intervalOperation(op, listOf(left, right), IntervalRealTheory, OrderFacts()) as List<*>
+        fun checkRange(value: Any?, low: Double, high: Double) {
+            val range = requireNotNull(intervalBoundsOrNull(value))
+            assertEquals(low, range.lower, 1e-12)
+            assertEquals(high, range.upper, 1e-12)
+        }
+        for (product in listOf(result("*", nested, x), result("*", x, nested))) {
+            checkRange((product.first() as List<*>).single(), 12.0, 18.0)
+            checkRange(product.last(), -6.0, -4.0)
+        }
+        checkRange((result("/", nested, x).first() as List<*>).single(), 2.0, 3.0)
+        checkRange((result("/", x, nested).first() as List<*>).single(), 2.0 / 6.0, 0.5)
+    }
+
+    @Test
     fun realMinAndMaxEncloseVariableAndConstantProfiles() {
         for ((op, comparison, other) in listOf(Triple("max", ">=", "[\"lit\",2]"),
             Triple("min", "<=", "[\"lit\",2]"))) {

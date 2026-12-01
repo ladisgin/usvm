@@ -178,7 +178,7 @@ internal fun classifyGeometry(
 
 internal sealed interface IntervalGeometryCheck {
     data class Probe(val box: GeometryBox, val required: BoxRelation) : IntervalGeometryCheck
-    data class ZBounds(val min: Double?, val max: Double?, val tolerance: Double) : IntervalGeometryCheck {
+    data class AxisBounds(val axis: Int, val min: Double?, val max: Double?, val tolerance: Double) : IntervalGeometryCheck {
         /** Each interval encloses the attained extremum for every configuration on this path. */
         fun check(extrema: Pair<RealInterval, RealInterval>): Boolean {
             fun agrees(actual: RealInterval, expected: Double?): Boolean? {
@@ -194,7 +194,7 @@ internal sealed interface IntervalGeometryCheck {
             val low = agrees(extrema.first, min)
             val high = agrees(extrema.second, max)
             if (low == false || high == false) return false
-            if (low == null || high == null) throw IntervalRefinement("Z bounds overlap the contract tolerance")
+            if (low == null || high == null) throw IntervalRefinement("Bounds on axis $axis overlap the contract tolerance")
             return true
         }
     }
@@ -268,14 +268,15 @@ internal fun intervalGeometryChecks(contract: String): List<IntervalGeometryChec
             return
         }
         if (kind == "bounds") {
-            if (fields - "tolerance" != setOf("kind", "min", "max") ||
-                low.take(2).any { it != null } || high.take(2).any { it != null }) {
-                unsupported("only 3D Z bounds are supported")
+            if (fields - "tolerance" != setOf("kind", "min", "max")) unsupported("invalid bounds fields")
+            if (low.all { it == null } && high.all { it == null }) unsupported("bounds require a coordinate")
+            for (axis in low.indices) {
+                val lo = low[axis]
+                val hi = high[axis]
+                if (lo == null && hi == null) continue
+                if (lo != null && hi != null && lo > hi) unsupported("reversed bounds")
+                checks.add(IntervalGeometryCheck.AxisBounds(axis, lo, hi, tolerance))
             }
-            val lo = low[2]
-            val hi = high[2]
-            if ((lo == null && hi == null) || (lo != null && hi != null && lo > hi)) unsupported("invalid Z bounds")
-            checks.add(IntervalGeometryCheck.ZBounds(lo, hi, tolerance))
             return
         }
         if (fields != setOf("kind", "min", "max")) unsupported("invalid geometry box query")

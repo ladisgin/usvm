@@ -55,6 +55,21 @@ private fun compare(op: String, a: RealInterval, b: RealInterval): Boolean? = wh
 internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheoryBackend, facts: OrderFacts): Any? {
     val first = args.firstOrNull()
     val second = args.getOrNull(1)
+    // Scalar multiplication and division distribute over vectors (including nested vectors).
+    // Keep operand order for division; two vector operands follow different OpenSCAD rules.
+    if (op == "*" || op == "/") {
+        fun scalar(v: Any?) = v is Number || intervalBoundsOrNull(v) != null
+        fun element(a: Any?, b: Any?): Any? {
+            if (a is List<*>) return a.map { element(it, b) }
+            if (b is List<*>) return b.map { element(a, it) }
+            if (!scalar(a) || !scalar(b)) return null
+            if (a is Number && b is Number) return ValueOperations.apply(op, listOf(a, b))
+            return intervalOperation(op, listOf(a, b), backend, facts)
+        }
+        if ((first is List<*> && scalar(second)) || (second is List<*> && scalar(first))) {
+            return element(first, second)
+        }
+    }
     when (op) {
         "!" -> return !ValueOperations.truth(first)
         "is_num" -> return intervalBoundsOrNull(first) != null || ValueOperations.apply(op, args) == true
