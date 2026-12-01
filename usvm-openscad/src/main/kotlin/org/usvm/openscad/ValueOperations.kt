@@ -141,7 +141,7 @@ object ValueOperations {
                 if (abs(angle - whole) < 3e-14) whole else angle
             } else null
             "cross" -> cross(a, b)
-            "norm" -> (a as? List<*>)?.let { dot(it, it) }?.let(::sqrt)
+            "norm" -> (a as? List<*>)?.let { dot(it, it, DotKernel.NORM) }?.let(::sqrt)
             "sign" -> (a as? Number)?.toDouble()?.let { if (it > 0) 1.0 else if (it < 0) -1.0 else 0.0 }
             "lookup" -> lookup(a, b)
             "search" -> search(args)
@@ -347,13 +347,32 @@ object ValueOperations {
         else -> null
     }
 
-    private fun dot(a: List<*>, b: List<*>): Double? {
+    // The native evaluator accumulates in different C++ loops for these
+    // products. Only query the installed binary if contraction changes a term.
+    private enum class DotKernel(val expression: String) {
+        VECTOR_VECTOR("a*b"), MATRIX_VECTOR("([a]*b)[0]"),
+        VECTOR_MATRIX("(a*[[b[0]],[b[1]]])[0]"), MATRIX_MATRIX("([a]*[[b[0]],[b[1]]])[0][0]"),
+        NORM("norm([0.1,2.1])");
+
+        val fused: Boolean? by lazy {
+            if (this == NORM) probeFusedRounding("n=$expression; echo(n==2.1023796041628637,n==2.102379604162864);")
+            else probeFusedRounding("a=[-1,1+2^-27]; b=[1,1-2^-27]; n=$expression; echo(n==0,n==-(2^-54));")
+        }
+    }
+
+    private fun dot(a: List<*>, b: List<*>, kernel: DotKernel): Double? {
         if (a.size != b.size) return null
         var sum = 0.0
         for (i in a.indices) {
             val x = a[i] as? Number ?: return null
             val y = b[i] as? Number ?: return null
-            sum += x.toDouble() * y.toDouble()
+            val split = sum + x.toDouble() * y.toDouble()
+            val fused = Math.fma(x.toDouble(), y.toDouble(), sum)
+            sum = if (split.toBits() == fused.toBits()) split else when (kernel.fused) {
+                true -> fused
+                false -> split
+                null -> throw UnsupportedOperationException("Cannot determine native dot product rounding for $kernel")
+            }
         }
         return sum
     }
@@ -361,18 +380,36 @@ object ValueOperations {
     private fun multiply(a: Any?, b: Any?): Any? {
         if (a is Number) return scale(b, a.toDouble())
         if (b is Number) return scale(a, b.toDouble())
-        if (a !is List<*> || b !is List<*> || a.isEmpty() || b.isEmpty()) return null
-        val rows = if (a.first() is List<*>) a.map { it as? List<*> ?: return null } else listOf(a)
-        val columns = if (b.first() is List<*>) {
+        if (a !is List<*> || b !is List<*>) return null
+        val kernel = when {
+            a.firstOrNull() is List<*> && b.firstOrNull() is List<*> -> DotKernel.MATRIX_MATRIX
+            a.firstOrNull() is List<*> -> DotKernel.MATRIX_VECTOR
+            b.firstOrNull() is List<*> -> DotKernel.VECTOR_MATRIX
+            else -> DotKernel.VECTOR_VECTOR
+        }
+        return vectorProduct(a, b) { row, column -> dot(row, column, kernel) }
+    }
+
+    fun vectorProduct(a: List<*>, b: List<*>, dot: (List<*>, List<*>) -> Any?): Any? {
+        if (a.isEmpty() || b.isEmpty()) return null
+        val left = a.first()
+        val right = b.first()
+        fun numeric(v: Any?) = v is Number || intervalBoundsOrNull(v) != null
+        if (left !is List<*> && !numeric(left) || right !is List<*> && !numeric(right)) return null
+        val rows = if (left is List<*>) a.map { it as? List<*> ?: return null } else listOf(a)
+        if (rows.any { it.size != b.size }) return null
+        // Native multvecmat visits matrix elements column by column. With
+        // zero output columns only the count of input rows is checked.
+        val columns = if (right is List<*> && right.isEmpty()) emptyList() else if (right is List<*>) {
             val matrix = b.map { it as? List<*> ?: return null }
-            if (matrix.any { it.size != matrix.first().size }) return null
-            matrix.first().indices.map { j -> matrix.map { it[j] } }
+            if (matrix.any { it.size != right.size }) return null
+            right.indices.map { j -> matrix.map { it[j] } }
         } else listOf(b)
         val product = rows.map { row -> columns.map { col -> dot(row, col) ?: return null } }
         return when {
-            a.first() !is List<*> && b.first() !is List<*> -> product.first().first()
-            a.first() !is List<*> -> product.first()
-            b.first() !is List<*> -> product.map { it.first() }
+            left !is List<*> && right !is List<*> -> product.first().first()
+            left !is List<*> -> product.first()
+            right !is List<*> -> product.map { it.first() }
             else -> product
         }
     }

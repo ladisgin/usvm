@@ -55,6 +55,42 @@ private fun compare(op: String, a: RealInterval, b: RealInterval): Boolean? = wh
 internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheoryBackend, facts: OrderFacts): Any? {
     val first = args.firstOrNull()
     val second = args.getOrNull(1)
+    if (op == "-" && args.size == 1 && first is List<*>) {
+        fun negate(v: Any?): Any? = when (v) {
+            is List<*> -> v.map(::negate)
+            is AffineValue -> v.negated()
+            is RealInterval -> -v
+            is Number -> -v.toDouble()
+            else -> null
+        }
+        return negate(first)
+    }
+    if (op == "*" && first is List<*> && second is List<*>) {
+        return ValueOperations.vectorProduct(first, second) { row, column ->
+            var sum: Any = 0.0
+            for (i in row.indices) {
+                val x = row[i]
+                val y = column[i]
+                if ((x !is Number && intervalBoundsOrNull(x) == null) ||
+                    (y !is Number && intervalBoundsOrNull(y) == null)) return@vectorProduct null
+                val previous = sum
+                if (x is Number && y is Number && previous is Double) {
+                    // Native builds may contract sum += x*y into one FMA.
+                    val split = previous + x.toDouble() * y.toDouble()
+                    val fused = Math.fma(x.toDouble(), y.toDouble(), previous)
+                    if (!split.isFinite() || !fused.isFinite()) throw IntervalRefinement("Nonfinite dot product")
+                    sum = if (split.toBits() == fused.toBits()) split
+                          else RealInterval(minOf(split, fused), maxOf(split, fused))
+                } else {
+                    // Outward rounding covers the exact product before either
+                    // form of accumulation. Keep the affine information when possible.
+                    val product = intervalOperation("*", listOf(x, y), backend, facts)
+                    sum = requireNotNull(intervalOperation("+", listOf(previous, product), backend, facts))
+                }
+            }
+            sum
+        }
+    }
     if (args.size == 2 && (op == "+" || op == "-") && (first is List<*> || second is List<*>)) {
         return ValueOperations.addComponents(first, second) { a, b ->
             when {

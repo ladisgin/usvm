@@ -33,6 +33,21 @@ class InstalledPipelineTest(unittest.TestCase):
         self.assertEqual(status, report["status"], report)
         return report
 
+    def test_native_multiply_add_rounding_in_constant_dot_products(self):
+        expressions = """let(a=[-1,1+2^-27], b=[1,1-2^-27], m=[[1],[b[1]]])
+            [a*b==0, ([a]*b)[0]==0, (a*m)[0]==0, ([a]*m)[0][0]==0,
+             norm([0.1,2.1])==2.1023796041628637]"""
+        source = self.write("products.scad", f"function products() = {expressions};\necho(products());")
+        output = self.root / "products.echo"
+        subprocess.run(["openscad", "-o", output, source], check=True, timeout=30)
+        expected = json.loads(output.read_text().strip().removeprefix("ECHO: "))
+        self.assertEqual(5, len(expected))
+        source.write_text(f"function products() = {expressions};\n"
+                          f"function check(x) = products() == {json.dumps(expected)};")
+        args = ("analyze", source, "--contract", "check", "--inputs")
+        self.run_cli(0, "no_violation", *args, '{"x":[1]}')
+        self.run_cli(0, "no_violation", *args, '{"x":{"real":[1,2]}}', "--trig-mode", "interval")
+
     def test_recursive_children_remain_lazy_and_obey_execution_budgets(self):
         source = self.write("recursive.scad", """
 depth = 3;
