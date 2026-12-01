@@ -321,10 +321,17 @@ object ValueOperations {
         return x.hasNext().compareTo(y.hasNext())
     }
 
-    private fun add(a: Any?, b: Any?, subtract: Boolean): Any? = when {
-        a is Number && b is Number -> if (subtract) a.toDouble() - b.toDouble() else a.toDouble() + b.toDouble()
-        a is List<*> && b is List<*> -> a.zip(b) { x, y -> add(x, y, subtract) }
-        else -> null
+    // OpenSCAD 2021.01 truncates vector sums and differences at the shorter
+    // operand at each nesting level. A scalar/vector pair yields undef.
+    fun addComponents(a: Any?, b: Any?, scalar: (Any?, Any?) -> Any?): Any? = when {
+        a is List<*> && b is List<*> -> a.zip(b) { x, y -> addComponents(x, y, scalar) }
+        a is List<*> || b is List<*> -> null
+        else -> scalar(a, b)
+    }
+
+    private fun add(a: Any?, b: Any?, subtract: Boolean): Any? = addComponents(a, b) { x, y ->
+        if (x !is Number || y !is Number) null
+        else if (subtract) x.toDouble() - y.toDouble() else x.toDouble() + y.toDouble()
     }
 
     private fun scale(value: Any?, scalar: Double): Any? = when (value) {

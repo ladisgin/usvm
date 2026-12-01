@@ -26,7 +26,14 @@ data class RealInterval(val lower: Double, val upper: Double) {
         val b = lower * other.upper
         val c = upper * other.lower
         val d = upper * other.upper
-        return outwards(minOf(a, b, c, d), maxOf(a, b, c, d))
+        val lo = minOf(a, b, c, d)
+        val hi = maxOf(a, b, c, d)
+        // A zero factor is exact for every finite operand. Keep both signs of
+        // zero when applicable. Nonzero factors can underflow and still need padding.
+        if ((lower == 0.0 && upper == 0.0) || (other.lower == 0.0 && other.upper == 0.0)) {
+            return RealInterval(lo, hi)
+        }
+        return outwards(lo, hi)
     }
 
     operator fun div(other: RealInterval): RealInterval {

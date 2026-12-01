@@ -11,6 +11,17 @@ class RealIntervalTest {
         assertTrue(value >= lower && value <= upper, "Expected $value in $this")
 
     @Test
+    fun exactZeroProductsKeepTheirSignsAndNonzeroUnderflowIsEnclosed() {
+        val zero = RealInterval(0.0, 0.0)
+        val whole = RealInterval(-Double.MAX_VALUE, Double.MAX_VALUE)
+        assertEquals(RealInterval(-0.0, 0.0), zero * whole)
+        assertEquals(RealInterval(-0.0, 0.0), whole * zero)
+        assertEquals(RealInterval(-0.0, -0.0), zero * RealInterval(-4.0, -1.0))
+        val tiny = RealInterval(Double.MIN_VALUE, Double.MIN_VALUE)
+        assertTrue((tiny * tiny).upper > 0.0)
+    }
+
+    @Test
     fun squareRootBoundsRoundOutwardAndPreserveExactSquares() {
         assertEquals(RealInterval(0.0, 2.0), RealInterval(0.0, 4.0).sqrt())
         assertEquals(RealInterval(1.5, 3.0), RealInterval(2.25, 9.0).sqrt())

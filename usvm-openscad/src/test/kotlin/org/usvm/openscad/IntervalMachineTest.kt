@@ -53,6 +53,44 @@ class IntervalMachineTest {
     }
 
     @Test
+    fun nestedVectorSumsAndDifferencesPreserveAffineLeavesAndNativeShape() {
+        val x = AffineValue.input("x", org.usvm.approximation.RealInterval(4.0, 9.0))
+        val a = listOf(listOf(x, 2.0, x), listOf(2.0), true, 4.0)
+        val b = listOf(listOf(1.0, 3.0), x, x)
+        for (op in listOf("+", "-")) {
+            val actual = intervalOperation(op, listOf(a, b), IntervalRealTheory, OrderFacts()) as List<*>
+            assertEquals(3, actual.size)
+            val nested = actual[0] as List<*>
+            assertEquals(2, nested.size)
+            assertEquals(if (op == "+") 5.0 else -1.0, nested[1])
+            val value = nested[0] as AffineValue
+            assertEquals(x.coefficients, value.coefficients)
+            assertEquals(if (op == "+") 5.0 else 3.0, value.bounds.lower, 1e-12)
+            assertEquals(if (op == "+") 10.0 else 8.0, value.bounds.upper, 1e-12)
+            assertEquals(listOf(null, null), actual.drop(1))
+        }
+    }
+
+    @Test
+    fun vectorEqualityChecksShapesTypesAndEachNumericLeaf() {
+        val pair = """["vec",["vec",$angle],["lit",false]]"""
+        val singleton = """["vec",["vec",$angle]]"""
+        val reversedTypes = """["vec",["vec",["lit",true]],$angle]"""
+        val zeros = """["op","*",["lit",0],$singleton]"""
+        for (goal in listOf("""["op","==",$pair,$pair]""", """["op","!=",$pair,$singleton]""",
+            """["op","!=",$pair,$reversedTypes]""", """["op","==",$zeros,["lit",[[0]]]]""")) {
+            val result = CorpusMachine.analyze(program(goal, "[4,9]"))
+            assertEquals("no_violation", result["status"].asString, result.toString())
+            assertEquals(0, result["metrics"].asJsonObject["pointsChecked"].asInt)
+        }
+        val independent = program("""["op","==",["vec",$angle],["vec",["op","-",["lit",13],$angle]]]""", "[4,9]")
+        val result = CorpusMachine.analyze(independent)
+        assertEquals("candidate", result["status"].asString)
+        val x = result["inputs"].asJsonObject["angle"].asDouble
+        assertTrue(x != 13.0 - x)
+    }
+
+    @Test
     fun realMinAndMaxEncloseVariableAndConstantProfiles() {
         for ((op, comparison, other) in listOf(Triple("max", ">=", "[\"lit\",2]"),
             Triple("min", "<=", "[\"lit\",2]"))) {

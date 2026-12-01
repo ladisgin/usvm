@@ -55,6 +55,16 @@ private fun compare(op: String, a: RealInterval, b: RealInterval): Boolean? = wh
 internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheoryBackend, facts: OrderFacts): Any? {
     val first = args.firstOrNull()
     val second = args.getOrNull(1)
+    if (args.size == 2 && (op == "+" || op == "-") && (first is List<*> || second is List<*>)) {
+        return ValueOperations.addComponents(first, second) { a, b ->
+            when {
+                a is Number && b is Number -> ValueOperations.apply(op, listOf(a, b))
+                (a is Number || intervalBoundsOrNull(a) != null) && (b is Number || intervalBoundsOrNull(b) != null) ->
+                    intervalOperation(op, listOf(a, b), backend, facts)
+                else -> null
+            }
+        }
+    }
     // Scalar multiplication and division distribute over vectors (including nested vectors).
     // Keep operand order for division; two vector operands follow different OpenSCAD rules.
     if (op == "*" || op == "/") {
@@ -72,9 +82,20 @@ internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheory
     }
     when (op) {
         "!" -> return !ValueOperations.truth(first)
-        "==", "!=" -> if ((first == null && intervalBoundsOrNull(second) != null) ||
-            (second == null && intervalBoundsOrNull(first) != null)
-        ) return op == "!="
+        "==", "!=" -> {
+            if (first is List<*> || second is List<*>) {
+                val equal = first is List<*> && second is List<*> && first.size == second.size &&
+                    first.indices.all { i ->
+                        val pair = listOf(first[i], second[i])
+                        if (pair.any(::containsInterval)) intervalOperation("==", pair, backend, facts) == true
+                        else ValueOperations.apply("==", pair) == true
+                    }
+                return if (op == "==") equal else !equal
+            }
+            if ((intervalBoundsOrNull(first) != null && second !is Number && intervalBoundsOrNull(second) == null) ||
+                (intervalBoundsOrNull(second) != null && first !is Number && intervalBoundsOrNull(first) == null)
+            ) return op == "!="
+        }
         "is_num" -> return intervalBoundsOrNull(first) != null || ValueOperations.apply(op, args) == true
         "is_bool", "is_undef", "is_string", "is_function", "is_list", "len", "concat", "flatten1", "member" ->
             return ValueOperations.apply(op, args)
