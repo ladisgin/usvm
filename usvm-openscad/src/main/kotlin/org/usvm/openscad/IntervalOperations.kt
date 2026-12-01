@@ -136,6 +136,17 @@ internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheory
         "is_bool", "is_undef", "is_string", "is_function", "is_list", "len", "concat", "flatten1", "member" ->
             return ValueOperations.apply(op, args)
         "index" -> if (!containsInterval(second)) return ValueOperations.apply(op, args)
+        "range" -> {
+            val endpoints = args.map { value ->
+                if (value is Number) return@map value
+                val span = numeric(value, facts)
+                if (span.lower != span.upper || span.lower == 0.0) {
+                    throw IntervalRefinement("Range operands need a fixed binary64 value")
+                }
+                span.lower
+            }
+            return ValueOperations.apply(op, endpoints)
+        }
         "min", "max" -> {
             val operands = (args.singleOrNull() as? List<*>) ?: args
             val ranges = operands.map { numeric(it, facts) }
@@ -212,8 +223,14 @@ internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheory
                     else -> RealInterval(0.0, maxOf(abs(it.lower), it.upper))
                 }
             }
-            "floor" -> a().let { RealInterval(floor(it.lower), floor(it.upper)) }
-            "ceil" -> a().let { RealInterval(ceil(it.lower), ceil(it.upper)) }
+            "floor", "ceil" -> {
+                val v = a()
+                val lo = if (op == "floor") floor(v.lower) else ceil(v.lower)
+                val hi = if (op == "floor") floor(v.upper) else ceil(v.upper)
+                // A fixed integer can participate directly in loop bounds and
+                // facet counts. Keep zero as an interval to retain both signs.
+                if (lo == hi && lo != 0.0) lo else RealInterval(lo, hi)
+            }
             else -> throw UnsupportedOperationException("Unsupported operation on a continuous value: $op")
         }
     } catch (error: ArithmeticException) {

@@ -395,6 +395,20 @@ function check(s) = let(x=rands(0,1,2,seed_value=s))
         witness = self.run_cli(1, "confirmed", *args)
         self.assertEqual(0, witness["analysis"]["inputs"]["x"])
 
+    def test_continuous_radius_selects_loop_bounds(self):
+        source = self.write("count.scad", "function check(x)=len([for(i=[0:1:ceil(x)-1]) i])==5;")
+        args = ("analyze", source, "--contract", "check", "--trig-mode", "interval", "--interval-max-boxes", "1")
+        for op, domain in (("ceil", [4.1, 4.9]), ("floor", [5.1, 5.9])):
+            source.write_text(f"function check(x)=len([for(i=[0:1:{op}(x)-1]) i])==5;")
+            report = self.run_cli(0, "no_violation", *args, "--inputs", json.dumps({"x": {"real": domain}}))
+            self.assertEqual(0, report["analysis"]["metrics"]["pointsChecked"])
+        source.write_text("function check(x)=len([for(i=[1:1:max(x,2)]) i])==2;")
+        self.run_cli(0, "no_violation", *args, "--inputs", '{"x":{"real":[1,1.5]}}')
+        witness = self.run_cli(1, "confirmed", *args, "--inputs", '{"x":{"real":[1,3.5]}}',
+                               "--interval-trace", "1")
+        self.assertEqual("refine", witness["analysis"]["intervalTrace"][0]["status"])
+        self.assertGreaterEqual(witness["analysis"]["inputs"]["x"], 3)
+
     def test_interval_proof_and_box_budget(self):
         source = self.write("check.scad", "function check(a) = sin(a)+cos(a) < 1.5;")
         args = ("analyze", source, "--contract", "check", "--trig-mode", "interval",
