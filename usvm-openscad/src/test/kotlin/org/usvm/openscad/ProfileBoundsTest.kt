@@ -52,8 +52,65 @@ class ProfileBoundsTest {
         assertNull(revolve(thin))
         assertNull(revolve(acute))
         assertNull(revolve(shape("scale", "v" to listOf(1, 256), children = listOf(thin))))
-        assertNull(revolve(offset(0, robust)))
+        assertNotNull(revolve(offset(0, robust)))
         assertNull(revolve(shape("intersection", children = listOf(robust, square(4, 12)))))
+    }
+
+    @Test
+    fun interiorWindowCutsTheEnlargedTaperAtExactAxialLevels() {
+        val top = AffineValue.input("top", RealInterval(4.0, 6.0))
+        val p = polygon(taper(3, top))
+        fun shift(dx: Double, n: BoundsNode) = shape("translate", "v" to listOf(dx, 0), children = listOf(n))
+        val scaled = shape("scale", "v" to 10, children = listOf(shift(-3.0, p)))
+        val enlarged = offset(0, offset(0, shift(3.0, scaled)))
+        val cut = shape("difference", children = listOf(enlarged, square(100, 0)))
+        val window = square(2, 12)
+        for (operands in listOf(listOf(cut, window), listOf(window, cut))) {
+            val (low, high) = assertNotNull(revolve(shape("intersection", children = operands)))
+            assertTrue(low.lower >= -0.001 && low.upper <= 0.001)
+            assertTrue(high.lower >= 11.999 && high.upper <= 12.001)
+        }
+        assertNull(revolve(enlarged))
+        assertNull(revolve(shape("intersection", children = listOf(cut, square(3, 12)))))
+        val nonemptyCut = shape("difference", children = listOf(enlarged, square(1, 3)))
+        assertNull(revolve(shape("intersection", children = listOf(window, nonemptyCut))))
+        assertNull(revolve(offset(0.25, p)))
+        assertNull(revolve(shift(0.000001, p)))
+    }
+
+    @Test
+    fun enlargingAZeroOffsetCannotRecoverAnErasedContour() {
+        val thin = 1.0 / 65536
+        val r = AffineValue.input("r", RealInterval(4.0, 6.0))
+        val rect = shape("square", "size" to listOf(r, 12))
+        val trapezoid = polygon(taper(3, r))
+        for ((size, scale) in listOf(listOf(2.0, thin) to listOf(1, 256),
+                                      listOf(thin, 2.0) to listOf(256, 1))) {
+            val mask = shape("scale", "v" to scale,
+                children = listOf(offset(0, shape("square", "size" to size))))
+            assertNull(revolve(shape("intersection", children = listOf(trapezoid, mask))))
+            assertNull(revolve(shape("intersection", children = listOf(rect, mask))))
+        }
+        val clippedWindow = shape("union", children = listOf(square(2, 12)))
+        assertNotNull(revolve(shape("intersection", children = listOf(trapezoid, clippedWindow))))
+    }
+
+    @Test
+    fun magnificationRequiresTheContourToSurviveEarlierClipping() {
+        val thin = 1.0 / 65536
+        val strip = square(2, thin)
+        val clip = shape("translate", "v" to listOf(5, 0), children = listOf(square(1, 1)))
+        val radius = AffineValue.input("r", RealInterval(4.0, 6.0))
+        val outer = shape("square", "size" to listOf(radius, 12))
+        val masks = listOf(polygon(taper(2, 2, height = thin)),
+            shape("intersection", children = listOf(strip, square(2, 1))),
+            shape("difference", children = listOf(strip, clip)))
+        fun enlarged(mask: BoundsNode) = shape("scale", "v" to listOf(1, 256), children = listOf(mask))
+        for (mask in masks) {
+            assertNull(revolve(shape("intersection", children = listOf(outer, enlarged(mask)))))
+        }
+        val (low, high) = assertNotNull(revolve(enlarged(square(2, 1))))
+        assertTrue(low.upper <= 0.001 && high.lower >= 255.999)
     }
 
     @Test

@@ -122,7 +122,7 @@ private fun primitive(n: BoundsNode): Cover {
     return Cover(rects(listOf(guarded(box, true))), rects(listOf(guarded(box, false))))
 }
 
-private fun transform(n: BoundsNode, src: Cover): Cover {
+private fun transform(n: BoundsNode, source: (magnifies: Boolean) -> Cover): Cover {
     val v = n.args(listOf("v"))["v"]
     val xy = if (n.operator == "scale" && v !is List<*>) List(2) { constant(v) }
         else vec2(v, true).map(::constant)
@@ -156,6 +156,7 @@ private fun transform(n: BoundsNode, src: Cover): Cover {
         val y2 = r.top * sy + dy
         return guarded(Rect(minOf(x1, x2), minOf(y1, y2), maxOf(x1, x2), maxOf(y1, y2)), inward)
     }
+    val src = source(abs(sx) > 1.0 || abs(sy) > 1.0)
     return Cover(rects(src.inner.map { map(it, true) }), rects(src.outer.map { map(it, false) }))
 }
 
@@ -172,11 +173,32 @@ private fun checkFragments(args: Map<String, Any?>) {
     if (fn != 0.0 && (fn !in 3.0..256.0 || fn != Math.rint(fn))) unknown()
     for (key in listOf("\$fa", "\$fs")) if (key in args && constant(args[key]) < 0.01) unknown()
 }
+// Zero offset also sanitizes its input. Only carry a rectangle through it
+// when all intermediate rectangles have corners separated on the native
+// grid; enlarging a later scale cannot restore a contour already removed.
+private fun stableRectangle(n: BoundsNode): Cover {
+    val result = when (n.operator) {
+        "square", "polygon" -> primitive(n)
+        "union", "translate", "scale", "mirror", "offset" -> {
+            val child = stableRectangle(n.children.singleOrNull() ?: unknown())
+            when (n.operator) {
+                "union" -> { noArgs(n); child }
+                "offset" -> { if (constant(offsetRadius(n)) != 0.0) unknown(); child }
+                else -> transform(n) { child }
+            }
+        }
+        else -> unknown()
+    }
+    val inside = result.inner.singleOrNull() ?: unknown()
+    if (!inside.inset(4 * profileSlack).solid) unknown()
+    return result
+}
+
 private fun offset(n: BoundsNode): Cover {
     val positive = offsetRadius(n)
     if (n.children.size != 1) unknown()
     var child = n.children.single()
-    if (domain(positive).let { it.lower == 0.0 && it.upper == 0.0 }) return planar(child)
+    if (domain(positive).let { it.lower == 0.0 && it.upper == 0.0 }) return stableRectangle(child)
     while (child.operator == "union" && child.children.size == 1) {
         noArgs(child)
         child = child.children.single()
@@ -194,7 +216,7 @@ private fun offset(n: BoundsNode): Cover {
         val sum = a.subtractForm(b.negated())
         if (sum.coefficients.isNotEmpty() || sum.offset.abs() + sum.error > BigDecimal.valueOf(1e-10)) unknown()
     }
-    val src = planar(child.children.single())
+    val src = stableRectangle(child.children.single())
     // Restrict this transfer to a single rectangle; unions or holes can make
     // the erosion empty or disconnected. Require a robust interior core.
     val inside = src.inner.singleOrNull() ?: unknown()
@@ -209,7 +231,13 @@ private fun offset(n: BoundsNode): Cover {
 private fun planar(n: BoundsNode): Cover = when (n.operator) {
     "square", "polygon" -> primitive(n)
     "offset" -> offset(n)
-    "translate", "scale", "mirror" -> transform(n, n.children.fold(emptyCover) { a, b -> a.union(planar(b)) })
+    "translate", "scale", "mirror" -> transform(n) { magnifies ->
+        // A cover of a clipping result does not record features removed by
+        // native cleanup earlier in the tree. Magnification can make such a
+        // lost feature large enough to masquerade as a material witness.
+        if (magnifies) stableRectangle(n.children.singleOrNull() ?: unknown())
+        else n.children.fold(emptyCover) { a, b -> a.union(planar(b)) }
+    }
     "union", "hull", "intersection", "difference" -> {
         noArgs(n)
         val children = n.children.map(::planar)
@@ -231,15 +259,30 @@ private fun convex(n: BoundsNode): Boolean = when (n.operator) {
     else -> false
 }
 
-// A single ordered trapezoid with a side on the axis and two horizontal
-// end segments. Its axial levels are fixed; the two widths may vary freely.
-// Keep this proof at the extrusion boundary: clipping or scaling a cleaned
-// contour can remove or magnify features and needs its own numeric transfer.
-private fun taperedZBounds(n: BoundsNode): Pair<RealInterval, RealInterval> {
-    if (n.operator == "union") {
-        noArgs(n)
-        return taperedZBounds(n.children.singleOrNull() ?: unknown())
+// Horizontal levels and the left vertical edge are exact on both native grids.
+// Right endpoints share an enclosure with allowances for all prior conversions.
+private data class Taper(val left: Double, val bottom: Double, val top: Double,
+                         val rightMin: Double, val rightMax: Double) {
+    fun stable(): Taper {
+        listOf(left, bottom, top).forEach {
+            bounded(it)
+            if (!onProfileGrid(it)) unknown()
+        }
+        bounded(rightMin)
+        bounded(rightMax)
+        val height = top - bottom
+        val narrow = rightMin - left
+        val wide = rightMax - left
+        // Lower bound on the distance of any corner to the line between its
+        // neighbours, including after the uncertainty in the right endpoints.
+        if (height <= 4 * profileSlack || narrow <= 4 * profileSlack ||
+            height * narrow / hypot(height, wide) <= 4 * profileSlack
+        ) unknown()
+        return this
     }
+}
+
+private fun polygonTaper(n: BoundsNode): Taper {
     if (n.operator != "polygon" || n.children.isNotEmpty()) unknown()
     val args = n.args(listOf("points"))
     val points = args["points"] as? List<*> ?: unknown()
@@ -256,20 +299,92 @@ private fun taperedZBounds(n: BoundsNode): Pair<RealInterval, RealInterval> {
     if (a.second != d.second || b.second != c.second) unknown()
     val bottom = minOf(a.second, b.second)
     val top = maxOf(a.second, b.second)
-    if (!onProfileGrid(bottom) || !onProfileGrid(top)) unknown()
 
-    val height = top - bottom
-    val narrow = minOf(c.first.lower, d.first.lower) - profileSlack
-    val wide = maxOf(c.first.upper, d.first.upper) + profileSlack
-    // After quantizing the radial coordinates, lower-bound the distance
-    // of each vertex from the line through its two neighbours. This also
-    // bounds the adjacent edge lengths. Stay clear of CleanPolygon's
-    // close-point and near-collinearity thresholds (~1.415 grid cells).
-    if (height <= 4 * profileSlack || narrow <= 4 * profileSlack ||
-        height * narrow / hypot(height, wide) <= 4 * profileSlack
-    ) unknown()
-    return RealInterval(bottom - profileSlack, bottom + profileSlack) to
-        RealInterval(top - profileSlack, top + profileSlack)
+    return Taper(0.0, bottom, top, minOf(c.first.lower, d.first.lower) - profileSlack,
+        maxOf(c.first.upper, d.first.upper) + profileSlack).stable()
+}
+
+private fun emptySquareMask(n: BoundsNode): Boolean = when (n.operator) {
+    "union" -> { noArgs(n); n.children.size == 1 && emptySquareMask(n.children.single()) }
+    "translate", "mirror", "scale" -> {
+        transform(n) { emptyCover } // Validate the transform parameters.
+        n.children.size == 1 && emptySquareMask(n.children.single())
+    }
+    "square" -> {
+        val args = n.args(listOf("size", "center"))
+        val size = args["size"]
+        val dims = if (size is List<*>) vec2(size).map(::domain) else listOf(domain(size))
+        n.children.isEmpty() && args.getOrDefault("center", false) is Boolean &&
+            dims.all { it.lower >= 0.0 } && dims.any { it.upper == 0.0 }
+    }
+    else -> false
+}
+
+private fun taper(n: BoundsNode): Taper = when (n.operator) {
+    "polygon" -> polygonTaper(n)
+    "union", "offset", "translate", "scale" -> {
+        val child = taper(n.children.singleOrNull() ?: unknown())
+        when (n.operator) {
+            "union" -> { noArgs(n); child }
+            "offset" -> {
+                if (constant(offsetRadius(n)) != 0.0) unknown()
+                child.copy(rightMin = child.rightMin - profileSlack,
+                    rightMax = child.rightMax + profileSlack).stable()
+            }
+            else -> {
+                val v = n.args(listOf("v"))["v"]
+                val scale = n.operator == "scale"
+                val xy = if (scale && v !is List<*>) List(2) { constant(v) }
+                    else vec2(v, true).map(::constant)
+                // Integer scaling preserves grid-aligned edges. Translating
+                // off grid would need an accumulated axial error bound.
+                if (scale && xy.any { it <= 0 || it != Math.rint(it) }) unknown()
+                if (!scale && (!xy.all(::onProfileGrid) || xy.getOrElse(2) { 0.0 } != 0.0)) unknown()
+                if (listOf(child.left, child.bottom, child.top).any { it.toFloat().toDouble() != it }) unknown()
+                fun x(a: Double) = if (scale) a * xy[0] else a + xy[0]
+                fun y(a: Double) = if (scale) a * xy[1] else a + xy[1]
+                Taper(x(child.left), y(child.bottom), y(child.top), x(child.rightMin) - profileSlack,
+                    x(child.rightMax) + profileSlack).stable()
+            }
+        }
+    }
+    "difference" -> {
+        noArgs(n)
+        if (n.children.size != 2 || !emptySquareMask(n.children[1])) unknown()
+        taper(n.children.first())
+    }
+    "intersection" -> {
+        noArgs(n)
+        if (n.children.size != 2) unknown()
+        val (a, b) = n.children
+        val first = try { taper(a) } catch (_: NoProfileProof) { null }
+        val profile = first ?: taper(b)
+        var windowNode = if (first == null) a else b
+        while (windowNode.operator == "union") {
+            noArgs(windowNode)
+            windowNode = windowNode.children.singleOrNull() ?: unknown()
+        }
+        if (windowNode.operator != "square") unknown()
+        val mask = stableRectangle(windowNode)
+        val window = mask.inner.singleOrNull() ?: unknown()
+        if (mask.outer != listOf(window)) unknown()
+        // The window cuts only horizontal levels or the vertical left edge.
+        // Its right edge must be inside every admissible sloped edge with
+        // clearance. The resulting polygon is a stable exact rectangle.
+        if (window.right > profile.rightMin - 4 * profileSlack) unknown()
+        val left = maxOf(profile.left, window.left)
+        Taper(left, maxOf(profile.bottom, window.bottom), minOf(profile.top, window.top),
+            window.right, window.right).stable()
+    }
+    else -> unknown()
+}
+
+private fun taperedZBounds(n: BoundsNode): Pair<RealInterval, RealInterval> {
+    val shape = taper(n)
+    // This rotation transfer is restricted to a profile meeting the axis.
+    if (shape.left != 0.0) unknown()
+    return RealInterval(shape.bottom - profileSlack, shape.bottom + profileSlack) to
+        RealInterval(shape.top - profileSlack, shape.top + profileSlack)
 }
 
 private fun revolve(n: BoundsNode): Pair<RealInterval, RealInterval> {
