@@ -17,9 +17,18 @@ data class RealInterval(val lower: Double, val upper: Double) {
 
     operator fun unaryMinus() = RealInterval(-upper, -lower)
 
-    operator fun plus(other: RealInterval) = outwards(lower + other.lower, upper + other.upper)
+    operator fun plus(other: RealInterval) = addBounds(other.lower, other.upper)
 
-    operator fun minus(other: RealInterval) = outwards(lower - other.upper, upper - other.lower)
+    operator fun minus(other: RealInterval) = addBounds(-other.upper, -other.lower)
+
+    private fun addBounds(lo: Double, hi: Double): RealInterval {
+        // IEEE addition of signed zeros is exact. Minus uses the negated
+        // right operand. Account for either ordering of equal zero endpoints.
+        if (lower == 0.0 && upper == 0.0 && lo == 0.0 && hi == 0.0) {
+            return RealInterval(minOf(lower, upper) + minOf(lo, hi), maxOf(lower, upper) + maxOf(lo, hi))
+        }
+        return outwards(lower + lo, upper + hi)
+    }
 
     operator fun times(other: RealInterval): RealInterval {
         val a = lower * other.lower

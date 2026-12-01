@@ -22,6 +22,22 @@ class RealIntervalTest {
     }
 
     @Test
+    fun sumsOfZeroIntervalsKeepThePossibleIeeeSigns() {
+        val positive = RealInterval(0.0, 0.0)
+        val negative = RealInterval(-0.0, -0.0)
+        val either = RealInterval(-0.0, 0.0)
+        assertEquals(negative, negative + negative)
+        assertEquals(positive, either + positive)
+        assertEquals(either, negative + RealInterval(0.0, -0.0))
+        assertEquals(positive, negative - negative)
+        assertEquals(negative, negative - positive)
+        assertEquals(either, either - positive)
+        val tiny = RealInterval(Double.MIN_VALUE, Double.MIN_VALUE)
+        val nonzeroOperands = tiny - tiny
+        assertTrue(nonzeroOperands.lower < 0.0 && nonzeroOperands.upper > 0.0)
+    }
+
+    @Test
     fun squareRootBoundsRoundOutwardAndPreserveExactSquares() {
         assertEquals(RealInterval(0.0, 2.0), RealInterval(0.0, 4.0).sqrt())
         assertEquals(RealInterval(1.5, 3.0), RealInterval(2.25, 9.0).sqrt())
