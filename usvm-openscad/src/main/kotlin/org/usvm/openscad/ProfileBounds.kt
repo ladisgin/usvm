@@ -379,8 +379,139 @@ private fun taper(n: BoundsNode): Taper = when (n.operator) {
     else -> unknown()
 }
 
+private fun BoundsNode.ungroup(): BoundsNode {
+    var n = this
+    while (n.operator == "union" && n.children.size == 1) {
+        noArgs(n)
+        n = n.children.single()
+    }
+    return n
+}
+
+private fun BoundsNode.operands(op: String, count: Int): List<BoundsNode> {
+    val n = ungroup()
+    if (n.operator != op || n.children.size != count) unknown()
+    noArgs(n)
+    return n.children.map { it.ungroup() }
+}
+
+private fun BoundsNode.vector(op: String): List<Any?> {
+    if (operator != op || children.size != 1) unknown()
+    val xy = vec2(args(listOf("v"))["v"], true)
+    if (xy.size == 3 && constant(xy[2]) != 0.0) unknown()
+    return xy
+}
+
+// Comparing interval endpoints alone would equate independent radii with the
+// same domain. An affine form with zero error denotes an exact expression.
+private fun sameCoordinate(a: Any?, b: Any?, negate: Boolean = false): Boolean {
+    val x = AffineValue.of(a) ?: return false
+    val y = AffineValue.of(b) ?: return false
+    val delta = x.subtractForm(if (negate) y.negated() else y)
+    return delta.coefficients.isEmpty() && delta.offset.signum() == 0 && delta.error.signum() == 0
+}
+
+private data class AxialSection(val base: Double, val rim: Any?, val height: Double, val bounds: Taper)
+
+private fun axialSection(n: BoundsNode): AxialSection {
+    val bounds = polygonTaper(n)
+    if (bounds.bottom != 0.0) unknown()
+    val points = n.args(listOf("points"))["points"] as List<*>
+    val outer = points.map { vec2(it) }.filter { domain(it[0]).lower > 0 }
+    val base = constant(outer.single { constant(it[1]) == 0.0 }[0])
+    val rim = outer.single { constant(it[1]) == bounds.top }[0]
+    if (!onProfileGrid(base) || !sameCoordinate(rim, rim)) unknown()
+    return AxialSection(base, rim, bounds.top, bounds)
+}
+
+// Positive integer homothety about (radius,height), optionally passed through
+// zero offsets. No clipping or quantization occurs between these three affine
+// transforms in OpenSCAD 2021.01.
+private fun cornerScale(n: BoundsNode, section: AxialSection, upper: Boolean): Double {
+    var shift = n.ungroup()
+    while (shift.operator == "offset") {
+        if (constant(offsetRadius(shift)) != 0.0) unknown()
+        shift = shift.children.singleOrNull()?.ungroup() ?: unknown()
+    }
+    val anchor = shift.vector("translate")
+    val radius = if (upper) section.rim else section.base
+    val level = if (upper) section.height else 0.0
+    if (!sameCoordinate(anchor[0], radius) || constant(anchor[1]) != level) unknown()
+    val scale = shift.children.single().ungroup()
+    if (scale.operator != "scale" || scale.children.size != 1) unknown()
+    val factor = constant(scale.args(listOf("v"))["v"])
+    if (factor < 2 || factor != Math.rint(factor)) unknown()
+    val back = scale.children.single().ungroup()
+    val inverse = back.vector("translate")
+    if (!sameCoordinate(inverse[0], radius, negate = true) || constant(inverse[1]) != -level) unknown()
+    val source = axialSection(back.children.single().ungroup())
+    if (source.base != section.base || source.height != section.height || !sameCoordinate(source.rim, section.rim)) unknown()
+    return factor
+}
+
+// A rectangular side notch ending at y=0 and spanning the sloped edge.
+// square is already sanitized and its translation precedes conversion to
+// the Clipper grid. In particular dy + height is checked as binary64.
+private fun sideNotch(n: BoundsNode, section: AxialSection, factor: Double, gap: Double) {
+    val d = n.vector("translate").map(::constant)
+    val mask = n.children.single().ungroup()
+    if (mask.operator != "square" || mask.children.isNotEmpty()) unknown()
+    val args = mask.args(listOf("size", "center"))
+    if (args.getOrDefault("center", false) != false) unknown()
+    val size = vec2(args["size"])
+    val width = domain(size[0])
+    val depth = constant(size[1])
+    val leftLower = (1 - factor) * section.base
+    if (d[1] + depth != 0.0 || depth <= gap || depth + gap >= (factor - 1) * section.height ||
+        d[0] >= -gap || d[0] <= leftLower + gap ||
+        d[0] + width.lower <= section.base + gap || d[0] + width.upper >= profileCoordinateLimit ||
+        // Slope is at most one. Leave positive radial material below the notch.
+        section.base - depth <= gap + factor / profileGridScale
+    ) unknown()
+}
+
+// Clip a union of two copies enlarged about opposite ends of the sloped
+// side to their common source, then take its convex hull. This certificate
+// supplies axial supports only; it is not a replacement polygon for use
+// beneath another offset or transform.
+private fun clippedCornerHull(n: BoundsNode): Taper {
+    val intersection = n.operands("hull", 1).single().operands("intersection", 2)
+    val poly = intersection.singleOrNull { it.operator == "polygon" } ?: unknown()
+    val section = axialSection(poly)
+    val copies = intersection.single { it !== poly }.operands("union", 2)
+        .map { it.operands("difference", 2) }
+    val lower = copies.singleOrNull { emptySquareMask(it[1]) } ?: unknown()
+    val upper = copies.single { it !== lower }
+    val factor = cornerScale(lower[0], section, upper = false)
+    if (cornerScale(upper[0], section, upper = true) != factor) unknown()
+    val b = section.base
+    val t = domain(section.rim)
+    val h = section.height
+    val gap = 32 * profileSlack
+    if (b <= gap || h <= gap || t.lower <= b + gap || t.upper > 2 * b ||
+        t.upper - b >= h || factor * t.upper >= profileCoordinateLimit || factor * h >= profileCoordinateLimit
+    ) unknown()
+    // With q = floor(t*S)/S, both the grid-aligned base and q subtract t
+    // exactly (Sterbenz). If t != q the downward shift (factor-1)*(t-q)
+    // exceeds the binary64 error of the multiply and final addition, so
+    // truncation cannot put either upper right endpoint beyond the ideal
+    // grid-aligned homothety about q. For t=q every operation is exact.
+    val product = factor * (t.upper - b)
+    val extent = maxOf(b, t.upper, product)
+    if (Math.ulp(product) + Math.ulp(extent) >= (factor - 1) * Math.ulp(t.lower)) unknown()
+    sideNotch(upper[1], section, factor, gap)
+    // The lower right edge coincides on the integer grid with the source
+    // edge. At y=0 the upper right edge is cut and rounded to a coordinate
+    // no larger than b; at y=h it is no larger than q. Its linear segment
+    // between them therefore stays behind the lower edge. The notch leaves
+    // a long horizontal union edge from its negative x to b at y=0. The
+    // left boundary of the union remains strictly left of the axis up to h.
+    // Clipping to the source retains both axial corners and radial caps.
+    return section.bounds
+}
+
 private fun taperedZBounds(n: BoundsNode): Pair<RealInterval, RealInterval> {
-    val shape = taper(n)
+    val shape = if (n.ungroup().operator == "hull") clippedCornerHull(n) else taper(n)
     // This rotation transfer is restricted to a profile meeting the axis.
     if (shape.left != 0.0) unknown()
     return RealInterval(shape.bottom - profileSlack, shape.bottom + profileSlack) to

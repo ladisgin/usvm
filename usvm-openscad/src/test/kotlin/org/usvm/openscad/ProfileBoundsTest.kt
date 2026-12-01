@@ -79,6 +79,40 @@ class ProfileBoundsTest {
     }
 
     @Test
+    fun cornerEnlargementsRetainBothCapsOnlyWithTheRequiredMasksAndMatchingCoordinates() {
+        val r = AffineValue.input("rim", RealInterval(4.0, 6.0))
+        val other = AffineValue.input("other", r.bounds)
+        val source = polygon(taper(3, r))
+        fun translate(x: Any, y: Double, child: BoundsNode) =
+            shape("translate", "v" to listOf(x, y), children = listOf(child))
+        fun enlargement(radius: Any, minusRadius: Any, level: Double, child: BoundsNode): BoundsNode {
+            val scaled = shape("scale", "v" to 10, children = listOf(translate(minusRadius, -level, child)))
+            return offset(0, offset(0, translate(radius, level, scaled)))
+        }
+        val base = enlargement(3, -3, 0.0, source)
+        val rim = enlargement(r, r.negated(), 12.0, source)
+        val notch = translate(-0.01, -0.01, square(7, 0.01))
+        fun clipped(upper: BoundsNode = rim, upperMask: BoundsNode = notch, lowerMask: BoundsNode = square(7, 0),
+                    limit: BoundsNode = source): Pair<RealInterval, RealInterval>? {
+            val a = shape("difference", children = listOf(upper, upperMask))
+            val b = shape("difference", children = listOf(base, lowerMask))
+            val joined = shape("union", children = listOf(a, b))
+            val trimmed = shape("intersection", children = listOf(limit, joined))
+            return revolve(shape("hull", children = listOf(trimmed)))
+        }
+        val (low, high) = assertNotNull(clipped())
+        assertTrue(low.lower >= -0.001 && low.upper <= 0.001)
+        assertTrue(high.lower >= 11.999 && high.upper <= 12.001)
+        assertNull(clipped(upper = enlargement(other, other.negated(), 12.0, source)))
+        assertNull(clipped(upper = enlargement(r, other.negated(), 12.0, source)))
+        assertNull(clipped(limit = polygon(taper(3, other))))
+        assertNull(clipped(upper = offset(1, offset(-1, rim))))
+        assertNull(clipped(lowerMask = square(7, 12)))
+        assertNull(clipped(upperMask = translate(-0.01, -0.009, square(7, 0.01))))
+        assertNull(clipped(upperMask = translate(-0.01, -0.01, square(2, 0.01))))
+    }
+
+    @Test
     fun enlargingAZeroOffsetCannotRecoverAnErasedContour() {
         val thin = 1.0 / 65536
         val r = AffineValue.input("r", RealInterval(4.0, 6.0))

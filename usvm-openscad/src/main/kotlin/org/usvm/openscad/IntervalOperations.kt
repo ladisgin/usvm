@@ -101,7 +101,11 @@ internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheory
         when (op) {
             "+" -> if (args.size == 1) (first as? AffineValue) ?: a() else linear(a() + b())
             "-" -> if (args.size == 1) (first as? AffineValue)?.negated() ?: -a() else linear(a() - b())
-            "*" -> linear(a() * b())
+            "*" -> when {
+                first is AffineValue && second is Number && second.toDouble() == -1.0 -> first.negated()
+                second is AffineValue && first is Number && first.toDouble() == -1.0 -> second.negated()
+                else -> linear(a() * b())
+            }
             "/" -> a() / b()
             "<", "<=", ">", ">=", "==", "!=" -> {
                 compare(op, a(), b())?.let { return it }
