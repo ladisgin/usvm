@@ -149,6 +149,21 @@ internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheory
             }
             "sin", "cos", "tan" -> backend.enclose(TrigonometricFunction.valueOf(op.uppercase()), AngleUnit.DEGREES, a())
             "sqrt" -> a().sqrt()
+            "norm" -> {
+                if (args.size != 1 || first !is List<*>) throw UnsupportedOperationException("norm expects one numeric vector")
+                var squares = RealInterval(0.0, 0.0)
+                for (component in first) {
+                    val x = numeric(component, facts)
+                    val high = maxOf(abs(x.lower), abs(x.upper))
+                    if (high == 0.0) continue
+                    val low = maxOf(0.0, x.lower, -x.upper)
+                    val magnitude = RealInterval(low, high)
+                    squares += magnitude * magnitude
+                }
+                // Each actual partial sum is nonnegative even when directed
+                // rounding has padded a zero or an underflow below zero.
+                RealInterval(maxOf(0.0, squares.lower), squares.upper).sqrt()
+            }
             "asin" -> a().asinDegrees()
             "acos" -> a().acosDegrees()
             "atan" -> a().atanDegrees()

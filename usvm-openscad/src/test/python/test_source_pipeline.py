@@ -370,6 +370,16 @@ function check(s) = let(x=rands(0,1,2,seed_value=s))
         result = self.run_cli(1, "confirmed", *args, "--trig-mode", "interval", "--inputs", '{"x":{"real":[-1,4]}}')
         self.assertLess(result["analysis"]["inputs"]["x"], 0)
 
+    def test_norm_encloses_a_vector_across_zero_and_finds_its_minimum(self):
+        source = self.write("length.scad", "function check(x) = let(d=norm([x,4])) d>=3.99 && d<=5.01;")
+        args = ("analyze", source, "--contract", "check", "--trig-mode", "interval",
+                "--interval-max-boxes", "1", "--inputs", '{"x":{"real":[-3,3]}}')
+        report = self.run_cli(0, "no_violation", *args)
+        self.assertEqual(0, report["analysis"]["metrics"]["pointsChecked"])
+        source.write_text("function check(x) = norm([x,4]) > 4.1;")
+        witness = self.run_cli(1, "confirmed", *args)
+        self.assertEqual(0, witness["analysis"]["inputs"]["x"])
+
     def test_interval_proof_and_box_budget(self):
         source = self.write("check.scad", "function check(a) = sin(a)+cos(a) < 1.5;")
         args = ("analyze", source, "--contract", "check", "--trig-mode", "interval",
