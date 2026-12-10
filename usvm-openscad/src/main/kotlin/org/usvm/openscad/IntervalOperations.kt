@@ -60,6 +60,37 @@ private fun zeroProduct(x: Any?, y: Any?): Boolean {
         (y !is Number || y.toDouble().isFinite())
 }
 
+/** Defer an undecided leaf while looking for a definite mismatch. Traversing
+ * nested lists with the same pending comparison preserves short-circuiting
+ * across both list boundaries and unsupported comparisons. */
+private fun intervalListEqual(left: Any?, right: Any?, backend: RealTheoryBackend, facts: OrderFacts): Boolean {
+    var pending: RuntimeException? = null
+    fun possiblyEqual(a: Any?, b: Any?): Boolean {
+        if (a is List<*> || b is List<*>) {
+            return a is List<*> && b is List<*> && a.size == b.size &&
+                a.indices.all { possiblyEqual(a[it], b[it]) }
+        }
+        val pair = listOf(a, b)
+        return try {
+            if (containsInterval(a) || containsInterval(b)) intervalOperation("==", pair, backend, facts) == true
+            else ValueOperations.apply("==", pair) == true
+        } catch (e: RuntimeException) {
+            when (e) {
+                is IntervalRefinement, is OrderSplit -> {
+                    if (pending == null) pending = e
+                    true
+                }
+                // This leaf may never be reached. Resolve the earlier comparison first.
+                is UnsupportedOperationException -> throw (pending ?: e)
+                else -> throw e
+            }
+        }
+    }
+    if (!possiblyEqual(left, right)) return false
+    pending?.let { throw it }
+    return true
+}
+
 /** Keep structural operations that are independent of scalar contents. Every other
  * interval-bearing operation must opt in explicitly, including operations on nested lists. */
 internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheoryBackend, facts: OrderFacts): Any? {
@@ -131,12 +162,7 @@ internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheory
         "!" -> return !ValueOperations.truth(first)
         "==", "!=" -> {
             if (first is List<*> || second is List<*>) {
-                val equal = first is List<*> && second is List<*> && first.size == second.size &&
-                    first.indices.all { i ->
-                        val pair = listOf(first[i], second[i])
-                        if (pair.any(::containsInterval)) intervalOperation("==", pair, backend, facts) == true
-                        else ValueOperations.apply("==", pair) == true
-                    }
+                val equal = intervalListEqual(first, second, backend, facts)
                 return if (op == "==") equal else !equal
             }
             if ((intervalBoundsOrNull(first) != null && second !is Number && intervalBoundsOrNull(second) == null) ||

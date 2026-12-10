@@ -91,6 +91,39 @@ class IntervalMachineTest {
     }
 
     @Test
+    fun aLaterMismatchDecidesNestedVectorEqualityDespiteAnUnknownLeaf() {
+        val uncertain = org.usvm.approximation.RealInterval(4.0, 9.0)
+        val x = AffineValue.input("x", uncertain)
+        fun compare(op: String, a: Any, b: Any) = intervalOperation(op, listOf(a, b), IntervalRealTheory, OrderFacts())
+        for (op in listOf("==", "!=")) {
+            for (unknown in listOf(uncertain, x)) {
+                val left = listOf(listOf(unknown), listOf(-4))
+                val right = listOf(listOf(6), listOf(4))
+                assertEquals(op == "!=", compare(op, left, right))
+                assertEquals(op == "!=", compare(op, right, left))
+            }
+            assertFailsWith<IntervalRefinement> { compare(op, listOf(listOf(uncertain)), listOf(listOf(6))) }
+            assertFailsWith<OrderSplit> { compare(op, listOf(listOf(x)), listOf(listOf(6))) }
+        }
+    }
+
+    @Test
+    fun unsupportedListComparisonsKeepTheirEvaluationOrder() {
+        val span = org.usvm.approximation.RealInterval(4.0, 9.0)
+        val closure = FunctionValue("f", emptyMap())
+        fun compare(a: List<*>, b: List<*>) = intervalOperation("==", listOf(a, b), IntervalRealTheory, OrderFacts())
+        // The unsupported leaf is before the mismatch; it may only be skipped
+        // if the still unknown prefix is actually unequal.
+        assertFailsWith<IntervalRefinement> {
+            compare(listOf(listOf(span, closure), 1), listOf(listOf(6, closure), 2))
+        }
+        assertFailsWith<UnsupportedOperationException> {
+            compare(listOf(closure, span), listOf(closure, 6))
+        }
+        assertEquals(false, compare(listOf(span, 1, closure), listOf(6, 2, closure)))
+    }
+
+    @Test
     fun realMinAndMaxEncloseVariableAndConstantProfiles() {
         for ((op, comparison, other) in listOf(Triple("max", ">=", "[\"lit\",2]"),
             Triple("min", "<=", "[\"lit\",2]"))) {
