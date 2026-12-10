@@ -116,6 +116,8 @@ The default box limit is 1024 (`--interval-max-boxes`). The instruction limit sp
 
 Use `--interval-trace N` to inspect the first N box assessments and concrete probes. The `analysis.intervalTrace` array records the continuous inputs, status, reason, machine steps and source location when available. Its entries follow evaluation order. The aggregate metrics still include every evaluation after the trace limit.
 
+For a supported CSG tree whose native Z bounds remain unresolved, a traced assessment may also contain `idealCsgZ`. Its two intervals enclose the attained minimum and maximum Z in the ideal geometry of that evaluated tree. The supported planar subtraction uses a regularized filled polygon, and the full revolution sweeps that planar set about the axis. The outer operations include unions, convex hulls, translations, diagonal axis reflections and sums of nonempty solids. The `relation` field compares these extrema with that query's Z tolerance. It can be `satisfied`, `violated` or `undetermined`. This observation applies to the first qualifying tree in the assessment. It makes no guarantee about tessellation, native CGAL processing, export precision or other execution paths. It does not affect search decisions or the native result.
+
 #### Dependencies between dimensions
 
 Division by a finite constant can retain the affine dependence on the numerator. The enclosure accounts for rounding both the reciprocal used in the affine form and the concrete quotient. Repeated expressions can compare equal when both values result from a single binary64 rounding of the same exact linear form.

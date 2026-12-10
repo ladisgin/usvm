@@ -59,6 +59,10 @@ internal class GeometryExecution(
     private val results = mutableMapOf<Query, Boolean>()
     private val validatedSections = mutableSetOf<Section>()
     private val sectionResults = mutableMapOf<SectionProbe, BoxRelation>()
+    // Set only for one traced box/point assessment. The observation is scoped to
+    // a single evaluated tree, which can represent one of several program paths.
+    var onUnresolvedZ: ((JsonObject) -> Unit)? = null
+
     val nodeCount get() = nodes.size
     var evaluations = 0
         private set
@@ -221,7 +225,10 @@ internal class GeometryExecution(
                             boundsChecks++
                             val solid = solidAxisBounds(roots, check.axis)
                             solid ?: (if (check.axis == 2) symbolicZBounds(roots) else null)
-                                ?: throw IntervalRefinement("Cannot enclose attained bounds on axis ${check.axis}")
+                                ?: run {
+                                    onUnresolvedZ?.let { capture -> idealCsgZObservation(roots, check)?.let(capture) }
+                                    throw IntervalRefinement("Cannot enclose attained bounds on axis ${check.axis}")
+                                }
                         })
                         is IntervalGeometryCheck.Probe -> {
                             if (unionRelations(query.roots.map { classify(it, check.box, 1) }) != check.required)

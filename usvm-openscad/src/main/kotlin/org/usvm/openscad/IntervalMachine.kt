@@ -69,7 +69,13 @@ internal fun analyzeIntervals(
     fun evaluate(values: Map<String, Any>, intervalEvaluation: Boolean): JsonObject {
         if (steps >= maxSteps) throw IntervalStepLimit()
         if (intervalEvaluation) boxes++ else points++
-        val report = execute(values, intervalEvaluation, maxSteps - steps, geometry)
+        var idealZ: JsonObject? = null
+        if (trace.size() < traceLimit) geometry.onUnresolvedZ = { if (idealZ == null) idealZ = it }
+        val report = try {
+            execute(values, intervalEvaluation, maxSteps - steps, geometry)
+        } finally {
+            geometry.onUnresolvedZ = null
+        }
         val metrics = report.getAsJsonObject("metrics")
         if (trace.size() < traceLimit) trace.add(JsonObject().apply {
             addProperty("kind", if (intervalEvaluation) "box" else "point")
@@ -82,6 +88,7 @@ internal fun analyzeIntervals(
                 }
             })
             for (key in listOf("status", "reason", "source")) report[key]?.let { add(key, it) }
+            idealZ?.let { add("idealCsgZ", it) }
             add("steps", metrics["steps"])
         })
         steps += metrics["steps"].asInt

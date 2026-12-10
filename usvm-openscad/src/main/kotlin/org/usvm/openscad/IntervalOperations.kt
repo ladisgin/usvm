@@ -91,9 +91,26 @@ private fun intervalListEqual(left: Any?, right: Any?, backend: RealTheoryBacken
     return true
 }
 
+/** Bound a *rounded* standalone instruction on a plain interval and a constant.
+ * Binary64 multiplication and division by a finite nonzero constant are monotone.
+ * A dot product may instead consume the unrounded product in an FMA. */
+private fun scaleBinary64(x: RealInterval, k: Double, divide: Boolean): RealInterval {
+    if (!k.isFinite()) throw UnsupportedOperationException("Expected finite scalar arguments for interval arithmetic")
+    if (divide && k == 0.0) throw IntervalRefinement("Divisor may be zero")
+    val a = if (divide) x.lower / k else x.lower * k
+    val b = if (divide) x.upper / k else x.upper * k
+    if (!a.isFinite() || !b.isFinite()) throw IntervalRefinement("Scalar scale exceeds finite binary64 range")
+    return RealInterval(minOf(a, b), maxOf(a, b))
+}
+
 /** Keep structural operations that are independent of scalar contents. Every other
  * interval-bearing operation must opt in explicitly, including operations on nested lists. */
-internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheoryBackend, facts: OrderFacts): Any? {
+internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheoryBackend, facts: OrderFacts): Any? =
+    intervalOperation(op, args, backend, facts, unroundedProduct = false)
+
+private fun intervalOperation(
+    op: String, args: List<Any?>, backend: RealTheoryBackend, facts: OrderFacts, unroundedProduct: Boolean,
+): Any? {
     val first = args.firstOrNull()
     val second = args.getOrNull(1)
     if (op == "-" && args.size == 1 && first is List<*>) {
@@ -126,7 +143,7 @@ internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheory
                 } else {
                     // Outward rounding covers the exact product before either
                     // form of accumulation. Keep the affine information when possible.
-                    val product = intervalOperation("*", listOf(x, y), backend, facts)
+                    val product = intervalOperation("*", listOf(x, y), backend, facts, unroundedProduct = true)
                     sum = requireNotNull(intervalOperation("+", listOf(previous, product), backend, facts))
                 }
             }
@@ -214,11 +231,17 @@ internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheory
             "+" -> if (args.size == 1) (first as? AffineValue) ?: a() else linear(a() + b())
             "-" -> if (args.size == 1) (first as? AffineValue)?.negated() ?: -a() else linear(a() - b())
             "*" -> when {
+                !unroundedProduct && first is RealInterval && second is Number ->
+                    scaleBinary64(first, second.toDouble(), divide = false)
+                !unroundedProduct && second is RealInterval && first is Number ->
+                    scaleBinary64(second, first.toDouble(), divide = false)
                 first is AffineValue && second is Number && second.toDouble() == -1.0 -> first.negated()
                 second is AffineValue && first is Number && first.toDouble() == -1.0 -> second.negated()
                 else -> linear(a() * b())
             }
-            "/" -> linear(a() / b())
+            "/" -> if (first is RealInterval && second is Number)
+                scaleBinary64(first, second.toDouble(), divide = true)
+            else linear(a() / b())
             "<", "<=", ">", ">=", "==", "!=" -> {
                 compare(op, a(), b())?.let { return it }
                 val left = AffineValue.of(first)
