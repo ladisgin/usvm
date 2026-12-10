@@ -50,6 +50,16 @@ private fun compare(op: String, a: RealInterval, b: RealInterval): Boolean? = wh
     }
 }
 
+// Every interval and affine value represents finite operands. A zero product is
+// exact even under FMA. Adding it leaves a finite accumulator bit-for-bit
+// unchanged except when the accumulator may be negative zero.
+private fun zeroProduct(x: Any?, y: Any?): Boolean {
+    fun zero(v: Any?) = if (v is Number) v.toDouble() == 0.0
+        else intervalBoundsOrNull(v)?.let { it.lower == 0.0 && it.upper == 0.0 } == true
+    return (zero(x) || zero(y)) && (x !is Number || x.toDouble().isFinite()) &&
+        (y !is Number || y.toDouble().isFinite())
+}
+
 /** Keep structural operations that are independent of scalar contents. Every other
  * interval-bearing operation must opt in explicitly, including operations on nested lists. */
 internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheoryBackend, facts: OrderFacts): Any? {
@@ -74,6 +84,7 @@ internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheory
                 if ((x !is Number && intervalBoundsOrNull(x) == null) ||
                     (y !is Number && intervalBoundsOrNull(y) == null)) return@vectorProduct null
                 val previous = sum
+                if (previous is Double && previous.toRawBits() != (-0.0).toRawBits() && zeroProduct(x, y)) continue
                 if (x is Number && y is Number && previous is Double) {
                     // Native builds may contract sum += x*y into one FMA.
                     val split = previous + x.toDouble() * y.toDouble()

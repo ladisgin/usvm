@@ -46,6 +46,29 @@ class IntervalMatrixTest {
     }
 
     @Test
+    fun homogeneousCoordinateRemainsConcreteWithContinuousTranslation() {
+        val identityRow = listOf(0.0, -0.0, 1.0)
+        // The earlier dot terms encounter both signs of zero as x crosses zero.
+        val radius = AffineValue.input("r", RealInterval(-2.0, 3.0))
+        val column = listOf(radius, -1.0, 1.0)
+        assertEquals(1.0, op("*", identityRow, column))
+        assertEquals(1.0, op("*", column, identityRow))
+        assertEquals(1.0, op("*", listOf(1.0, radius), listOf(1.0, 0.0)))
+        assertFailsWith<IntervalRefinement> {
+            op("*", listOf(Double.POSITIVE_INFINITY, radius), listOf(0.0, 0.0))
+        }
+    }
+
+    @Test
+    fun zeroTermsPreservePositiveZeroAndAmbiguousUnderflow() {
+        assertEquals(0.0.toRawBits(), (op("*", listOf(x), listOf(-0.0)) as Double).toRawBits())
+        // The fused first term can round to -0; splitting yields +0.
+        val result = op("*", listOf(-Double.MIN_VALUE, x), listOf(0.25, -0.0)) as RealInterval
+        assertEquals((-0.0).toRawBits(), result.lower.toRawBits())
+        assertEquals(0.0.toRawBits(), result.upper.toRawBits())
+    }
+
+    @Test
     fun invalidDimensionsAndEmptyColumnsMatchTheNativeDispatch() {
         val scalar = listOf(x, 1)
         val empty = emptyList<Any>()
