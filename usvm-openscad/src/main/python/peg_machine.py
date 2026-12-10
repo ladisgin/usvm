@@ -1503,12 +1503,14 @@ class SourceCompiler(Compiler):
 
 
 def compile_source(source, domains, *, libraries=(), function=None, module=None, contract=None, geometry=None,
-                   observe_echo=False, inspect_faces=False):
+                   observe_echo=False, inspect_faces=False, ideal_z=False):
     """Build a machine query from an OpenSCAD model or named library entry point."""
     if sum(entry is not None for entry in (function, module, contract)) > 1:
         raise ValueError("Select one function, module, or contract")
     if inspect_faces and geometry is not None:
         raise ValueError("Select a face observation or a rendered geometry property")
+    if ideal_z and geometry is None:
+        raise ValueError("Ideal Z coverage requires a bounds contract")
     build_csg = geometry is not None or inspect_faces
     if build_csg and (function is not None or contract is not None):
         raise ValueError("Geometry requires a model or module entry point")
@@ -1525,7 +1527,7 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
     overrides = {param: "$#input:" + param for param in domains} if name is None else {}
     machine = SourceMachine(project, overrides, build_csg, observe_echo)
     def postcondition(shapes):
-        if inspect_faces:
+        if inspect_faces or ideal_z:
             return shapes
         if geometry is None:
             return lit(True)
@@ -1563,6 +1565,8 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
     program = {"inputs": domains, "functions": machine.definitions(), "goal": ["let", config, goal]}
     if observe_echo:
         program["observeEcho"] = True
+    if ideal_z:
+        program["idealZContract"] = geometry
     if inspect_faces:
         program["observation"] = "polyhedron_faces"
     if machine.expressions:

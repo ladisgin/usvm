@@ -8,7 +8,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 
-internal class IntervalRefinement(message: String) : RuntimeException(message)
+internal class IntervalRefinement(message: String, val split: IntervalSplitHint? = null) : RuntimeException(message)
 
 internal fun containsInterval(value: Any?): Boolean = when (value) {
     is RealInterval, is AffineValue -> true
@@ -106,7 +106,7 @@ private fun scaleBinary64(x: RealInterval, k: Double, divide: Boolean): RealInte
 /** Keep structural operations that are independent of scalar contents. Every other
  * interval-bearing operation must opt in explicitly, including operations on nested lists. */
 internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheoryBackend, facts: OrderFacts): Any? =
-    intervalOperation(op, args, backend, facts, unroundedProduct = false)
+    intervalOperation(op, args, backend, facts, unroundedProduct = false).also { DiscreteRangeHints.record(op, args, it) }
 
 private fun intervalOperation(
     op: String, args: List<Any?>, backend: RealTheoryBackend, facts: OrderFacts, unroundedProduct: Boolean,
@@ -195,7 +195,7 @@ private fun intervalOperation(
                 if (value is Number) return@map value
                 val span = numeric(value, facts)
                 if (span.lower != span.upper || span.lower == 0.0) {
-                    throw IntervalRefinement("Range operands need a fixed binary64 value")
+                    throw IntervalRefinement("Range operands need a fixed binary64 value", DiscreteRangeHints.suggest(value))
                 }
                 span.lower
             }
@@ -288,8 +288,8 @@ private fun intervalOperation(
                 val lo = if (op == "floor") floor(v.lower) else ceil(v.lower)
                 val hi = if (op == "floor") floor(v.upper) else ceil(v.upper)
                 // A fixed integer can participate directly in loop bounds and
-                // facet counts. Keep zero as an interval to retain both signs.
-                if (lo == hi && lo != 0.0) lo else RealInterval(lo, hi)
+                // facet counts. A strictly one-sided argument also fixes the sign of a zero result.
+                if (lo == hi && (lo != 0.0 || v.lower > 0.0 || v.upper < 0.0)) lo else RealInterval(lo, hi)
             }
             else -> throw UnsupportedOperationException("Unsupported operation on a continuous value: $op")
         }

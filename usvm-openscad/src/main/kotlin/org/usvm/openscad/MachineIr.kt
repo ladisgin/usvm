@@ -45,6 +45,14 @@ internal fun validateMachineIr(program: JsonObject) {
         require(!choices.isEmpty) { "inputs.$key: empty domain" }
         choices.forEach { literal(it, "inputs.$key") }
     }
+    program["idealZContract"]?.let { contract ->
+        require(!program.has("observation") && program["continuousInputs"]?.isJsonObject == true &&
+            program.getAsJsonObject("continuousInputs").size() == 1 &&
+            inputs.entrySet().all { (_, domain) -> domain.asJsonArray.size() == 1 }) {
+            "idealZContract requires one real input and singleton finite inputs"
+        }
+        readIdealZContract(contract)
+    }
     program["observeEcho"]?.let {
         require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "observeEcho: expected a Boolean" }
         require(!it.asBoolean || !program.has("continuousInputs")) { "observeEcho requires finite inputs" }
@@ -144,6 +152,9 @@ internal fun validateMachineIr(program: JsonObject) {
             "op" -> {
                 arity(1, Int.MAX_VALUE)
                 val op = name(node[1], path)
+                require(op != "geom_check" || !program.has("idealZContract")) {
+                    "idealZContract cannot perform nested geometry checks"
+                }
                 val operands = node.size() - 2
                 val counts = when (op) {
                     "!", "len", "ord", "is_undef", "is_num", "is_string", "is_bool", "is_list", "abs", "floor",

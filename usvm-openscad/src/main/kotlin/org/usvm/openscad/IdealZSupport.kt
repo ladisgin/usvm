@@ -6,7 +6,7 @@ import org.usvm.approximation.RealInterval
 import java.math.BigDecimal
 
 /** Z support of a nonempty compact set in ideal 3D CSG. These are not bounds on a
- * CGAL conversion or an STL. A result is diagnostic only, including on concrete inputs. */
+ * CGAL conversion or an STL. */
 private data class Support(val low: AffineValue, val high: AffineValue)
 private class UnknownSupport : RuntimeException(null, null, false, false)
 private fun unknown(): Nothing = throw UnknownSupport()
@@ -74,7 +74,11 @@ private fun idealZ(n: BoundsNode): Support? {
         }
         "minkowski" -> {
             val a = args(n, "convexity")
-            if ("convexity" in a && form(a["convexity"]).bounds.lower < 1.0) unknown()
+            if ("convexity" in a) {
+                val v = form(a["convexity"]).bounds
+                if (v.upper < 1.0) unknown()
+                if (v.lower < 1.0) throw IntervalRefinement("Minkowski convexity might be below one")
+            }
             // Do not conflate OpenSCAD's treatment of empty summands with a
             // mathematical sum. Only use the law for known nonempty solids.
             children().map { it ?: unknown() }.reduceOrNull { x, y ->
@@ -86,7 +90,8 @@ private fun idealZ(n: BoundsNode): Support? {
             val a = args(n, "size", "center")
             val size = a.getOrDefault("size", 1)
             val xyz = (if (size is List<*>) triple(size) else List(3) { size }).map(::form)
-            if (xyz.any { it.bounds.lower <= 0.0 }) unknown()
+            if (xyz.any { it.bounds.upper <= 0.0 }) unknown()
+            if (xyz.any { it.bounds.lower <= 0.0 }) throw IntervalRefinement("Cube size might be nonpositive")
             if (a.getOrDefault("center", false) as? Boolean ?: unknown()) {
                 val h = half(xyz.last())
                 Support(h.negated(), h)
@@ -107,10 +112,39 @@ private fun idealZ(n: BoundsNode): Support? {
     }
 }
 
-internal fun idealCsgZObservation(roots: List<BoundsNode>, query: IntervalGeometryCheck.AxisBounds): JsonObject? {
+/** Compare the ideal coordinates against the exact tolerance around the binary64
+ * contract values. Rounding a difference can hide a violation at the tolerance boundary. */
+private fun idealHeightRelation(extrema: Pair<RealInterval, RealInterval>, query: IntervalGeometryCheck.AxisBounds): String {
+    val tolerance = BigDecimal(query.tolerance)
+    fun agrees(i: RealInterval, expected: Double?): Boolean? {
+        if (expected == null) return true
+        val target = BigDecimal(expected)
+        val low = target - tolerance
+        val high = target + tolerance
+        val a = BigDecimal(i.lower)
+        val b = BigDecimal(i.upper)
+        if (a >= low && b <= high) return true
+        if (b < low || a > high) return false
+        return null
+    }
+    val low = agrees(extrema.first, query.min)
+    val high = agrees(extrema.second, query.max)
+    return when {
+        low == false || high == false -> "violated"
+        low == true && high == true -> "satisfied"
+        else -> "undetermined"
+    }
+}
+
+internal fun idealCsgZObservation(
+    roots: List<BoundsNode>, query: IntervalGeometryCheck.AxisBounds, refine: Boolean = false,
+): JsonObject? {
     if (query.axis != 2) return null
     val support = try {
         roots.map(::idealZ).filterNotNull().reduceOrNull(::join)
+    } catch (e: IntervalRefinement) {
+        if (refine) throw e
+        null
     } catch (_: UnknownSupport) {
         null
     } catch (_: UnsupportedOperationException) {
@@ -119,11 +153,7 @@ internal fun idealCsgZObservation(roots: List<BoundsNode>, query: IntervalGeomet
         null
     } ?: return null
     val z = support.low.bounds to support.high.bounds
-    val relation = try {
-        if (query.check(z)) "satisfied" else "violated"
-    } catch (_: IntervalRefinement) {
-        "undetermined"
-    }
+    val relation = idealHeightRelation(z, query)
     fun endpoints(i: RealInterval) = JsonArray().apply { add(i.lower); add(i.upper) }
     return JsonObject().apply {
         addProperty("scope", "evaluated_csg_tree")

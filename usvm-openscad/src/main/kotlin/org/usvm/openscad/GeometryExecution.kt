@@ -178,6 +178,23 @@ internal class GeometryExecution(
         return Gson().toJsonTree(mapOf("points" to points, "faces" to faces)).asJsonObject
     }
 
+    private fun boundsTrees(shapes: List<Shape>, visit: () -> Int): List<BoundsNode> {
+        fun tree(shape: Shape, depth: Int): BoundsNode {
+            if (visit() > maxNodes || depth > 128) throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
+            val node = nodes[shape.handle]
+            return BoundsNode(node.operator, node.labels, node.values, node.children.map { tree(it, depth + 1) })
+        }
+        return shapes.map { tree(it, 1) }
+    }
+
+    fun idealHeight(value: Any?, contract: IntervalGeometryCheck.AxisBounds): JsonObject {
+        boxChecks++
+        boundsChecks++
+        var visits = 0
+        return idealCsgZObservation(boundsTrees(selectedRoots(value)) { ++visits }, contract, refine = true)
+            ?: unsupportedGeometry("Cannot enclose ideal CSG height for this tree")
+    }
+
     fun check(operands: List<Any?>): Boolean = check(operands, proposeCandidate = false) as Boolean
 
     fun check(operands: List<Any?>, proposeCandidate: Boolean): Any {
@@ -209,14 +226,7 @@ internal class GeometryExecution(
                     classify(node.children[index], probe, depth + 1)
                 }
             }
-            val roots by lazy {
-                fun tree(shape: Shape, depth: Int): BoundsNode {
-                    if (++visits > maxNodes || depth > 128) throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
-                    val node = nodes[shape.handle]
-                    return BoundsNode(node.operator, node.labels, node.values, node.children.map { tree(it, depth + 1) })
-                }
-                query.roots.map { tree(it, 1) }
-            }
+            val roots by lazy { boundsTrees(query.roots) { ++visits } }
             val extrema = mutableMapOf<Int, Pair<RealInterval, RealInterval>>()
             val passed = try {
                 checks.all { check ->

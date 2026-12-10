@@ -171,8 +171,8 @@ def make_parser():
     query.add_argument("--polyhedron-faces", action="store_true",
                        help="inspect local points and faces of one polyhedron in a single configuration")
     query.add_argument("--geometry", metavar="JSON|@FILE", help="check a property of the final rendered geometry")
-    analyze.add_argument("--geometry-engine", choices=("symbolic", "native"),
-                         help="construct symbolic CSG (default), or render each input with OpenSCAD")
+    analyze.add_argument("--geometry-engine", choices=("symbolic", "native", "ideal-csg-z"),
+                         help="construct symbolic CSG (default), render finite inputs, or cover ideal CSG Z bounds on one real input")
     analyze.add_argument("--trig-mode", choices=("point", "interval", "taylor"), default="point",
                          help="use finite choices, interval bounds or Taylor series bounds")
     analyze.add_argument("--taylor-terms", type=int,
@@ -359,6 +359,9 @@ def execute(args):
                                   any(len(values) != 1 for values in domains.values())):
         raise InputError("--polyhedron-faces requires a model or module and one finite input configuration")
     geometry = None
+    ideal_z = args.geometry_engine == "ideal-csg-z"
+    if ideal_z and (args.geometry is None or len(continuous) != 1 or any(len(v) != 1 for v in domains.values())):
+        raise InputError("ideal-csg-z requires --geometry, one real input, and singleton finite inputs")
     if args.max_geometry_evaluations and (args.geometry is None or args.geometry_engine == "native"):
         raise InputError("--max-geometry-evaluations requires symbolic geometry")
     if args.polyhedron_faces and args.geometry_engine == "native":
@@ -370,6 +373,9 @@ def execute(args):
         if mode not in ("model", "module"):
             raise InputError("--geometry requires a model or --module")
         geometry = validate_query(read_json_argument(args.geometry))
+        if ideal_z and (geometry["kind"] != "bounds" or len(geometry["min"]) != 3 or
+                       any(v is not None for k in ("min", "max") for v in geometry[k][:2])):
+            raise InputError("ideal-csg-z requires one 3D bounds contract on the Z axis only")
         engine = args.geometry_engine or "symbolic"
         report.update(geometry=geometry, geometryEngine=engine)
         if engine == "native":
@@ -378,7 +384,7 @@ def execute(args):
             entry = GeometryEntry(source, roots, args.module, domains)
             return enumerate_geometry(report, entry, domains, geometry, args.max_steps or 1_000_000, args.timeout)
     program = compile_source(source, domains, libraries=roots, geometry=geometry,
-                             observe_echo=args.observe_echo, inspect_faces=args.polyhedron_faces, **target)
+                             observe_echo=args.observe_echo, inspect_faces=args.polyhedron_faces, ideal_z=ideal_z, **target)
     if continuous:
         program["continuousInputs"] = continuous
         if args.trig_mode == "taylor":
@@ -399,6 +405,9 @@ def execute(args):
         return {**report, "status": "budget_exhausted", "reason": "Symbolic machine timeout"}, 3
     status = analysis["status"]
     report.update(status=status, analysis=analysis)
+    if ideal_z:
+        # Ideal CSG outcomes carry no native witness. Never dispatch a replay in this mode.
+        return report, {"ideal_satisfied": 0, "ideal_violated": 1, "ideal_mixed": 1}.get(status, 3)
     if status == "candidate":
         if geometry is not None and analysis.get("reason") == "postcondition":
             try:

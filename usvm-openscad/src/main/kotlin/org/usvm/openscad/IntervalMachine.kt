@@ -52,6 +52,7 @@ internal fun analyzeIntervals(
         require(it.isJsonPrimitive && it.asJsonPrimitive.isNumber) { "intervalTraceLimit must be a positive integer" }
         requireNotNull(it.asString.toIntOrNull()?.takeIf { limit -> limit > 0 }) { "intervalTraceLimit must be a positive integer" }
     } ?: 0
+    val ideal = program.has("idealZContract")
     val trace = JsonArray()
     val limits = program.getAsJsonObject("limits")
     val maxSteps = limits?.get("maxSteps")?.asInt ?: 1_000_000
@@ -70,9 +71,10 @@ internal fun analyzeIntervals(
         if (steps >= maxSteps) throw IntervalStepLimit()
         if (intervalEvaluation) boxes++ else points++
         var idealZ: JsonObject? = null
-        if (trace.size() < traceLimit) geometry.onUnresolvedZ = { if (idealZ == null) idealZ = it }
+        if (!ideal && trace.size() < traceLimit) geometry.onUnresolvedZ = { if (idealZ == null) idealZ = it }
         val report = try {
-            execute(values, intervalEvaluation, maxSteps - steps, geometry)
+            if (ideal) DiscreteRangeHints.withTracking { execute(values, intervalEvaluation, maxSteps - steps, geometry) }
+            else execute(values, intervalEvaluation, maxSteps - steps, geometry)
         } finally {
             geometry.onUnresolvedZ = null
         }
@@ -87,7 +89,7 @@ internal fun analyzeIntervals(
                     }) else addProperty(name, value as Double)
                 }
             })
-            for (key in listOf("status", "reason", "source")) report[key]?.let { add(key, it) }
+            for (key in listOf("status", "reason", "source", "idealCsgZ", "intervalSplit")) report[key]?.let { add(key, it) }
             idealZ?.let { add("idealCsgZ", it) }
             add("steps", metrics["steps"])
         })
@@ -104,7 +106,12 @@ internal fun analyzeIntervals(
         addProperty("reason", reason)
     }
 
-    val result = try {
+    val result = if (ideal) {
+        val (name, domain) = bounds.entries.single()
+        coverIdealHeight(name, domain, maxBoxes, hasSteps = { steps < maxSteps }) { box ->
+            evaluate(mapOf(name to AffineValue.input(name, box)), true)
+        }
+    } else try {
         val search = IntervalSearch.search(bounds, maxBoxes, assess = { region ->
             val assessment = evaluate(region.mapValues { (name, bounds) -> AffineValue.input(name, bounds) }, true)
             when (assessment["status"].asString) {

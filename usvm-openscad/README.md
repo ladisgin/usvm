@@ -215,6 +215,34 @@ The trimmed copies can also have a matched pair of inward and outward round offs
 
 When attained Z bounds remain unresolved, a concrete probe in a continuous search can also use an outer box around the selected geometry. For example, the box of a 3D Minkowski sum can exclude the requested top plane. The interpreter records `candidateBasis: "outer_geometry_bounds"` for such a root postcondition candidate. The source CLI checks the original OpenSCAD model before reporting `confirmed`. A box that reaches the plane leaves the attained bound unresolved.
 
+### Checking ideal Z bounds over a binary64 domain
+
+Use `--geometry-engine ideal-csg-z` to ask whether the mathematical solid reaches
+the requested Z coordinates throughout one real input interval. Any other input
+parameters must have a single fixed value. For example, given
+`size=2; cube([size,size,5]);` in `part.scad`:
+
+```sh
+usvm-openscad analyze part.scad --trig-mode interval \
+  --inputs '{"size":{"real":[1,4]}}' --geometry-engine ideal-csg-z \
+  --geometry '{"kind":"bounds","min":[null,null,0],"max":[null,null,5],"tolerance":0.001}'
+```
+
+The engine starts with the supplied domain. When a loop bound changes because
+of a supported scalar expression with `floor` or `ceil`, it can locate a
+binary64 transition in that expression. Each resulting subdomain is executed
+independently. Other unresolved interval comparisons can require bisection.
+Use `--interval-max-boxes` and `--max-steps` to bound the work.
+
+The statuses `ideal_satisfied` and `ideal_violated` mean that every represented
+input satisfies or violates the Z bounds, respectively. `ideal_mixed` means
+both outcomes occur and the domain is fully classified. All three require a
+complete cover. Inspect `analysis.idealCoverage.leaves` for the input bounds,
+attained Z enclosures and classification of each certified region.
+An incomplete analysis does not establish a verdict for the whole domain.
+The result concerns the supported ideal CSG operations before CGAL processing
+and STL export. This mode performs no native geometry evaluations or witness replays.
+
 ### Inspecting a PEG export
 
 `PegAstReader.read(json, parserRevision)` imports a positional AST from

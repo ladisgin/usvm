@@ -173,6 +173,8 @@ private class Executor(
     private var depthReached = 0
     private var incomplete: Outcome? = null
     private var observedFaces: JsonObject? = null
+    private val idealContract = program["idealZContract"]?.let(::readIdealZContract)
+    private var idealHeight: JsonObject? = null
     private var candidate: Outcome? = null
     private var needsGeometryReplay = false
     private var sawOuterBoundsMiss = false
@@ -183,7 +185,14 @@ private class Executor(
         diagrams = DecisionDiagrams(axes.map { it.choices.size() }, maxNodes)
         explore()
     } catch (e: IntervalRefinement) {
-        report(Outcome("refine", e.message ?: "Undecided interval condition", refinementSource, null))
+        report(Outcome("refine", e.message ?: "Undecided interval condition", refinementSource, null)).apply {
+            e.split?.let { hint ->
+                add("intervalSplit", JsonObject().apply {
+                    addProperty("input", hint.input)
+                    addProperty("leftUpper", hint.leftUpper)
+                })
+            }
+        }
     } catch (e: DiagramBudgetExceeded) {
         report(Outcome("budget_exhausted", e.message ?: "Decision diagram budget exceeded", null, null))
     }
@@ -199,6 +208,18 @@ private class Executor(
         val initial = MachineState(diagrams.constant(true), globals)
         initial.todo.addLast { state ->
             val result = state.pop()
+            if (idealContract != null) {
+                // The ideal observation describes a single returned CSG tree. Do not
+                // promote an observation from one path to a claim about a whole box.
+                if (forks != 0) throw IntervalRefinement("Ideal height requires a single execution path per box")
+                try {
+                    idealHeight = geometry.idealHeight(diagrams.evaluate(result, IntArray(axes.size)), idealContract)
+                    completed++
+                } catch (e: UnsupportedOperationException) {
+                    stop(state, e.message ?: "Unsupported ideal CSG tree")
+                }
+                return@addLast
+            }
             if (program.has("observation")) {
                 try {
                     observedFaces = geometry.polyhedronFaces(diagrams.evaluate(result, IntArray(axes.size)))
@@ -240,6 +261,10 @@ private class Executor(
         val outcome = candidate ?: if (!selector.isEmpty()) {
             Outcome("budget_exhausted", "Instruction budget exceeded", selector.peek().source, null)
         } else incomplete ?: Outcome("no_violation", "All input models satisfy the goal", null, null)
+        if (idealHeight != null && outcome.status == "no_violation")
+            return report(Outcome("ideal_observed", "Evaluated ideal CSG height on the entire box", null, null)).apply {
+                add("idealCsgZ", idealHeight)
+            }
         if (observedFaces != null && outcome.status == "no_violation")
             return report(Outcome("observed", "Inspected polyhedron arguments", null, null)).apply {
                 add("polyhedron", observedFaces)
