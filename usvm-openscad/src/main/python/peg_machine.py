@@ -189,7 +189,7 @@ def declarations(text, origin, *, statements=False, start=0, end=None, fragments
 SYNTAX_ERROR = re.compile(r"ERROR: Parser error: syntax error in file (.+), line ([0-9]+)")
 
 
-def validate_sources(root, paths, search_dirs, *, diagnose_use_errors=False, units=None):
+def validate_sources(root, paths, search_dirs, *, diagnose_use_errors=False, units=None, missing=None):
     # A use-only probe asks OpenSCAD to parse the entire dependency closure
     # while leaving top-level geometry unevaluated. A parser error in an
     # imported file can produce exit status 0 and still invalidate the input.
@@ -212,6 +212,11 @@ def validate_sources(root, paths, search_dirs, *, diagnose_use_errors=False, uni
         )
         diagnostics = run.stderr + run.stdout
         failures = [line for line in diagnostics.splitlines() if line.startswith(("ERROR:", "WARNING: Can't open"))]
+        if missing:
+            warning = f"WARNING: Can't open library '{missing}'."
+            if run.returncode or set(failures) != {warning}:
+                raise ValueError("Native parser did not reproduce the nested use failure")
+            return set()
         if not run.returncode and not failures:
             if compact:
                 from source_replay import _dependencies
@@ -740,8 +745,13 @@ class SourceProject:
         self.scopes = {}
         self.parsed = {}
         self.fragments = set()
+        self.diagnose_use_errors = diagnose_use_errors
+        self.missing_use = None
         entry = self.scope(self.root)
+        if self.missing_use and self.missing_use[0] in entry.included:
+            raise ValueError("A missing use in the main translation unit cannot be diagnosed")
         self.syntax_errors = validate_sources(self.root.parent, list(map(str, self.files)), self.search,
+                                              missing=self.missing_use[1] if self.missing_use else None,
                                               units=None if self.fragments else list(map(str, self.scopes)),
                                               diagnose_use_errors=diagnose_use_errors)
         if self.syntax_errors:
@@ -766,6 +776,11 @@ class SourceProject:
                 target = next(((base / name).resolve() for base in (path.parent, *self.search)
                                if (base / name).is_file()), None)
                 if target is None:
+                    if (kind == "use" and self.diagnose_use_errors and path != self.root
+                            and re.fullmatch(r"[a-zA-Z0-9_./ -]+", name)
+                            and self.missing_use in (None, (path, name))):
+                        self.missing_use = (path, name)
+                        continue
                     raise ValueError(f"Cannot resolve {kind} <{name}> from {path}")
                 if kind == "include":
                     yield from self.expand(target, included, (*ancestors, path))
@@ -1203,7 +1218,9 @@ class SourceCompiler(Compiler):
             else:
                 return self.fail(n, "Unsupported parent_module arguments")
             return ["op", "index", ["var", "$#moduleStack"], index]
-        if name not in BUILTINS and ("function", name) in self.scope.unavailable:
+        missing = self.machine.project.missing_use
+        if name not in BUILTINS and (("function", name) in self.scope.unavailable
+                                     or (missing and str(missing[0]) == self.span.origin)):
             # A rejected use exports no declarations. Unknown functions
             # evaluate to undef without evaluating any supplied arguments.
             self.machine.unavailable_calls.append({"name": name, **self.span.position(n)})
@@ -1678,11 +1695,14 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
     defaults = SourceCompiler.CONFIG_DEFAULTS | {"$preview": preview}
     config = [["$#moduleStack", lit([])], *[[key, lit(value)] for key, value in defaults.items()]]
     program = {"inputs": domains, "functions": machine.definitions(), "goal": ["let", config, goal]}
-    if project.syntax_errors:
+    if project.syntax_errors or project.missing_use:
         program["useDiagnostics"] = {
             "syntaxErrors": [{"origin": str(path), "line": line} for path, line in sorted(project.syntax_errors)],
             "unavailableCalls": machine.unavailable_calls,
         }
+        if project.missing_use:
+            path, missing_name = project.missing_use
+            program["useDiagnostics"]["missingUse"] = {"origin": str(path), "path": missing_name}
     if observe_echo:
         program["observeEcho"] = True
     if ideal_z:

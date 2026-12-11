@@ -356,6 +356,30 @@ if (enabled) assert(is_num(size(
         source.write_text("use <missing.scad>\nassert(false);")
         self.run_cli(2, "error", "analyze", source, "--diagnose-use-errors")
 
+    def test_diagnose_missing_nested_use_only_on_native_call(self):
+        source = self.write("entry.scad", """use <lib/wrapper.scad>
+enabled=false;
+if (enabled) assert(is_num(wrap(7)));
+""")
+        lib = self.write("lib/wrapper.scad", "use <impl/missing.scad>\nfunction wrap(x)=missing(x);")
+        args = ["analyze", source, "--inputs", '{"enabled":[false,true]}']
+        self.run_cli(2, "error", *args)
+        report = self.run_cli(1, "confirmed", *args, "--diagnose-use-errors")
+        self.assertEqual({"enabled": True}, report["analysis"]["inputs"])
+        self.assertEqual({"origin": str(lib), "path": "impl/missing.scad"},
+                         report["useDiagnostics"]["missingUse"])
+        self.run_cli(3, "unsupported", "analyze", source, "--diagnose-use-errors")
+        self.write("lib/impl/missing.scad", "function missing(x)=x;")
+        self.run_cli(0, "no_violation", *args, "--diagnose-use-errors")
+
+    def test_nested_use_requires_reached_unknown_function(self):
+        source = self.write("entry.scad", "use <lib/wrapper.scad>\nassert(false);")
+        lib = self.write("lib/wrapper.scad", "use <impl.scad>\nfunction wrap()=missing();")
+        self.run_cli(3, "unconfirmed", "analyze", source, "--diagnose-use-errors")
+        for text in ("include <impl.scad>", "use <impl.scad> use <other.scad>"):
+            lib.write_text(text)
+            self.run_cli(2, "error", "analyze", source, "--diagnose-use-errors")
+
     def test_repeated_use_errors_and_diagnostic_text_inside_echo(self):
         self.write("fault.scad", "function bad()=let(n=1,) n;")
         self.write("one.scad", "include <fault.scad>\nfunction missing()=1;")

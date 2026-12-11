@@ -77,6 +77,10 @@ def _use_diagnostics(lines, expected, dependencies, cwd, *, quiet):
     from peg_machine import SYNTAX_ERROR
 
     allowed = {(Path(item["origin"]), item["line"]) for item in expected["syntaxErrors"]}
+    missing = expected.get("missingUse")
+    if missing and Path(missing["origin"]) not in dependencies:
+        return None
+    saw_missing = False
     seen = set()
     warned = False
     consumed = 0
@@ -84,7 +88,9 @@ def _use_diagnostics(lines, expected, dependencies, cwd, *, quiet):
     # the uninterrupted diagnostic prefix before any such output.
     for line in lines:
         error = SYNTAX_ERROR.fullmatch(line)
-        if error:
+        if missing and not quiet and line == f"WARNING: Can't open library '{missing['path']}'.":
+            saw_missing = True
+        elif error:
             path = (cwd / error[1]).resolve()
             location = (path, int(error[2]))
             if path not in dependencies or location not in allowed:
@@ -100,7 +106,7 @@ def _use_diagnostics(lines, expected, dependencies, cwd, *, quiet):
                 return None
             warned = True
         consumed += 1
-    if seen != allowed or (not quiet and not warned):
+    if seen != allowed or (not quiet and (not warned or (missing and not saw_missing))):
         return None
     return lines[consumed:]
 

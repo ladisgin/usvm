@@ -70,6 +70,14 @@ Use `analyze model.scad --diagnose-use-errors` to investigate a finite model ass
 
 A witness requires a matching parser error in both normal and quiet native replay, a matching missing-function warning before any user output and the predicted assertion at its original location. If no violation is found after losing a library, the command reports `unsupported`. Standard analysis keeps strict source validation.
 
+The same diagnostic mode can investigate one missing nested `use` inside
+a used library. An unresolved function in the importing file is tentatively
+treated as returning `undef`. The parser probe and normal replay must name the
+missing path. Replay must also report the unknown function at its source
+location, and quiet replay must reproduce the assertion. This establishes
+co-occurrence, not which declarations the missing file should contain.
+A missing main-unit dependency or missing `include` remains fatal.
+
 ### Observing echo
 
 ```sh
