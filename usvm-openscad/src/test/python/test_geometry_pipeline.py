@@ -41,6 +41,28 @@ polyhedron([[0,1,0],[2,1,0],[1,x,0],[0,0,1]],[[0,2,1],[0,1,3],[1,2,3],[2,0,3]]);
                 self.assertEqual(1, measured["degenerateTriangles"])
                 self.assertEqual(3, len(set(map(tuple, measured["firstDegenerate"]))))
 
+    def test_polyhedron_intersection_before_boolean(self):
+        self.model.write_text("""
+difference() {
+    cube(1);
+    translate([20,0,0])
+        polyhedron([[0,0,0],[4,0,0],[0,4,0],[x,1,-1],[x,1,1],[x,2,1]], [[0,1,2],[3,4,5]]);
+}
+""")
+        query = {"kind": "polyhedron_simple", "identity": "csg6"}
+        for engine in ("symbolic", "native"):
+            options = ("--geometry-engine", engine, "--inputs")
+            self.analyze(0, "no_violation", query, *options, '{"x":[5]}')
+            report = self.analyze(1, "confirmed", query, *options, '{"x":[5,1]}')
+            self.assertEqual({"x": 1}, report.get("analysis", report)["inputs"])
+            if engine == "symbolic":
+                result = report["replay"]["observation"]
+                self.assertEqual("intersection", result["defect"])
+                self.assertEqual([0, 1], result["faceIndices"])
+        self.analyze(2, "error", dict(query, identity="index"))
+        self.model.write_text("polyhedron([[0,0,0],[1,0,0],[1,1,0],[0,1,0]], [[0,1,2,3]]);")
+        self.analyze(3, "unsupported", query)
+
     def test_polyhedron_edges(self):
         self.model.write_text("""
 module shell(k=1, reverse=false) {

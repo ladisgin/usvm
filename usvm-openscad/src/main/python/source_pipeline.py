@@ -377,7 +377,7 @@ def execute(args):
         if mode not in ("model", "module"):
             raise InputError("--geometry requires a model or --module")
         geometry = validate_query(read_json_argument(args.geometry))
-        if geometry["kind"] in ("polyhedron_edges", "ascii_stl_nondegenerate") and continuous:
+        if geometry["kind"] in ("polyhedron_edges", "polyhedron_simple", "ascii_stl_nondegenerate") and continuous:
             raise InputError(f"{geometry['kind']} requires finite inputs")
         if ideal_z and (geometry["kind"] != "bounds" or len(geometry["min"]) != 3 or
                        any(v is not None for k in ("min", "max") for v in geometry[k][:2])):

@@ -169,6 +169,21 @@ and reports edge multiplicities. Replay requires one readable polyhedron and
 rejects CSG containing strings. A different native serialization may leave
 a candidate unconfirmed. Continuous domains and nesting under `all` are unsupported.
 
+The standalone finite-domain query `--geometry '{"kind":"polyhedron_simple","identity":"csg6"}'`
+checks one nonempty local triangle mesh for self-intersections before transforms
+and Boolean operations. Each coordinate is rounded as in `csg6`, then read back as
+binary64. Equal points are welded. Zero-area triangles, duplicate faces and
+contacts beyond a shared vertex or a complete shared edge fail the query.
+Open surfaces are allowed. Use the edge query separately to check closure
+and relative winding. Faces with other arities are unsupported.
+
+The JVM sweeps triangle bounding boxes, then uses exact integer predicates on
+the resulting binary64 coordinates. On the JVM each mesh is limited to `--max-nodes`
+vertices, faces and overlapping box pairs and 64 times that many sweep comparisons.
+The symbolic search does not render. Replay uses the timeout and tests the original CSG export
+independently and returns zero-based face indices for a defect. As with edge
+checks, differences in printed precision can affect whether a defect is observed.
+
 `analyze part.scad --polyhedron-faces` reports the evaluated point coordinates and ordered face indices in `analysis.polyhedron.points` and `analysis.polyhedron.faces` before transforms, Boolean operations or triangulation. For example, inspect a named module at one finite input configuration:
 
 ```sh

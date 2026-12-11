@@ -43,13 +43,17 @@ def validate_query(query):
         if set(q) != {"kind", "checks"} or not isinstance(q["checks"], list) or not q["checks"]:
             raise ValueError("all requires a nonempty checks array")
         q["checks"] = [validate_query(check) for check in q["checks"]]
-        if any(check["kind"] in ("polyhedron_edges", "ascii_stl_nondegenerate") for check in q["checks"]):
+        if any(check["kind"] in ("polyhedron_edges", "polyhedron_simple", "ascii_stl_nondegenerate")
+               for check in q["checks"]):
             raise ValueError("Mesh checks must be standalone queries")
         if len({_dimension(check) for check in q["checks"]}) != 1:
             raise ValueError("all checks must use the same model dimension")
     elif kind == "ascii_stl_nondegenerate":
         if set(q) != {"kind"}:
             raise ValueError("ascii_stl_nondegenerate takes no fields besides kind")
+    elif kind == "polyhedron_simple":
+        if set(q) != {"kind", "identity"} or q["identity"] != "csg6":
+            raise ValueError("polyhedron_simple requires identity csg6")
     elif kind == "polyhedron_edges":
         if set(q) != {"kind", "identity"} or q["identity"] not in ("index", "csg6"):
             raise ValueError("polyhedron_edges requires identity index or csg6")
@@ -272,7 +276,7 @@ def _nef(path):
         return "1" in marks, vertices
 
 
-def _polyhedron_edges(path, query):
+def _read_polyhedron(path):
     # Native replay uses the actual CSG serialization, before tessellation or Boolean operations.
     text = path.read_text(encoding="utf-8")
     if '"' in text:
@@ -285,12 +289,18 @@ def _polyhedron_edges(path, query):
     if not all(isinstance(p, list) and len(p) == 3 and all(math.isfinite(_number(x)) for x in p)
                for p in points):
         raise ValueError("Invalid native polyhedron coordinates")
+    for face in faces:
+        if not isinstance(face, list) or any(type(i) != int or not 0 <= i < len(points) for i in face):
+            raise ValueError("Invalid native polyhedron face")
+    return points, faces
+
+
+def _polyhedron_edges(path, query):
+    points, faces = _read_polyhedron(path)
     vertices = list(range(len(points))) if query["identity"] == "index" else list(map(tuple, points))
     directed = Counter()
     collapsed = 0
     for face in faces:
-        if not isinstance(face, list) or any(type(i) != int or not 0 <= i < len(points) for i in face):
-            raise ValueError("Invalid native polyhedron face")
         row = [vertices[i] for i in face]
         collapsed += len(row) < 3 or len(set(row)) != len(row)
         directed.update(zip(row, row[1:] + row[:1]))
@@ -302,6 +312,133 @@ def _polyhedron_edges(path, query):
     return {**query, "passed": passed, "vertices": len(set(vertices)), "faces": len(faces),
             "collapsedFaces": collapsed, "sameDirectionPairs": same,
             "edgeIncidences": dict(Counter(incidences.values()))}
+
+
+def _sub(a, b):
+    return a[0] - b[0], a[1] - b[1], a[2] - b[2]
+
+
+def _cross(a, b):
+    return (a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0])
+
+
+def _dot(a, b):
+    return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]
+
+
+def _segment_hits(a, b, triangle, normal):
+    """Closed segment vs closed nondegenerate triangle, in exact integer coordinates."""
+    p, q, r = triangle
+    h = _dot(normal, _sub(a, p))
+    k = _dot(normal, _sub(b, p))
+    if (h > 0 and k > 0) or (h < 0 and k < 0):
+        return False
+    direction = _sub(b, a)
+    edges = ((p, q), (q, r), (r, p))
+    if h or k:
+        # The segment meets the plane. Signed volumes test which side of
+        # each triangle edge contains that crossing, without computing it.
+        sides = [_dot(direction, _cross(_sub(x, a), _sub(y, a))) for x, y in edges]
+        return min(sides) >= 0 or max(sides) <= 0
+    # Coplanar: look for a separating line along any of the four edges.
+    for x, y in edges:
+        inward = _cross(normal, _sub(y, x))
+        if _dot(inward, _sub(a, x)) < 0 and _dot(inward, _sub(b, x)) < 0:
+            return False
+    axis = _cross(normal, direction)
+    heights = [_dot(axis, _sub(x, a)) for x in triangle]
+    return min(heights) <= 0 <= max(heights)
+
+
+def _triangle_defect(a, b, normal_a, normal_b):
+    shared = set(a).intersection(b)
+    if len(shared) == 3:
+        return "duplicate"
+    if len(shared) == 2:
+        # A common edge permits noncoplanar faces or coplanar faces on
+        # opposite sides of the edge. Align both normals to that edge.
+        p, q = shared
+        u, = set(a) - shared
+        v, = set(b) - shared
+        if _dot(normal_a, _sub(v, p)):
+            return None
+        edge = _sub(q, p)
+        if _dot(_cross(edge, _sub(u, p)), _cross(edge, _sub(v, p))) > 0:
+            return "intersection"
+        return None
+    # For one shared vertex an intersection beyond it reaches at least
+    # one opposite edge: extend a ray from the vertex until a face ends.
+    for source, target, normal in ((a, b, normal_b), (b, a, normal_a)):
+        for i in range(3):
+            x, y = source[i-1], source[i]
+            if x not in shared and y not in shared and _segment_hits(x, y, target, normal):
+                return "intersection"
+    return None
+
+
+def _polyhedron_simple(path, query, deadline):
+    budget = max(deadline - time.monotonic(), 0)
+
+    def check_time():
+        if time.monotonic() > deadline:
+            raise subprocess.TimeoutExpired("polyhedron measurement", budget)
+
+    check_time()
+    points, faces = _read_polyhedron(path)
+    check_time()
+    if not faces or any(len(face) != 3 for face in faces):
+        raise ValueError("polyhedron_simple requires a nonempty triangle mesh")
+    # Printed coordinates are interpreted as binary64, even for integer
+    # literals. All denominators are powers of two, so their max is an LCM.
+    ratios = []
+    scale = 1
+    for i, point in enumerate(points):
+        if i % 1024 == 0:
+            check_time()
+        row = [float(x).as_integer_ratio() for x in point]
+        scale = max(scale, *(d for _, d in row))
+        ratios.append(row)
+    vertices = [tuple(n * (scale // d) for n, d in row) for row in ratios]
+    del ratios
+    report = {**query, "vertices": len(set(vertices)), "faces": len(faces)}
+    triangles, normals, bounds = [], [], []
+    for i, face in enumerate(faces):
+        if i % 256 == 0:
+            check_time()
+        a, b, c = triangle = tuple(vertices[k] for k in face)
+        normal = _cross(_sub(b, a), _sub(c, a))
+        if not any(normal):
+            return {**report, "passed": False, "defect": "degenerate", "faceIndices": [i]}
+        triangles.append(triangle)
+        normals.append(normal)
+        bounds.append(tuple((min(v), max(v)) for v in zip(*triangle)))
+
+    # Sweep the widest axis. Keep the first conflicting pair in source
+    # order, independent of the sweep direction and input vertex order.
+    axis = max(range(3), key=lambda k: max(b[k][1] for b in bounds) - min(b[k][0] for b in bounds))
+    y, z = (axis + 1) % 3, (axis + 2) % 3
+    order = sorted(range(len(faces)), key=lambda i: bounds[i][axis][0])
+    first = defect = None
+    for pos, i in enumerate(order):
+        check_time()
+        upper = bounds[i][axis][1]
+        lo_y, hi_y = bounds[i][y]
+        lo_z, hi_z = bounds[i][z]
+        for index in range(pos + 1, len(order)):
+            if index % 1024 == 0:
+                check_time()
+            j = order[index]
+            box = bounds[j]
+            if box[axis][0] > upper:
+                break
+            if box[y][0] > hi_y or box[y][1] < lo_y or box[z][0] > hi_z or box[z][1] < lo_z:
+                continue
+            pair = (i, j) if i < j else (j, i)
+            if first is None or pair < first:
+                reason = _triangle_defect(triangles[i], triangles[j], normals[i], normals[j])
+                if reason:
+                    first, defect = pair, reason
+    return {**report, "passed": first is None, "defect": defect, "faceIndices": list(first or ())}
 
 
 def observe(source, query, *, libraries=(), definitions=(), timeout=60):
@@ -317,10 +454,13 @@ def observe(source, query, *, libraries=(), definitions=(), timeout=60):
     definitions = tuple(definitions)
     with tempfile.TemporaryDirectory(prefix="usvm-geometry-") as tmp:
         work = Path(tmp)
-        if q["kind"] == "polyhedron_edges":
+        if q["kind"] in ("polyhedron_edges", "polyhedron_simple"):
             csg = work / "shape.csg"
             _render(source, csg, definitions=(*definitions, "$preview=false"), **settings)
-            result = _polyhedron_edges(csg, q)
+            if q["kind"] == "polyhedron_simple":
+                result = _polyhedron_simple(csg, q, settings["deadline"])
+            else:
+                result = _polyhedron_edges(csg, q)
             if time.monotonic() > settings["deadline"]:
                 raise subprocess.TimeoutExpired("polyhedron measurement", timeout)
             return result

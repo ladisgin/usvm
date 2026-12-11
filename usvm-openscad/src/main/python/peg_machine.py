@@ -1597,8 +1597,8 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
             return shapes
         if geometry is None:
             return lit(True)
-        if geometry.get("kind") == "polyhedron_edges":
-            return ["op", "geom_check", lit("polyhedron_edges:" + geometry["identity"]), shapes]
+        if geometry.get("kind") in ("polyhedron_edges", "polyhedron_simple"):
+            return ["op", "geom_check", lit(geometry["kind"] + ":" + geometry["identity"]), shapes]
         return ["op", "geom_check", lit(json.dumps(geometry, allow_nan=False, sort_keys=True)), shapes]
 
     if name is None:

@@ -7,8 +7,6 @@ import com.google.gson.JsonParseException
 import com.google.gson.Strictness
 import org.usvm.approximation.RealInterval
 import java.math.BigDecimal
-import java.math.MathContext
-import java.math.RoundingMode
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -155,10 +153,9 @@ internal class GeometryExecution(
     private data class Mesh(val points: List<List<Number>>, val faces: List<List<Int>>) {
         fun pairedEdges(byCoordinate: Boolean): Boolean {
             val ids = if (byCoordinate) {
-                val precision = MathContext(6, RoundingMode.HALF_UP)
                 val seen = mutableMapOf<List<BigDecimal>, Int>()
                 points.map { point ->
-                    val key = point.map { BigDecimal(it.toDouble(), precision).stripTrailingZeros() }
+                    val key = point.map(::csgCoordinate)
                     seen.getOrPut(key) { seen.size }
                 }
             } else points.indices.toList()
@@ -234,11 +231,14 @@ internal class GeometryExecution(
         val query = Query(contract, selectedRoots(operands[1]))
         results[query]?.let { cacheHits++; return it }
         val hasIntervals = query.roots.any { it.continuous }
-        if (contract == "polyhedron_edges:index" || contract == "polyhedron_edges:csg6") {
-            if (continuousSearch || hasIntervals) unsupportedGeometry("Edge checks require finite inputs")
+        if (contract in listOf("polyhedron_edges:index", "polyhedron_edges:csg6", "polyhedron_simple:csg6")) {
+            if (continuousSearch || hasIntervals) unsupportedGeometry("Mesh checks require finite inputs")
             if (evaluations >= maxEvaluations) throw DiagramBudgetExceeded("Geometry evaluation budget exceeded")
             evaluations++
-            val passed = polyhedron(query.roots).pairedEdges(contract.endsWith(":csg6"))
+            val mesh = polyhedron(query.roots)
+            val passed = if (contract == "polyhedron_simple:csg6") {
+                simpleTriangles(mesh.points, mesh.faces, maxNodes)
+            } else mesh.pairedEdges(contract.endsWith(":csg6"))
             results[query] = passed
             return passed
         }

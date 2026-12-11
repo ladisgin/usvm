@@ -1,12 +1,14 @@
+import json
 import math
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "main/python"))
-from geometry_kernel import _ascii_triangles, observe, validate_query
+from geometry_kernel import _ascii_triangles, _polyhedron_simple, observe, validate_query
 
 
 class GeometryQueryTests(unittest.TestCase):
@@ -35,6 +37,10 @@ endsolid sample
 
     def test_reject_malformed_queries(self):
         for query in [
+            {"kind": "polyhedron_simple"},
+            {"kind": "polyhedron_simple", "identity": "index"},
+            {"kind": "polyhedron_simple", "identity": "csg6", "epsilon": 0},
+            {"kind": "all", "checks": [{"kind": "polyhedron_simple", "identity": "csg6"}]},
             {"kind": "ascii_stl_nondegenerate", "threshold": 1},
             {"kind": "all", "checks": [{"kind": "ascii_stl_nondegenerate"}]},
             {"kind": "volume", "min": 0, "max": math.inf},
@@ -49,6 +55,69 @@ endsolid sample
                 validate_query(query)
 
 
+class TriangleMeshTests(unittest.TestCase):
+    query = {"kind": "polyhedron_simple", "identity": "csg6"}
+    base = [[0, 0, 0], [4, 0, 0], [0, 4, 0]]
+
+    def measure(self, points, faces, deadline=math.inf):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "shape.csg"
+            path.write_text(f"polyhedron(points = {json.dumps(points)}, faces = {json.dumps(faces)}, convexity = 1);")
+            return _polyhedron_simple(path, self.query, deadline)
+
+    def test_shared_geometry_uses_coordinates_not_indices(self):
+        a, b, c = self.base
+        for other, expected in [
+            ([a, [-1, 0, 0], [0, -1, 0]], None),           # one common vertex
+            ([a, b, [0, -1, 0]], None),                    # opposite half-planes
+            ([b, a, [1, 1, 1]], None),                     # noncoplanar hinge
+            ([a, b, [1, 1, 0]], "intersection"),           # overlap beyond common edge
+            ([a, [1, 1, -1], [1, 1, 1]], "intersection"),  # crosses from shared vertex
+            ([a, [1, 1, 0], [0, -1, 0]], "intersection"),
+            ([b, a, c], "duplicate"),
+        ]:
+            with self.subTest(other=other):
+                result = self.measure(self.base + other, [[0, 1, 2], [3, 4, 5]])
+                self.assertEqual(expected, result["defect"])
+                self.assertEqual(expected is None, result["passed"])
+                self.assertEqual([] if expected is None else [0, 1], result["faceIndices"])
+
+    def test_crossings_and_contacts_without_shared_vertices(self):
+        for other, passed in [
+            ([[1, 1, -1], [1, 1, 1], [5, 1, 0]], False),
+            ([[1, 1, 0], [2, 1, 0], [1, 2, 0]], False),   # contained
+            ([[2, 0, 0], [1, -1, 0], [3, -1, 0]], False), # T junction
+            ([[2, 0, 0], [2, -1, 1], [2, -1, -1]], False),
+            ([[3, 3, 0], [4, 3, 0], [3, 4, 0]], True),    # overlapping boxes only
+            ([[3, 3, -1], [3, 3, 1], [5, 3, 0]], True),
+        ]:
+            with self.subTest(other=other):
+                result = self.measure(self.base + other, [[0, 1, 2], [3, 4, 5]])
+                self.assertEqual(passed, result["passed"])
+                self.assertEqual(None if passed else "intersection", result["defect"])
+
+    def test_exact_binary64_and_degenerate_faces(self):
+        tiny = [[0, 0, 0], [1e-250, 0, 0], [0, 1e-250, 0]]
+        self.assertTrue(self.measure(tiny, [[0, 1, 2]])["passed"])
+        for points in ([[0, 0, 0], [1, 2, 3], [2, 4, 6]],
+                       [[2**53, 0, 0], [2**53+1, 0, 0], [1, 1, 0]]):
+            result = self.measure(points, [[0, 1, 2]])
+            self.assertEqual("degenerate", result["defect"])
+            self.assertEqual([0], result["faceIndices"])
+
+    def test_first_pair_in_source_order(self):
+        points = self.base + [[x-10, y, z] for x, y, z in self.base]
+        result = self.measure(points, [[0, 1, 2], [3, 4, 5], [3, 4, 5], [0, 1, 2]])
+        self.assertEqual([0, 3], result["faceIndices"])
+
+    def test_unsupported_inputs_and_deadline(self):
+        for faces in ([], [[]], [[0]], [[0, 1]], [[0, 1, 2, 0]], [[0, 1, 3]]):
+            with self.subTest(faces=faces), self.assertRaises(ValueError):
+                self.measure(self.base, faces)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.measure(self.base, [[0, 1, 2]], deadline=-1)
+
+
 @unittest.skipUnless(shutil.which("openscad"), "native OpenSCAD required")
 class NativeGeometryTests(unittest.TestCase):
     def setUp(self):
@@ -59,6 +128,14 @@ class NativeGeometryTests(unittest.TestCase):
     def check(self, code, query, **kwargs):
         self.path.write_text(code)
         return observe(self.path, query, **kwargs)
+
+    def test_polyhedron_simple_before_boolean_operations(self):
+        code = "polyhedron([[0,0,0],[4,0,0],[0,4,0],[1,1,-1],[1,1,1],[5,1,0]],[[0,1,2],[3,4,5]]);"
+        result = self.check("difference(){cube(); " + code + "}", TriangleMeshTests.query)
+        self.assertEqual("intersection", result["defect"])
+        self.assertEqual([0, 1], result["faceIndices"])
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            self.check(code + code, TriangleMeshTests.query)
 
     def test_unlisted_named_argument_preserves_native_geometry(self):
         self.assertTrue(self.check(
