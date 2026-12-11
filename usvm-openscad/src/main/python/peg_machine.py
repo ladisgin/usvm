@@ -78,6 +78,17 @@ def string_value(raw):
     return re.sub(r"\\(?:x[0-7][0-9a-fA-F]|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{6}|[\s\S])|\n", replace, raw)
 
 
+def literal_expression(node):
+    kind = type(node).__name__
+    if kind == "StringLiteral":
+        return lit(string_value(node.val))
+    if kind in ("NumberLiteral", "BooleanLiteral"):
+        return lit(node.val)
+    if kind == "UndefinedLiteral":
+        return lit(None)
+    return None
+
+
 def pure_value(expr):
     """The unused result of these operations cannot conceal a call or a check."""
     if expr[0] in ("lit", "var"):
@@ -416,12 +427,9 @@ class Compiler:
             if name == "PI":
                 return lit(math.pi)
             return self.fail(n, "Unresolved variable " + name)
-        if t == "StringLiteral":
-            return lit(string_value(n.val))
-        if t in ("NumberLiteral", "BooleanLiteral"):
-            return lit(n.val)
-        if t == "UndefinedLiteral":
-            return lit(None)
+        literal = literal_expression(n)
+        if literal is not None:
+            return literal
         if t in BINARY:
             return ["op", BINARY[t], self.expr(n.left, env), self.expr(n.right, env)]
         if t in ("UnaryMinusOp", "LogicalNotOp"):
@@ -863,11 +871,22 @@ class SourceMachine:
         if supplied is None:
             return None, extras
         retained = list(supplied.items())
-        if not self.observe_echo or not retained:
+        if not retained:
             return retained, extras
-        # A special formal's default can be visible in the caller while native
-        # OpenSCAD evaluates an actual. The ordinary call frame evaluates actuals first.
-        if any(p.name.name.startswith("$") for p in params) and any(v[0] != "lit" for _, v in retained):
+        # Native OpenSCAD installs special defaults before evaluating actuals.
+        # With a self-binding the value stays constant for every actual, even
+        # if the native binding map visits another parameter first.
+        specials = [p for p in params if p.name.name.startswith("$")]
+        if len(specials) == 1:
+            name = specials[0].name.name
+            default = literal_expression(specials[0].default)
+            if default is not None and supplied.get(name) == ["dynamic", name]:
+                retained = [(key, default if value == ["dynamic", name] else value)
+                            for key, value in retained]
+                if not all(pure_value(value) for _, value in retained):
+                    return [[key, ["unsupported", "Dependent argument with a special formal self-binding"]]
+                            for key, _ in retained], extras
+        if self.observe_echo and specials and not all(pure_value(value) for _, value in retained):
             return [[name, ["unsupported", "Computed argument with a special formal during echo observation"]]
                     for name, _ in retained], extras
         return self.binding_arguments(retained, other_bindings=self.binding_effects(params, caller, target)), extras
@@ -878,7 +897,7 @@ class SourceMachine:
         if not self.observe_echo:
             return args
         specials = [(i, name, expr) for i, (name, expr) in enumerate(args) if name and name.startswith("$")]
-        if specials and len(args) > 1 and not all(v[0] == "lit" for _, v in args):
+        if specials and len(args) > 1 and not all(pure_value(v) for _, v in args):
             if len(args) != 2 or len(specials) != 1 or specials[0][2][0] != "lit":
                 return [[label, ["unsupported", "Dynamic argument binding order during echo observation"]]
                         for label, _ in args]
@@ -1365,9 +1384,21 @@ class SourceCompiler(Compiler):
             elif last[name] != i:
                 continue
             bound.append([name, value])
+        # Built-ins have no user-defined special defaults. A self-reference
+        # reads the caller's value and cannot affect other lexical expressions.
+        if all(pure_value(value) or value == ["dynamic", name] for name, value in bound):
+            return bound
         # A labelled actual can replace a positional binding of the same formal.
         mixed = positional > 0 and any(not label.startswith("$") for label in last)
         return self.machine.binding_arguments(bound, other_bindings=mixed)
+
+    def builtin_children(self, n, env, special, bindings):
+        block_bindings, children = self.block_contents(n.children, env)
+        for key, value in block_bindings:
+            # Evaluate local initializers. An explicit special actual
+            # retains precedence over a same-named block assignment.
+            bindings.append([self.fresh("ignored") if key in special else key, value])
+        return children
 
     def geometry_builtin(self, n, env, name):
         if name == "surface":
@@ -1411,11 +1442,7 @@ class SourceCompiler(Compiler):
         args = list(reversed(refs))
         children = lit([])
         if name in self.GROUPS:
-            block_bindings, children = self.block_contents(n.children, env)
-            for key, value in block_bindings:
-                # Evaluate local initializers. An explicit special actual
-                # retains precedence over a same-named block assignment.
-                bindings.append([self.fresh("ignored") if key in special else key, value])
+            children = self.builtin_children(n, env, special, bindings)
         if name in self.TESSELLATED:
             args = [*args, *[(label, ["dynamic", label]) for label in self.FRAGMENT_VARIABLES]]
         result = self.geom_node(name, args, children) if self.machine.geometry else children
@@ -1495,7 +1522,9 @@ class SourceCompiler(Compiler):
                     if name not in ("rotate_extrude", "linear_extrude") or specials != ["$fn"]:
                         return self.fail(n, "Special arguments to built-in geometry modules")
                     fn = next(slot for (label, _), (slot, _) in zip(args, slots) if label == "$fn")
-                    return ["let", slots + [["$fn", ["var", fn]]], self.block(n.children, env)]
+                    slots.append(["$fn", ["var", fn]])
+                    children = self.builtin_children(n, env, specials, slots)
+                    return ["let", slots, children]
                 children = self.block(n.children, env)
                 return ["let", slots, children] if slots else children
             return self.fail(n, "Unknown module: " + name)

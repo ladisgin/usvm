@@ -200,6 +200,49 @@ echo(g(3, echo("unused") 4));
         self.assertEqual(values, [json.loads(line[6:]) for line in native.read_text().splitlines()
                                   if line.startswith("ECHO: ")])
 
+    def test_echo_order_independent_special_actuals(self):
+        source = self.write("specials.scad", """$fn=12;
+n=3;
+module show(x, $fn=64) { echo([x,$fn]); }
+module pitch(a,b) { echo([a,b,$pitch]); }
+show(n+1);
+show(n*2,$fn=$fn);
+show([n,2],$fn=n+5);
+pitch(n+1,2*n,$pitch=[n,n+1]);
+cylinder(r=n,h=2*n,$fn=$fn);
+linear_extrude(height=n,$fn=$fn) { $fn=99; echo($fn); square(1); }
+rotate_extrude(angle=n,$fn=2*n) { $fn=echo($fn+1) 99; echo($fn); square(1); }
+echo($fn);
+""")
+        report = self.run_cli(0, "observed", "analyze", source, "--observe-echo",
+                              "--inputs", '{"n":[3,5]}')
+        for n in (3, 5):
+            values = [event["arguments"][0]["value"] for event in report["analysis"]["echoEvents"]
+                      if event["inputs"]["n"] == n]
+            native = self.cwd / "specials.echo"
+            subprocess.run(["openscad", "-o", native, "-D", f"n={n}", source], check=True)
+            expected = [json.loads(line[6:]) for line in native.read_text().splitlines()
+                        if line.startswith("ECHO: ")]
+            self.assertEqual([[n+1, 64], [n*2, 64], [[n, 2], n+5], [n+1, 2*n, [n, n+1]],
+                              12, 2*n+1, 2*n, 12], expected)
+            self.assertEqual(expected, values)
+
+    def test_special_self_reference_is_independent_of_observation(self):
+        source = self.write("forward.scad", """$fn=12;
+module check($fn=64) { assert($fn == 64); }
+check($fn=$fn);
+""")
+        for flags in ([], ["--observe-echo"]):
+            self.run_cli(0, "no_violation", "analyze", source, *flags)
+
+    def test_self_binding_is_visible_to_sibling_arguments(self):
+        source = self.write("sibling.scad", """$fn=12;
+module check(x,$fn=17) { assert(x != $fn); }
+check(x=$fn,$fn=$fn);
+""")
+        for flags in ([], ["--observe-echo"]):
+            self.run_cli(1, "confirmed", "analyze", source, *flags)
+
     def test_echo_with_computed_actual_and_special_formal_is_inconclusive(self):
         for definition in ('function f($fn=17,x)=x; echo(f(x=$fn));',
                            'g=function(x,$p) x; echo(g(echo($p) $p,42));'):
