@@ -25,6 +25,22 @@ class GeometryPipelineTest(unittest.TestCase):
         self.assertEqual(status, report["status"], report)
         return report
 
+    def test_ascii_stl_rounding_can_make_distinct_vertices_collinear(self):
+        self.model.write_text("""
+polyhedron([[0,1,0],[2,1,0],[1,x,0],[0,0,1]],[[0,2,1],[0,1,3],[1,2,3],[2,0,3]]);
+""")
+        query = {"kind": "ascii_stl_nondegenerate"}
+        for engine in ("symbolic", "native"):
+            options = ("--geometry-engine", engine, "--inputs")
+            self.analyze(0, "no_violation", query, *options, '{"x":[2]}')
+            report = self.analyze(1, "confirmed", query, *options, '{"x":[2,1.000001]}')
+            self.assertEqual({"x": 1.000001}, report.get("analysis", report)["inputs"])
+            if engine == "symbolic":
+                measured = report["replay"]["observation"]
+                self.assertEqual(4, measured["triangles"])
+                self.assertEqual(1, measured["degenerateTriangles"])
+                self.assertEqual(3, len(set(map(tuple, measured["firstDegenerate"]))))
+
     def test_polyhedron_edges(self):
         self.model.write_text("""
 module shell(k=1, reverse=false) {

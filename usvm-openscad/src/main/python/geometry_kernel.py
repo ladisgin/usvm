@@ -1,6 +1,7 @@
 """Measure regularized OpenSCAD solids with the native final-render backend."""
 import argparse
 from collections import Counter
+from decimal import Decimal
 import json
 import math
 import os
@@ -42,10 +43,13 @@ def validate_query(query):
         if set(q) != {"kind", "checks"} or not isinstance(q["checks"], list) or not q["checks"]:
             raise ValueError("all requires a nonempty checks array")
         q["checks"] = [validate_query(check) for check in q["checks"]]
-        if any(check["kind"] == "polyhedron_edges" for check in q["checks"]):
-            raise ValueError("polyhedron_edges must be a standalone query")
+        if any(check["kind"] in ("polyhedron_edges", "ascii_stl_nondegenerate") for check in q["checks"]):
+            raise ValueError("Mesh checks must be standalone queries")
         if len({_dimension(check) for check in q["checks"]}) != 1:
             raise ValueError("all checks must use the same model dimension")
+    elif kind == "ascii_stl_nondegenerate":
+        if set(q) != {"kind"}:
+            raise ValueError("ascii_stl_nondegenerate takes no fields besides kind")
     elif kind == "polyhedron_edges":
         if set(q) != {"kind", "identity"} or q["identity"] not in ("index", "csg6"):
             raise ValueError("polyhedron_edges requires identity index or csg6")
@@ -118,6 +122,53 @@ def _render(source, output, *, env, deadline, definitions=(), fmt=None, nef=Fals
     if not output.is_file() or not output.stat().st_size:
         raise ValueError("OpenSCAD produced no geometry artifact")
     return "nonmanifold" if nef and any(re.fullmatch(r"\s*Simple:\s+no\s*", line) for line in log) else "ok"
+
+
+def _ascii_triangles(path):
+    """Test collinearity of OpenSCAD's printed decimal vertices without binary rounding."""
+    number = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?")
+
+    def triple(fields):
+        if len(fields) != 3 or any(len(x) > 32 or not number.fullmatch(x) for x in fields):
+            raise ValueError("Invalid ASCII STL coordinates")
+        return [Decimal(x).as_integer_ratio() for x in fields]
+
+    count = degenerate = 0
+    example = None
+    with path.open(encoding="ascii") as stream:
+        def expect(tokens):
+            fields = stream.readline().split()
+            if fields[:len(tokens)] != tokens:
+                raise ValueError("Invalid ASCII STL record")
+            return fields[len(tokens):]
+
+        name = expect(["solid"])
+        while True:
+            fields = stream.readline().split()
+            if fields == ["endsolid", *name]:
+                break
+            if fields[:2] != ["facet", "normal"]:
+                raise ValueError("Expected ASCII STL facet normal")
+            triple(fields[2:])
+            if expect(["outer", "loop"]):
+                raise ValueError("Invalid ASCII STL loop")
+            rows = [expect(["vertex"]) for _ in range(3)]
+            if expect(["endloop"]) or expect(["endfacet"]):
+                raise ValueError("Invalid ASCII STL facet")
+            ratios = [triple(row) for row in rows]
+            scale = math.lcm(*(d for row in ratios for _, d in row))
+            a, b, c = [[n * (scale // d) for n, d in row] for row in ratios]
+            u = [x - y for x, y in zip(b, a)]
+            v = [x - y for x, y in zip(c, a)]
+            count += 1
+            if all(u[i] * v[i - 1] == v[i] * u[i - 1] for i in range(3)):
+                degenerate += 1
+                if example is None:
+                    example = rows
+        if not count or any(line.strip() for line in stream):
+            raise ValueError("Expected one nonempty ASCII STL solid")
+    return {"kind": "ascii_stl_nondegenerate", "passed": not degenerate, "triangles": count,
+            "degenerateTriangles": degenerate, "firstDegenerate": example}
 
 
 def _mesh(path):
@@ -272,6 +323,14 @@ def observe(source, query, *, libraries=(), definitions=(), timeout=60):
             result = _polyhedron_edges(csg, q)
             if time.monotonic() > settings["deadline"]:
                 raise subprocess.TimeoutExpired("polyhedron measurement", timeout)
+            return result
+        if q["kind"] == "ascii_stl_nondegenerate":
+            mesh_path = work / "shape.stl"
+            if _render(source, mesh_path, fmt="asciistl", definitions=definitions, **settings) != "ok":
+                raise ValueError("Expected a nonempty 3D ASCII STL export")
+            result = _ascii_triangles(mesh_path)
+            if time.monotonic() > settings["deadline"]:
+                raise subprocess.TimeoutExpired("ASCII STL measurement", timeout)
             return result
         native = work / "shape.nef3"
         mesh_path = work / "shape.stl"

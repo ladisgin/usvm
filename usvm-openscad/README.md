@@ -192,6 +192,7 @@ The symbolic engine represents the ordered CSG tree as a value of the finite-dom
 | --- | --- |
 | `empty`, `nonempty` | `dimension` of 2 or 3. Checks the rendered region or solid. |
 | `bounds` | Expected lower and upper coordinates in `min` and `max`. Use `null` to ignore individual coordinates. `tolerance` is absolute in model units and defaults to zero. |
+| `ascii_stl_nondegenerate` | Standalone finite-domain query with no parameters. Tests each triangle of the final OpenSCAD ASCII STL for zero area using exact arithmetic on the printed decimal coordinates. The symbolic engine caches native exports by CSG tree. Empty or invalid exports yield `unsupported` in symbolic search, `inconclusive` in native search or `unconfirmed` during candidate replay. |
 | `volume` | Inclusive lower and upper limits in cubic model units. Measured from a closed oriented binary STL triangle mesh. |
 | `disjoint_box`, `contains_box` | 3D axis-aligned box given by positive side lengths between `min` and `max`. Tests whether the intersection or the uncovered part of the box has interior. Contact at a face, edge or point alone has zero volume. |
 | `all` | Nonempty array `checks` of properties of the same dimension. Each measurement appears in the witness report. |

@@ -6,12 +6,37 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "main/python"))
-from geometry_kernel import observe, validate_query
+from geometry_kernel import _ascii_triangles, observe, validate_query
 
 
 class GeometryQueryTests(unittest.TestCase):
+    def test_ascii_exact_decimals_and_truncated_records(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "model.stl"
+            template = """solid sample
+ facet normal 0 0 1
+ outer loop
+ vertex 0 0 0
+ vertex 1e-1 0.3 0
+ vertex 0.3 {} 0
+ endloop
+ endfacet
+endsolid sample
+"""
+            path.write_text(template.format("0.9"))
+            self.assertEqual(1, _ascii_triangles(path)["degenerateTriangles"])
+            path.write_text(template.format("0.90000000000000001"))
+            self.assertTrue(_ascii_triangles(path)["passed"])
+            for invalid in (template.format("inf"), template.format("0.9")[:-9],
+                            "solid s\nendsolid s\n", template.format("1") + "junk"):
+                path.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    _ascii_triangles(path)
+
     def test_reject_malformed_queries(self):
         for query in [
+            {"kind": "ascii_stl_nondegenerate", "threshold": 1},
+            {"kind": "all", "checks": [{"kind": "ascii_stl_nondegenerate"}]},
             {"kind": "volume", "min": 0, "max": math.inf},
             {"kind": "volume", "min": 0, "max": 10**400},
             {"kind": "bounds", "min": [None, None], "max": [None, None]},
