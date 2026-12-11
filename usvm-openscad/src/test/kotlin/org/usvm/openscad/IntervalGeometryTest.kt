@@ -116,6 +116,38 @@ class IntervalGeometryTest {
     }
 
     @Test
+    fun compensatedGaugeClearsTheFacetGuardOnlyAboveTheThreshold() {
+        fun gauge(radius: Double) = node("cylinder", "r1" to RealInterval(2.0, 2.5),
+            "r2" to radius, "h" to 21, "\$fn" to 64)
+        fun contains(radius: Double) =
+            check("contains_box", gauge(radius), listOf(0.0, 0.0, 1.0), listOf(1.0, 0.1, 20.0))
+        assertFailsWith<UnsupportedOperationException> { contains(1.5) }
+        assertTrue(contains(1.5 / StrictMath.cos(Math.PI / 64)))
+        assertEquals(0, kernel.evaluations)
+    }
+
+    @Test
+    fun quarterTurnsMapWholeProbesBackInReverseEulerOrder() {
+        val body = node("cube", "size" to listOf(2, 4, RealInterval(6.0, 7.0)))
+        fun inside(shape: List<Any>, x: Double, y: Double, z: Double) {
+            val center = listOf(x, y, z)
+            assertTrue(check("contains_box", shape, center.map { it - 0.2 }, center.map { it + 0.2 }))
+        }
+        // Follow the interior point (1,3,5) through the forward OpenSCAD transforms.
+        inside(node("rotate", null to 90, children = body), -3.0, 1.0, 5.0)
+        inside(node("rotate", "a" to -90, children = body), 3.0, -1.0, 5.0)
+        inside(node("rotate", null to listOf(0, 90, 0), children = body), 5.0, 3.0, -1.0)
+        val xyz = node("rotate", "a" to listOf(90, 90, -90), children = body)
+        inside(xyz, -5.0, -3.0, -1.0)
+        val z = node("rotate", null to -90, children = body)
+        val y = node("rotate", null to listOf(0, 90, 0), children = z)
+        val zyx = node("rotate", null to listOf(90, 0, 0), children = y)
+        inside(zyx, 5.0, 3.0, -1.0)
+        assertTrue(check("disjoint_box", xyz, listOf(4.8, 2.8, -1.2), listOf(5.2, 3.2, -0.8)))
+        assertEquals(0, kernel.evaluations)
+    }
+
+    @Test
     fun continuesOnlyForSupportedCSGAndPreservesConservativeBoundary() {
         val body = node("cube", "size" to RealInterval(4.0, 5.0))
         val cap = node("cube", "size" to 6.0)
@@ -124,7 +156,10 @@ class IntervalGeometryTest {
         assertFailsWith<IntervalRefinement> {
             check("contains_box", common, listOf(1.0, 1.0, 1.0), listOf(4.0, 3.0, 3.0))
         }
-        for (unhandled in listOf(node("rotate", null to 90, children = body),
+        for (unhandled in listOf(node("rotate", null to 89.99, children = body),
+                node("rotate", "a" to 90, "v" to listOf(1, 1, 0), children = body),
+                node("rotate", null to RealInterval(89.0, 91.0), children = body),
+                node("rotate", null to listOf(0, RealInterval(0.0, 90.0), 0), children = body),
                 node("cylinder", "r" to RealInterval(4.0, 5.0)))) {
             assertFailsWith<UnsupportedOperationException> {
                 check("disjoint_box", unhandled, listOf(10.0, 10.0, 10.0), listOf(11.0, 11.0, 11.0))

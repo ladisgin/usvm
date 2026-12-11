@@ -112,7 +112,11 @@ private fun cylinderRelation(args: Map<String, Any?>, probe: GeometryBox): BoxRe
         else -> unsupported("ambiguous or incomplete radius arguments")
     }
     val radius = RealInterval(minOf(bottom.lower, top.lower), maxOf(bottom.upper, top.upper))
-    if (radius.lower <= 4 * vertexSlack * fn || h.lower <= 4 * vertexSlack)
+    // Keep each end edge 2*r*sin(pi/n) longer than 16 vertex guards.
+    // Concavity on [0, pi/4] gives sin(pi/n) >= 2*sqrt(2)/n for n >= 4.
+    // For triangles use the weaker bound 2/n on [0, pi/2].
+    val minRadius = (if (fn >= 4) 3 else 4) * vertexSlack * fn
+    if (radius.lower <= minRadius || h.lower <= 4 * vertexSlack)
         unsupported("cylinder too thin for the native facet and vertex guard")
     val (lo, hi) = span(h, args.centered())
     val z = slab(probe.axes[2], lo, hi)
@@ -223,6 +227,31 @@ internal fun extrusionRelation(labels: List<*>, values: List<*>, probe: Geometry
     return intersectRelations(listOf(slab(probe.axes[2], lo, hi), classifySection(guardedXY)))
 }
 
+/** OpenSCAD applies Euler rotations in X, Y, Z order. A quarter turn
+ * preserves axis alignment, so pulling back a box requires no hull. */
+private fun inverseRotation(angle: Any?, probe: GeometryBox): GeometryBox {
+    val angles = when (angle) {
+        is Number -> listOf(0, 0, angle)
+        is List<*> -> angle.takeIf { it.size <= 3 } ?: unsupported("too many rotation angles")
+        else -> unsupported("expected constant rotation angles")
+    }
+    val axes = probe.axes.toMutableList()
+    for (axis in angles.indices.reversed()) {
+        val degrees = (angles[axis] as? Number)?.toDouble() ?: unsupported("variable rotation angle")
+        if (abs(degrees) > coordinateLimit || degrees % 90.0 != 0.0)
+            unsupported("expected a bounded multiple of 90 degrees")
+        val i = (axis + 1) % 3
+        val j = (axis + 2) % 3
+        repeat(Math.floorMod((degrees / 90.0).toInt(), 4)) {
+            val old = axes[i]
+            axes[i] = axes[j]
+            axes[j] = -old
+        }
+    }
+    val guard = RealInterval(-vertexSlack, vertexSlack)
+    return probe.copy(axes = axes.map { it + guard })
+}
+
 /** Interpret a CSG node with the same ordered children as the native renderer. */
 internal fun classifyGeometry(
     name: String, labels: List<*>, values: List<*>, children: Int, probe: GeometryBox,
@@ -241,6 +270,7 @@ internal fun classifyGeometry(
             setOf("r", "d", "d1", "d2", "\$fn", "\$fa", "\$fs")), probe)
     }
     val local = when (name) {
+        "rotate" -> inverseRotation(geometryArguments(labels, values, listOf("a"))["a"], probe)
         "translate" -> {
             val args = geometryArguments(labels, values, listOf("v"))
             val offset = vector(args["v"])
