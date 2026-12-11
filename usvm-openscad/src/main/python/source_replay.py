@@ -72,6 +72,39 @@ def _matches_file(name, expected, dependencies, cwd):
     return matches == {expected}
 
 
+def _use_diagnostics(lines, expected, dependencies, cwd, *, quiet):
+    """Remove only verified dependency errors and matching lost-function warnings."""
+    from peg_machine import SYNTAX_ERROR
+
+    allowed = {(Path(item["origin"]), item["line"]) for item in expected["syntaxErrors"]}
+    seen = set()
+    warned = False
+    consumed = 0
+    # A multiline echo or assertion may contain arbitrary lines. Only trust
+    # the uninterrupted diagnostic prefix before any such output.
+    for line in lines:
+        error = SYNTAX_ERROR.fullmatch(line)
+        if error:
+            path = (cwd / error[1]).resolve()
+            location = (path, int(error[2]))
+            if path not in dependencies or location not in allowed:
+                return None
+            seen.add(location)
+        else:
+            warning = re.fullmatch(r"WARNING: Ignoring unknown function '([^']+)' in file (.+), line ([0-9]+)", line)
+            if quiet or not warning:
+                break
+            if not any(call["name"] == warning[1] and call["line"] == int(warning[3])
+                       and _matches_file(warning[2], Path(call["origin"]), dependencies, cwd)
+                       for call in expected["unavailableCalls"]):
+                return None
+            warned = True
+        consumed += 1
+    if seen != allowed or (not quiet and not warned):
+        return None
+    return lines[consumed:]
+
+
 def _unconfirmed(reason, diagnostics=()):
     return {"status": "unconfirmed", "reason": reason, "diagnostics": list(diagnostics)}
 
@@ -89,7 +122,7 @@ def _count_assertions_at(source, line):
 
 
 def replay(source, inputs, analysis, *, libraries=(), function=None, contract=None, module=None, timeout=30,
-           final_render=False):
+           final_render=False, use_diagnostics=None):
     """Replay one candidate. Source positions in analysis use canonical absolute origins."""
     if analysis.get("status") != "candidate":
         return _unconfirmed("Expected a candidate")
@@ -156,6 +189,10 @@ def replay(source, inputs, analysis, *, libraries=(), function=None, contract=No
             # Quiet mode removes all user echo (even multiline text resembling an
             # error) so confirmation is based exclusively on native diagnostics.
             code, normal = invoke(False)
+            if use_diagnostics:
+                normal = _use_diagnostics(normal, use_diagnostics, _dependencies(depfile), work, quiet=False)
+                if normal is None:
+                    return _unconfirmed("Native library errors or unavailable function calls differ")
             diagnostics = [line for line in normal if line.startswith(("WARNING:", "DEPRECATED:", "ERROR:"))]
             if code or any((line.startswith("WARNING:") and _LOAD_FAILURE.search(line)) or
                            (line.startswith("ERROR:") and not line.startswith("ERROR: Assertion "))
@@ -163,6 +200,10 @@ def replay(source, inputs, analysis, *, libraries=(), function=None, contract=No
                 return _unconfirmed("Native execution failed or a dependency could not be loaded", diagnostics)
 
             code, lines = invoke(True)
+            if use_diagnostics:
+                lines = _use_diagnostics(lines, use_diagnostics, _dependencies(depfile), work, quiet=True)
+                if lines is None:
+                    return _unconfirmed("Quiet replay did not reproduce the expected library errors")
             diagnostic = "\n".join(lines)
             if (code or any(line.startswith(("ERROR:", "WARNING:", "TRACE:")) for line in lines[1:])
                     or not (match := _ASSERTION.fullmatch(diagnostic))):

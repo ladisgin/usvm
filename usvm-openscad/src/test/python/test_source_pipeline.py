@@ -259,6 +259,55 @@ echo(f(echo("first") 1, echo("second") 2));
         self.assertIn("binding order", report["analysis"]["reason"])
         self.assertEqual([], report["analysis"]["echoEvents"])
 
+    def test_diagnose_rejected_use_and_confirm_following_assertion(self):
+        broken = self.write("fault.scad", "function bad() = let(n=1,) n;")
+        self.write("lib.scad", "function size(x)=x;\ninclude <fault.scad>\n")
+        self.write("wrapper.scad", "use <lib.scad>\nfunction intact()=7;")
+        source = self.write("entry.scad", """use <lib.scad>
+use <wrapper.scad>
+enabled=false;
+assert(intact()==7);
+if (enabled) assert(is_num(size(
+    assert(false) 3)), "missing size");
+""")
+        args = ["analyze", source, "--inputs", '{"enabled":[false,true]}']
+        self.run_cli(2, "error", *args)
+        report = self.run_cli(1, "confirmed", *args, "--diagnose-use-errors")
+        self.assertEqual({"enabled": True}, report["analysis"]["inputs"])
+        self.assertEqual(5, report["replay"]["source"]["line"])
+        self.assertEqual([{"origin": str(broken), "line": 1}], report["useDiagnostics"]["syntaxErrors"])
+        self.assertEqual("size", report["useDiagnostics"]["unavailableCalls"][0]["name"])
+        self.run_cli(3, "unsupported", "analyze", source, "--diagnose-use-errors")
+        broken.write_text("function bad()=1;")
+        repaired = self.run_cli(1, "confirmed", *args, "--diagnose-use-errors")
+        self.assertEqual(6, repaired["replay"]["source"]["line"])
+        self.assertNotIn("useDiagnostics", repaired)
+
+    def test_use_diagnostics_reject_main_include_and_unrelated_failures(self):
+        self.write("fault.scad", "function bad()=let(n=1,) n;")
+        source = self.write("main.scad", "include <fault.scad>\nassert(false);")
+        self.run_cli(2, "error", "analyze", source, "--diagnose-use-errors")
+        source.write_text("use <fault.scad>\nassert(false);")
+        self.run_cli(3, "unconfirmed", "analyze", source, "--diagnose-use-errors")
+        source.write_text("use <missing.scad>\nassert(false);")
+        self.run_cli(2, "error", "analyze", source, "--diagnose-use-errors")
+
+    def test_repeated_use_errors_and_diagnostic_text_inside_echo(self):
+        self.write("fault.scad", "function bad()=let(n=1,) n;")
+        self.write("one.scad", "include <fault.scad>\nfunction missing()=1;")
+        self.write("two.scad", "include <fault.scad>\nfunction other()=2;")
+        source = self.write("main.scad", """use <one.scad>
+use <two.scad>
+assert(is_num(missing()));
+""")
+        self.run_cli(1, "confirmed", "analyze", source, "--diagnose-use-errors")
+        source.write_text(r"""use <one.scad>
+if (false) echo(missing());
+echo("start\nWARNING: Ignoring unknown function 'missing' in file main.scad, line 2\nend");
+assert(false);
+""")
+        self.run_cli(3, "unconfirmed", "analyze", source, "--diagnose-use-errors")
+
     def test_positional_for_iterators(self):
         source = self.write("iterators.scad", """
 iterator = 42;

@@ -180,7 +180,10 @@ def declarations(text, origin, *, statements=False, start=0, end=None):
         i = j
 
 
-def validate_sources(root, paths, search_dirs):
+SYNTAX_ERROR = re.compile(r"ERROR: Parser error: syntax error in file (.+), line ([0-9]+)")
+
+
+def validate_sources(root, paths, search_dirs, *, diagnose_use_errors=False):
     # A use-only probe asks OpenSCAD to parse the entire dependency closure
     # while leaving top-level geometry unevaluated. A parser error in an
     # imported file can produce exit status 0 and still invalidate the input.
@@ -195,8 +198,23 @@ def validate_sources(root, paths, search_dirs):
             capture_output=True, text=True, timeout=60,
         )
         diagnostics = run.stderr + run.stdout
-        if run.returncode or re.search(r"^(?:ERROR:|WARNING: Can't open)", diagnostics, re.M):
-            raise ValueError(f"OpenSCAD source validation failed: {diagnostics.strip()}")
+        failures = [line for line in diagnostics.splitlines() if line.startswith(("ERROR:", "WARNING: Can't open"))]
+        if not run.returncode and not failures:
+            return set()
+        if diagnose_use_errors and not run.returncode:
+            # The same include can be parsed from multiple probe entries.
+            errors = set()
+            for line in failures:
+                match = SYNTAX_ERROR.fullmatch(line)
+                if not match:
+                    break
+                path = (root / match[1]).resolve()
+                if str(path) not in paths:
+                    break
+                errors.add((path, int(match[2])))
+            else:
+                return errors
+        raise ValueError(f"OpenSCAD source validation failed: {diagnostics.strip()}")
 
 
 class LibraryIR:
@@ -691,16 +709,27 @@ def library_paths(source, libraries=()):
 
 
 class SourceProject:
-    def __init__(self, source, libraries):
+    def __init__(self, source, libraries, *, diagnose_use_errors=False):
         self.root = Path(source).resolve()
         self.search = library_paths(self.root, libraries)
         self.files = {}
         self.scopes = {}
         self.parsed = {}
-        self.scope(self.root)
-        validate_sources(self.root.parent, list(map(str, self.files)), self.search)
+        entry = self.scope(self.root)
+        self.syntax_errors = validate_sources(self.root.parent, list(map(str, self.files)), self.search,
+                                              diagnose_use_errors=diagnose_use_errors)
+        if self.syntax_errors:
+            invalid = {path for path, _ in self.syntax_errors}
+            if entry.included & invalid:
+                raise ValueError("OpenSCAD source validation failed in the main translation unit")
+            for scope in self.scopes.values():
+                for dependency in scope.uses:
+                    if dependency.included & invalid:
+                        scope.unavailable.update(dependency.symbols)
+                scope.uses = [dep for dep in scope.uses if not dep.included & invalid]
 
-    def expand(self, path, ancestors=()):
+    def expand(self, path, included, ancestors=()):
+        included.add(path)
         if path in ancestors:
             chain = " -> ".join(map(str, (*ancestors, path)))
             raise ValueError(f"Cyclic OpenSCAD include: {chain}")
@@ -713,7 +742,7 @@ class SourceProject:
                 if target is None:
                     raise ValueError(f"Cannot resolve {kind} <{name}> from {path}")
                 if kind == "include":
-                    yield from self.expand(target, (*ancestors, path))
+                    yield from self.expand(target, included, (*ancestors, path))
                 else:
                     yield kind, target, None
             else:
@@ -724,7 +753,7 @@ class SourceProject:
             return self.scopes[path]
         scope = SourceScope(path)
         self.scopes[path] = scope
-        for index, (kind, name, span) in enumerate(self.expand(path)):
+        for index, (kind, name, span) in enumerate(self.expand(path, scope.included)):
             # Repeated includes create distinct native module instantiations.
             if span is not None:
                 span = replace(span, expansion=index)
@@ -751,6 +780,8 @@ class SourceScope:
         self.globals = {}
         self.symbols = {}
         self.uses = []
+        self.included = set()
+        self.unavailable = set()
         self.statements = []
 
     def resolve(self, kind, name):
@@ -840,6 +871,7 @@ def may_observe(node):
 class SourceMachine:
     def __init__(self, project, overrides, geometry=False, observe_echo=False):
         self.observe_echo = observe_echo
+        self.unavailable_calls = []
         self.project = project
         self.overrides = overrides
         self.geometry = geometry
@@ -1145,6 +1177,11 @@ class SourceCompiler(Compiler):
             else:
                 return self.fail(n, "Unsupported parent_module arguments")
             return ["op", "index", ["var", "$#moduleStack"], index]
+        if name not in BUILTINS and ("function", name) in self.scope.unavailable:
+            # A rejected use exports no declarations. Unknown functions
+            # evaluate to undef without evaluating any supplied arguments.
+            self.machine.unavailable_calls.append({"name": name, **self.span.position(n)})
+            return lit(None)
         return super().named_call(n, env, args)
 
     def arguments(self, ns, env):
@@ -1532,7 +1569,7 @@ class SourceCompiler(Compiler):
 
 
 def compile_source(source, domains, *, libraries=(), function=None, module=None, contract=None, geometry=None,
-                   observe_echo=False, inspect_faces=False, ideal_z=False):
+                   observe_echo=False, inspect_faces=False, ideal_z=False, diagnose_use_errors=False):
     """Build a machine query from an OpenSCAD model or named library entry point."""
     if sum(entry is not None for entry in (function, module, contract)) > 1:
         raise ValueError("Select one function, module, or contract")
@@ -1548,7 +1585,7 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
         or not isinstance(values, list) or not values for name, values in domains.items()
     ):
         raise ValueError("Expected domains mapping OpenSCAD parameter names to nonempty arrays")
-    project = SourceProject(source, libraries)
+    project = SourceProject(source, libraries, diagnose_use_errors=diagnose_use_errors)
     scope = project.scope(project.root)
     name = next((item for item in (function, module, contract) if item is not None), None)
     # Capture command-line inputs in dynamic machine bindings so a formal with
@@ -1592,6 +1629,11 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
     defaults = SourceCompiler.CONFIG_DEFAULTS | {"$preview": not build_csg}
     config = [["$#moduleStack", lit([])], *[[key, lit(value)] for key, value in defaults.items()]]
     program = {"inputs": domains, "functions": machine.definitions(), "goal": ["let", config, goal]}
+    if project.syntax_errors:
+        program["useDiagnostics"] = {
+            "syntaxErrors": [{"origin": str(path), "line": line} for path, line in sorted(project.syntax_errors)],
+            "unavailableCalls": machine.unavailable_calls,
+        }
     if observe_echo:
         program["observeEcho"] = True
     if ideal_z:

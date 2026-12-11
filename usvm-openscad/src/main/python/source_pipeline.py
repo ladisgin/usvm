@@ -165,6 +165,8 @@ def make_parser():
     mode.add_argument("--function", metavar="NAME", help="check assertions while evaluating a function")
     mode.add_argument("--module", metavar="NAME", help="check assertions while invoking a module")
     mode.add_argument("--contract", metavar="NAME", help="require a named function to return true")
+    analyze.add_argument("--diagnose-use-errors", action="store_true",
+                         help="look for assertion failures after syntax errors in used libraries")
     analyze.add_argument("--observe-echo", action="store_true", help="record ordered echo events for finite inputs")
     analyze.add_argument("--max-echo-records", type=positive_int, help="maximum event/input records (default: 10000)")
     query = analyze.add_mutually_exclusive_group()
@@ -340,6 +342,8 @@ def execute(args):
         raise InputError("--interval-max-boxes requires --trig-mode interval or taylor")
     if args.interval_trace and not continuous:
         raise InputError("--interval-trace requires continuous inputs")
+    if args.diagnose_use_errors and (mode != "model" or continuous or args.geometry or args.polyhedron_faces):
+        raise InputError("--diagnose-use-errors requires a finite model assertion query")
     if args.max_echo_records and not args.observe_echo:
         raise InputError("--max-echo-records requires --observe-echo")
     if args.observe_echo and (continuous or args.geometry_engine == "native"):
@@ -384,7 +388,11 @@ def execute(args):
             entry = GeometryEntry(source, roots, args.module, domains)
             return enumerate_geometry(report, entry, domains, geometry, args.max_steps or 1_000_000, args.timeout)
     program = compile_source(source, domains, libraries=roots, geometry=geometry,
+                             diagnose_use_errors=args.diagnose_use_errors,
                              observe_echo=args.observe_echo, inspect_faces=args.polyhedron_faces, ideal_z=ideal_z, **target)
+    use_diagnostics = program.pop("useDiagnostics", None)
+    if use_diagnostics:
+        report["useDiagnostics"] = use_diagnostics
     if continuous:
         program["continuousInputs"] = continuous
         if args.trig_mode == "taylor":
@@ -408,6 +416,9 @@ def execute(args):
     if ideal_z:
         # Ideal CSG outcomes carry no native witness. Never dispatch a replay in this mode.
         return report, {"ideal_satisfied": 0, "ideal_violated": 1, "ideal_mixed": 1}.get(status, 3)
+    if use_diagnostics and status in ("no_violation", "observed"):
+        return {**report, "status": "unsupported",
+                "reason": "Cannot certify a model with a rejected use dependency"}, 3
     if status == "candidate":
         if geometry is not None and analysis.get("reason") == "postcondition":
             try:
@@ -419,7 +430,8 @@ def execute(args):
                 concrete = {"status": "unconfirmed", "reason": str(error)}
         else:
             concrete = replay(source, analysis["inputs"], analysis, libraries=roots, timeout=args.timeout,
-                              final_render=geometry is not None or args.polyhedron_faces, **target)
+                              final_render=geometry is not None or args.polyhedron_faces,
+                              use_diagnostics=use_diagnostics, **target)
         report.update(status=concrete["status"], replay=concrete)
         return report, 1 if concrete["status"] == "confirmed" else 3
     if status == "observed":

@@ -64,6 +64,12 @@ An input JSON object maps names to nonempty arrays of choices (including vectors
 
 The source pipeline checks assertions and Boolean functions over the machine’s finite value/operation profile. Supply a geometry property to check the rendered part. Set `--max-steps`, `--max-nodes`, `--max-call-depth` and `--timeout` to bound search and replay. Run `./gradlew :usvm-openscad:test :usvm-openscad:sourceTest` for machine, frontend and source-to-native integration tests.
 
+### Diagnosing rejected libraries
+
+Use `analyze model.scad --diagnose-use-errors` to investigate a finite model assertion after a syntax error in a library loaded through `use`. The report lists parser locations and calls to functions lost with the rejected translation unit. An unresolved call to one of these functions returns `undef` and skips its arguments. A syntax error reached through the main file’s own `include` chain remains fatal.
+
+A witness requires a matching parser error in both normal and quiet native replay, a matching missing-function warning before any user output and the predicted assertion at its original location. If no violation is found after losing a library, the command reports `unsupported`. Standard analysis keeps strict source validation.
+
 ### Observing echo
 
 ```sh
