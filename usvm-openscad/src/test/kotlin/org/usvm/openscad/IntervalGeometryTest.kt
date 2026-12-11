@@ -205,4 +205,20 @@ class IntervalGeometryTest {
         }
         assertEquals(0, kernel.evaluations)
     }
+
+    @Test
+    fun facetedSphereUsesLatitudesAndLongitudeBisectors() {
+        val shape = node("sphere", "r" to RealInterval(10.0, 10.1), "\$fn" to 8)
+        assertTrue(check("contains_box", shape, listOf(-4.0, -4.0, -4.0), listOf(4.0, 4.0, 4.0)))
+        assertTrue(check("disjoint_box", shape, listOf(8.7, 3.55, -0.1), listOf(8.8, 3.65, 0.1)))
+        assertTrue(check("disjoint_box", shape, listOf(-0.1, -0.1, -9.6), listOf(0.1, 0.1, -9.5)))
+        assertFailsWith<IntervalRefinement> {
+            check("contains_box", shape, listOf(-0.1, -0.1, 9.2), listOf(0.1, 0.1, 9.4))
+        }
+        val invalid = node("sphere", "d" to RealInterval(4.0, 8.0), "\$fn" to 64)
+        assertFailsWith<UnsupportedOperationException> {
+            check("contains_box", invalid, listOf(0.0, 0.0, 0.0), listOf(0.1, 0.1, 0.1))
+        }
+        assertEquals(0, kernel.evaluations)
+    }
 }

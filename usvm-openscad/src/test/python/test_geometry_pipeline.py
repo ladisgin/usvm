@@ -362,6 +362,18 @@ linear_extrude(height=5) difference() {
         self.assertEqual(0, result["analysis"]["metrics"]["geometryEvaluations"])
         self.analyze(0, "no_violation", query, "--inputs", '{"t":[1,2]}', "--geometry-engine", "native")
 
+    def test_faceted_sphere_box_proof_and_native_counterexample(self):
+        self.model.write_text("r=10; sphere(r=r,$fn=8);")
+        side = {"kind": "disjoint_box", "min": [8.7,3.55,-0.1], "max": [8.8,3.65,0.1]}
+        args = ("--inputs", '{"r":{"real":[10,10.1]}}', "--trig-mode", "interval", "--interval-max-boxes", "1")
+        proof = self.analyze(0, "no_violation", side, *args)
+        stats = proof["analysis"]["metrics"]
+        self.assertEqual((1, 0, 0), (stats["boxesChecked"], stats["pointsChecked"], stats["geometryEvaluations"]))
+        self.analyze(0, "no_violation", side, "--geometry-engine", "native")
+        report = self.analyze(1, "confirmed", dict(side, kind="contains_box"), "--geometry-engine", "hybrid")
+        self.assertFalse(report["replay"]["observation"]["passed"])
+        self.assertEqual(0, report["analysis"]["metrics"]["geometryEvaluations"])
+
     def test_continuous_bore_and_wall(self):
         self.model.write_text("""
 module sleeve(hole, depth) {

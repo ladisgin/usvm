@@ -113,6 +113,47 @@ private fun cylinderRelation(args: Map<String, Any?>, probe: GeometryBox): BoxRe
     return intersectRelations(listOf(z, radial))
 }
 
+/** Test the supporting planes of the tessellation from OpenSCAD 2021.01.
+ * At longitude bisector lambda the support of ring phi is a*r*sin(phi).
+ * The plane between adjacent rings therefore has support a*r*cos(pi/(2m)):
+ * substituting either ring into its normal gives a*r*cos(phi-theta).
+ * A separating face suffices for OUTSIDE; other separating axes are optional.
+ */
+private fun sphereRelation(sphere: FacetedSphere, probe: GeometryBox): BoxRelation {
+    val (x, y, z) = probe.axes
+    val (r, n) = sphere
+    val m = sphere.rings
+    val c = sphere.pole
+    val a = StrictMath.cos(Math.PI / n)
+    // The normals have length <= 1. Three coordinate guards dominate the
+    // displacement of every triangle and the fixed-angle evaluation error.
+    val guard = 3 * vertexSlack
+    if (z.lower > c * r.upper + guard || -z.upper > c * r.upper + guard) return BoxRelation.OUTSIDE
+    var contained = magnitude(z) < c * r.lower - guard
+
+    fun low(k: Double, axis: RealInterval) = k * if (k < 0) axis.upper else axis.lower
+    fun high(k: Double, axis: RealInterval) = k * if (k < 0) axis.lower else axis.upper
+    // sin(theta) is positive. Take the strongest longitude once for each
+    // kind of test, avoiding a Cartesian product of rings and longitudes.
+    var minSupport = Double.NEGATIVE_INFINITY
+    var maxSupport = Double.NEGATIVE_INFINITY
+    for (j in 0 until n) {
+        val longitude = (2 * j + 1) * Math.PI / n
+        val dx = StrictMath.cos(longitude)
+        val dy = StrictMath.sin(longitude)
+        minSupport = maxOf(minSupport, low(dx, x) + low(dy, y))
+        maxSupport = maxOf(maxSupport, high(dx, x) + high(dy, y))
+    }
+    for (k in 1 until m) {
+        val theta = k * Math.PI / m
+        val radial = StrictMath.sin(theta)
+        val dz = a * StrictMath.cos(theta)
+        if (radial * minSupport + low(dz, z) > a * c * r.upper + guard) return BoxRelation.OUTSIDE
+        if (radial * maxSupport + high(dz, z) >= a * c * r.lower - guard) contained = false
+    }
+    return if (contained) BoxRelation.INSIDE else BoxRelation.UNKNOWN
+}
+
 /** An untwisted, unscaled extrusion is the product of a fixed planar section and a Z interval. */
 internal fun extrusionRelation(labels: List<*>, values: List<*>, probe: GeometryBox,
                               classifySection: (List<RealInterval>) -> BoxRelation): BoxRelation {
@@ -142,6 +183,12 @@ internal fun classifyGeometry(
     name: String, labels: List<*>, values: List<*>, children: Int, probe: GeometryBox,
     classifyChild: (Int, GeometryBox) -> BoxRelation,
 ): BoxRelation {
+    if (name == "sphere") {
+        if (children != 0) unsupported("unexpected sphere children")
+        val sphere = facetedSphere(labels, values, probe.translationMagnitude)
+            ?: unsupported("sphere requires a supported radius and fixed integer fragment count")
+        return sphereRelation(sphere, probe)
+    }
     if (name == "cube" || name == "cylinder") {
         if (children != 0) unsupported("unexpected primitive children")
         return if (name == "cube") cubeRelation(geometryArguments(labels, values, listOf("size", "center")), probe)

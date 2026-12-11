@@ -42,20 +42,28 @@ private fun validResolution(args: Map<String, Any?>): Boolean =
         key !in args || (args[key] as? Number)?.toDouble()?.let { it.isFinite() && it >= 0.01 } == true
     }
 
-private fun spherePlanes(node: BoundsNode, position: List<RealInterval>, travel: Double): List<EndPlanes>? {
-    val args = geometryArguments(node.labels, node.values, listOf("r"), setOf("d", "\$fn", "\$fa", "\$fs"))
+internal data class FacetedSphere(val radius: RealInterval, val facets: Int) {
+    val rings = (facets + 1) / 2
+    val pole = StrictMath.cos(Math.PI / (2 * rings))
+}
+
+internal fun facetedSphere(labels: List<*>, values: List<*>, travel: Double): FacetedSphere? {
+    val args = geometryArguments(labels, values, listOf("r"), setOf("d", "\$fn", "\$fa", "\$fs"))
     if (!validResolution(args) || ("r" in args && "d" in args)) return null
     val facets = (args["\$fn"] as? Number)?.toDouble() ?: return null
     if (facets !in 3.0..64.0 || facets != Math.rint(facets)) return null
     val r = if ("d" in args) (dimension(args["d"]) ?: return null) * half
             else dimension(args.getOrDefault("r", 1)) ?: return null
     if (r.lower <= facets * 0.03125 || r.upper + travel > 64) return null
+    return FacetedSphere(r, facets.toInt())
+}
+
+private fun spherePlanes(node: BoundsNode, position: List<RealInterval>, travel: Double): List<EndPlanes>? {
+    val sphere = facetedSphere(node.labels, node.values, travel) ?: return null
     // Ring centres are offset by half a latitude step. Only odd counts reach the equator.
-    val rings = (facets.toInt() + 1) / 2
-    val c = StrictMath.cos(Math.PI / (2 * rings))
-    val z = r * RealInterval(c, c)
-    val widest = if (rings % 2 == 0) z else r
-    return radialPlanes(widest, facets.toInt(), position) +
+    val z = sphere.radius * RealInterval(sphere.pole, sphere.pole)
+    val widest = if (sphere.rings % 2 == 0) z else sphere.radius
+    return radialPlanes(widest, sphere.facets, position) +
         EndPlanes(-z + position[2] + planeSlack, z + position[2] + planeSlack)
 }
 

@@ -346,7 +346,7 @@ internal class GeometryExecution(
             fun classify(shape: Shape, box: GeometryBox, depth: Int): BoxRelation {
                 if (++visits > maxNodes || depth > 128) throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
                 val node = nodes[shape.handle]
-                if (hybrid && node.children.isEmpty() && node.operator !in setOf("cube", "cylinder"))
+                if (hybrid && node.children.isEmpty() && node.operator !in setOf("cube", "cylinder", "sphere"))
                     unsupportedGeometry("Unresolved finite CSG leaf")
                 if (node.operator == "linear_extrude") {
                     val child = node.children.singleOrNull()?.let { nodes[it.handle] }
