@@ -249,6 +249,12 @@ supported. This path requires no native section measurement. Omit
 this classifier. Probes within 0.0083125 model units of a face may be
 inconclusive even for a fixed rectangle, before further translation guards.
 
+The same bounds and probe checks cover a rectangular frame expressed as
+`linear_extrude(height=h) difference() { square(outer,center=true); square(inner,center=true); }`.
+The opening must remain strictly inside the outer section with at least
+0.03125 units of wall after the numerical guards. The six attained outer
+planes suffice for bounds. Probe checks also classify the opening.
+
 For a single embedded DXF import with default coordinates, the backend
 can classify a whole XY probe using crossing parity on a closed chain of
 3–1024 ordered LINE entities (layer 0, tags 8/10/11/20/21). This limited

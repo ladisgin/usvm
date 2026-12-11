@@ -350,11 +350,18 @@ internal class GeometryExecution(
                     unsupportedGeometry("Unresolved finite CSG leaf")
                 if (node.operator == "linear_extrude") {
                     val child = node.children.singleOrNull()?.let { nodes[it.handle] }
-                    if (child != null && child.operator == "square" && child.children.isEmpty()) {
-                        if (++visits > maxNodes || depth >= 128)
+                    if (child != null && (child.operator == "square" && child.children.isEmpty() ||
+                            child.operator == "difference" && child.children.size == 2 &&
+                            child.children.all { nodes[it.handle].operator == "square" && nodes[it.handle].children.isEmpty() })) {
+                        visits += 1 + child.children.size
+                        if (visits > maxNodes || depth + (if (child.children.isEmpty()) 1 else 2) > 128)
                             throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
-                        val square = BoundsNode(child.operator, child.labels, child.values, emptyList())
-                        val prism = BoundsNode(node.operator, node.labels, node.values, listOf(square))
+                        val loops = child.children.map {
+                            val leaf = nodes[it.handle]
+                            BoundsNode(leaf.operator, leaf.labels, leaf.values, emptyList())
+                        }
+                        val section = BoundsNode(child.operator, child.labels, child.values, loops)
+                        val prism = BoundsNode(node.operator, node.labels, node.values, listOf(section))
                         prismRelation(prism, box)?.let { return it }
                     }
                     if (child?.operator == "import" && child.children.isEmpty() &&

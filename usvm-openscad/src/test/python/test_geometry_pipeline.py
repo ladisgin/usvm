@@ -340,6 +340,28 @@ module sleeve(depth) {
         report = self.analyze(0, "no_violation", query, *hybrid)
         self.assertEqual(1, report["analysis"]["metrics"]["geometryFallbacks"])
 
+    def test_continuous_rectangular_frame_and_replay(self):
+        self.model.write_text("""
+t=1;
+linear_extrude(height=5) difference() {
+    square([12,10],center=true);
+    square([12-2*t,10-2*t],center=true);
+}
+""")
+        query = {"kind": "all", "checks": [
+            {"kind": "disjoint_box", "min": [-1,-1,1], "max": [1,1,2]},
+            {"kind": "contains_box", "min": [5.2,-1,1], "max": [5.8,1,2]},
+            {"kind": "bounds", "min": [-6,-5,0], "max": [6,5,5], "tolerance": 0.001}]}
+        args = ("--inputs", '{"t":{"real":[1,2]}}', "--trig-mode", "interval", "--interval-max-boxes", "1")
+        result = self.analyze(0, "no_violation", query, *args)
+        stats = result["analysis"]["metrics"]
+        self.assertEqual((1, 0, 0), (stats["boxesChecked"], stats["pointsChecked"], stats["geometryEvaluations"]))
+        bad = dict(query["checks"][0], kind="contains_box")
+        result = self.analyze(1, "confirmed", bad, "--inputs", '{"t":[1,2]}', "--geometry-engine", "hybrid")
+        self.assertFalse(result["replay"]["observation"]["passed"])
+        self.assertEqual(0, result["analysis"]["metrics"]["geometryEvaluations"])
+        self.analyze(0, "no_violation", query, "--inputs", '{"t":[1,2]}', "--geometry-engine", "native")
+
     def test_continuous_bore_and_wall(self):
         self.model.write_text("""
 module sleeve(hole, depth) {

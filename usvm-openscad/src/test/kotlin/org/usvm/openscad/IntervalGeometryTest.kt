@@ -183,4 +183,26 @@ class IntervalGeometryTest {
         }
         assertEquals(0, kernel.evaluations)
     }
+
+    @Test
+    fun hollowPrismRetainsItsExteriorButNotItsInterior() {
+        fun frame(bore: RealInterval): List<Any> {
+            val rim = node("square", "size" to 10, "center" to true)
+            val cut = node("square", "size" to bore, "center" to true)
+            val section = node("difference", children = rim + cut)
+            return node("linear_extrude", "height" to 5, children = section)
+        }
+        val shape = frame(RealInterval(6.0, 8.0))
+        assertTrue(check("disjoint_box", shape, listOf(-2.0, -2.0, 1.0), listOf(2.0, 2.0, 3.0)))
+        assertTrue(check("contains_box", shape, listOf(-4.8, -4.8, 1.0), listOf(4.8, -4.1, 2.0)))
+        assertFailsWith<IntervalRefinement> {
+            check("disjoint_box", shape, listOf(3.4, 0.0, 1.0), listOf(3.6, 1.0, 2.0))
+        }
+        for (bore in listOf(RealInterval(8.0, 10.0), RealInterval(9.95, 9.99), RealInterval(0.0, 5.0))) {
+            assertFailsWith<UnsupportedOperationException> {
+                check("disjoint_box", frame(bore), listOf(-1.0, -1.0, 1.0), listOf(1.0, 1.0, 3.0))
+            }
+        }
+        assertEquals(0, kernel.evaluations)
+    }
 }

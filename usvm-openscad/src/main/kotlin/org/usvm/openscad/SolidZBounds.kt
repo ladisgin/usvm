@@ -82,21 +82,48 @@ private fun prismPlanes(node: BoundsNode, position: List<RealInterval>, travel: 
     }
 }
 
-// Only the Cartesian product of three full intervals can be classified
-// by its attained planes alone. Never apply this to a general bounding box.
+private data class Prism(val exterior: List<EndPlanes>, val opening: List<EndPlanes>? = null)
+
+// A strictly nested rectangular cutout preserves all six outer support
+// planes. Keep both rings separated across the entire parameter box. The
+// minimum wall exceeds 2000 cells of the 2^-16 planar Clipper grid, so
+// truncation and polygon cleanup cannot merge the loops or lose a corner.
+private fun prism(node: BoundsNode, position: List<RealInterval>, travel: Double): Prism? {
+    val section = node.children.singleOrNull() ?: return null
+    if (section.operator != "difference") return prismPlanes(node, position, travel)?.let { Prism(it) }
+    if (section.labels.isNotEmpty() || section.children.size != 2) return null
+    fun loop(index: Int) = prismPlanes(node.copy(children = listOf(section.children[index])), position, travel)
+    val exterior = loop(0) ?: return null
+    val opening = loop(1) ?: return null
+    for (i in 0..1) {
+        if (opening[i].low.lower - exterior[i].low.upper < 0.03125 ||
+            exterior[i].high.lower - opening[i].high.upper < 0.03125) return null
+    }
+    return Prism(exterior, opening.take(2))
+}
+
 internal fun prismRelation(node: BoundsNode, probe: GeometryBox): BoxRelation? {
     if (node.operator != "linear_extrude") return null
     val planes = try {
-        prismPlanes(node, List(3) { origin }, probe.translationMagnitude)
+        prism(node, List(3) { origin }, probe.translationMagnitude)
     } catch (_: UnsupportedOperationException) {
         // Other extrusion options can still use a fixed native section.
         null
     } ?: return null
-    return intersectRelations(planes.mapIndexed { axis, plane -> slab(probe.axes[axis], plane.low, plane.high) })
+    fun classify(axes: List<EndPlanes>) = intersectRelations(axes.mapIndexed { axis, plane ->
+        slab(probe.axes[axis], plane.low, plane.high)
+    })
+    val outer = classify(planes.exterior)
+    val inner = planes.opening?.let(::classify) ?: return outer
+    return when {
+        outer == BoxRelation.OUTSIDE || inner == BoxRelation.INSIDE -> BoxRelation.OUTSIDE
+        outer == BoxRelation.INSIDE && inner == BoxRelation.OUTSIDE -> BoxRelation.INSIDE
+        else -> BoxRelation.UNKNOWN
+    }
 }
 
 private fun endPlanes(node: BoundsNode, position: List<RealInterval>, travel: Double): List<EndPlanes?>? {
-    if (node.operator == "linear_extrude") return prismPlanes(node, position, travel)
+    if (node.operator == "linear_extrude") return prism(node, position, travel)?.exterior
     if (node.children.isNotEmpty()) return null
     val args: Map<String, Any?>
     val sizes: List<RealInterval?>
