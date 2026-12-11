@@ -14,6 +14,26 @@ internal enum class BoxRelation { INSIDE, OUTSIDE, UNKNOWN }
 
 internal data class GeometryBox(val axes: List<RealInterval>, val translationMagnitude: Double = 0.0)
 
+/** Positive-volume subsets of a probe, used only for refuting a point contract. */
+internal fun faceStrips(box: GeometryBox): Sequence<GeometryBox> = sequence {
+    if (box.axes.any { it.lower >= it.upper }) return@sequence
+    // Try Z first to reuse the exact XY key of a cached extrusion section.
+    // Stay off the extreme face: it can coincide with the physical cap.
+    for (index in box.axes.indices.reversed()) {
+        val axis = box.axes[index]
+        val width = (axis.upper - axis.lower) / 4
+        val left = axis.lower + width
+        val right = axis.upper - width
+        val start = axis.lower + width / 4
+        val end = axis.upper - width / 4
+        if (axis.lower <= start && start < left && left < right && right < end && end <= axis.upper) {
+            for (strip in listOf(RealInterval(start, left), RealInterval(right, end))) {
+                yield(box.copy(axes = box.axes.toMutableList().apply { set(index, strip) }))
+            }
+        }
+    }
+}
+
 private val zero = RealInterval(0.0, 0.0)
 private val one = RealInterval(1.0, 1.0)
 private val two = RealInterval(2.0, 2.0)

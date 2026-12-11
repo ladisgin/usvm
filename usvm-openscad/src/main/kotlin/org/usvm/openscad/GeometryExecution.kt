@@ -60,6 +60,11 @@ internal class GeometryExecution(
     private val nodes = mutableListOf<Node>()
     private val handles = mutableMapOf<Node, Shape>()
     private val results = mutableMapOf<Query, Boolean>()
+    // Terminal point checks can refute a spatial contract on a sub-box.
+    // Do not publish those answers to nested operations or interval proofs.
+    private val pointResults = mutableMapOf<Query, Boolean>()
+    var pointDecisions = 0
+        private set
     private val lineDxf = LineDxf(assets)
     private val validatedSections = mutableSetOf<Section>()
     private val sectionResults = mutableMapOf<SectionProbe, BoxRelation>()
@@ -332,21 +337,24 @@ internal class GeometryExecution(
             }
             hasIntervals -> intervalGeometryChecks(contract)
             // A concrete candidate in a continuous bounds search must use the same analytical
-            // predicate as its enclosing box. Other concrete contracts retain the native kernel.
+            // predicate as its enclosing box. Only terminal points may use probe refutations.
             continuousSearch -> try {
-                intervalGeometryChecks(contract).takeIf { list -> list.all { it is IntervalGeometryCheck.AxisBounds } }
+                intervalGeometryChecks(contract).takeIf { list -> proposeCandidate || list.all { it is IntervalGeometryCheck.AxisBounds } }
             } catch (_: UnsupportedOperationException) {
                 null
             }
             else -> null
         }
         if (checks != null) {
+            val pointProbe = continuousSearch && proposeCandidate && !hasIntervals &&
+                checks.any { it is IntervalGeometryCheck.Probe }
+            if (pointProbe) pointResults[query]?.let { cacheHits++; return it }
             boxChecks++
             var visits = 0
             fun classify(shape: Shape, box: GeometryBox, depth: Int): BoxRelation {
                 if (++visits > maxNodes || depth > 128) throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
                 val node = nodes[shape.handle]
-                if (hybrid && node.children.isEmpty() && node.operator !in setOf("cube", "cylinder", "sphere"))
+                if ((hybrid || pointProbe) && node.children.isEmpty() && node.operator !in setOf("cube", "cylinder", "sphere"))
                     unsupportedGeometry("Unresolved finite CSG leaf")
                 if (node.operator == "linear_extrude") {
                     val child = node.children.singleOrNull()?.let { nodes[it.handle] }
@@ -367,7 +375,7 @@ internal class GeometryExecution(
                     if (child?.operator == "import" && child.children.isEmpty() &&
                         (++visits > maxNodes || depth >= 128))
                         throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
-                    return extrusionRelation(node.labels, node.values, box) { xy -> classifySection(node, xy) }
+                    return extrusionRelation(node.labels, node.values, box) { xy -> classifySection(node, xy, pointProbe) }
                 }
                 return classifyGeometry(node.operator, node.labels, node.values, node.children.size, box) { index, probe ->
                     classify(node.children[index], probe, depth + 1)
@@ -389,8 +397,20 @@ internal class GeometryExecution(
                                 }
                         })
                         is IntervalGeometryCheck.Probe -> {
-                            val relation = unionRelations(query.roots.map { classify(it, check.box, 1) })
-                            if (relation == BoxRelation.UNKNOWN || (!hybrid && relation != check.required))
+                            fun relationAt(box: GeometryBox) = unionRelations(query.roots.map { classify(it, box, 1) })
+                            val before = visits
+                            val relation = relationAt(check.box)
+                            if (pointProbe && relation == BoxRelation.UNKNOWN) {
+                                val cost = visits - before
+                                // One strictly opposite subvolume refutes the universal
+                                // requirement. Passing subvolumes never prove it.
+                                for (strip in faceStrips(check.box)) {
+                                    if (cost > maxNodes - visits) break
+                                    val part = relationAt(strip)
+                                    if (part != BoxRelation.UNKNOWN && part != check.required) return@all false
+                                }
+                            }
+                            if (relation == BoxRelation.UNKNOWN || (!hybrid && !pointProbe && relation != check.required))
                                 throw IntervalRefinement("Box relation requires subdivision or a concrete geometry observation")
                             relation == check.required
                         }
@@ -402,10 +422,13 @@ internal class GeometryExecution(
                 val unresolved = failure is IntervalRefinement || failure is UnsupportedOperationException
                 val fixedHorizontal = continuousSearch && !hasIntervals &&
                     checks.any { it is IntervalGeometryCheck.AxisBounds && it.axis != 2 }
-                if (!unresolved) throw failure
+                if (!unresolved && !(pointProbe && failure is DiagramBudgetExceeded)) throw failure
                 if (hybrid) {
                     fallback = true
                     geometryFallbacks++
+                    observe(render(query.roots), contract)
+                } else if (pointProbe) {
+                    fallback = true
                     observe(render(query.roots), contract)
                 } else if (fixedHorizontal) observe(render(query.roots), contract)
                 else if (proposeCandidate && continuousSearch && !hasIntervals &&
@@ -414,7 +437,10 @@ internal class GeometryExecution(
                 else throw failure
             }
             if (hybrid && !fallback) analyticalDecisions++
-            results[query] = passed
+            if (pointProbe && !fallback) {
+                pointResults[query] = passed
+                pointDecisions++
+            } else results[query] = passed
             return passed
         }
         if (hybrid) geometryFallbacks++
@@ -431,7 +457,7 @@ internal class GeometryExecution(
         return measure(source, contract)
     }
 
-    private fun classifySection(node: Node, xy: List<RealInterval>): BoxRelation {
+    private fun classifySection(node: Node, xy: List<RealInterval>, pointProbe: Boolean): BoxRelation {
         if (node.children.any { it.continuous }) unsupportedGeometry("Continuous extrusion requires a constant planar profile")
         val profile = node.children.singleOrNull()?.let { nodes[it.handle] }
         if (profile?.operator == "import" && profile.children.isEmpty()) {
@@ -457,6 +483,7 @@ internal class GeometryExecution(
         val section = Section(options, node.children)
         val key = SectionProbe(section, xy)
         sectionResults[key]?.let { cacheHits++; return it }
+        if (pointProbe) unsupportedGeometry("Unresolved point requires a full-tree observation")
         val source = "linear_extrude(height=2,center=false$options){\n" + render(node.children) + "}\n"
         fun sample(contract: String) = observe(source, contract, section = true)
         if (section !in validatedSections) {

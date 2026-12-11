@@ -13,6 +13,34 @@ class GeometryExecutionTest {
     ) = node(listOf(name, labels, args, children))
 
     @Test
+    fun onlyTerminalPointsCanUseAnOppositeSubvolume() {
+        val geometry = GeometryExecution(100, 2, continuousSearch = true) { _, _ -> false }
+        val cube = geometry.make("cube", listOf("size"), listOf(5))
+        val crossing = """{"kind":"contains_box","min":[4,1,1],"max":[6,2,2]}"""
+        val args = listOf(crossing, cube)
+        assertEquals(false, geometry.check(args, proposeCandidate = true))
+        assertEquals(false, geometry.check(args, proposeCandidate = true))
+        assertEquals(false, geometry.check(listOf(crossing.replace("contains", "disjoint"), cube), true))
+        assertEquals(2, geometry.pointDecisions)
+        assertEquals(1, geometry.cacheHits)
+        assertEquals(0, geometry.evaluations)
+        assertFalse(geometry.check(args))
+        assertEquals(1, geometry.evaluations)
+    }
+
+    @Test
+    fun contactOrInsufficientStripBudgetFallsBackOnce() {
+        for ((limit, high) in listOf(100 to 5, 1 to 6)) {
+            val geometry = GeometryExecution(limit, 1, continuousSearch = true) { _, _ -> true }
+            val cube = geometry.make("cube", listOf("size"), listOf(5))
+            val query = """{"kind":"contains_box","min":[4,1,1],"max":[$high,2,2]}"""
+            assertEquals(true, geometry.check(listOf(query, cube), true))
+            assertEquals(1, geometry.evaluations)
+            assertEquals(0, geometry.pointDecisions)
+        }
+    }
+
+    @Test
     fun hybridResolvesBothProbePolaritiesAndCachesFallback() {
         val geometry = GeometryExecution(100, 1, hybrid = true) { _, _ -> false }
         val cube = geometry.make("cube", listOf("size"), listOf(10))

@@ -240,6 +240,15 @@ Supply a real domain and use `--trig-mode interval` or `taylor` with the default
 
 The interpreter bounds the position of the entire 3D probe relative to each solid over the current parameter box. It supports `cube`, `cylinder`, three-coordinate `translate`, `union`, `intersection` and ordered `difference` for `contains_box`, `disjoint_box` and their conjunction (`all`). Cylinder bounds enclose the faceted polygon and require a fixed integer `$fn` from 3 to 256. The numeric profile limits dimensions, probe coordinates and accumulated translation to 4096 model units and leaves a guard band around facets. Contact, small features and operations outside the profile may leave a check unresolved. A passing box discharges all parameter values inside it. An undecided box can be subdivided or probed at concrete values. A witness is replayed on the original source. The continuous report counts analytic geometry queries in `geometryBoxChecks` and concrete kernel evaluations in `geometryEvaluations`. The separate witness replay appears under `replay`.
 
+When a continuous search checks a concrete input, a terminal spatial
+contract can be refuted by proving the opposite relation on a whole
+positive-volume strip of the probe. Up to six strips are tried, from
+1/16 to 1/4 of the corresponding axis length inwards from each face. This cannot certify
+satisfaction on the whole probe. An unresolved point uses the full native
+kernel. `geometryPointDecisions` counts distinct terminal point checks
+resolved without a new geometry observation. Source replay is still
+required before reporting a violation.
+
 For `sphere` with a fixed integer `$fn` from 3 to 64 and radius above
 `$fn/32`, spatial probes use the actual latitude caps and supporting planes
 of the faceted OpenSCAD 2021.01 solid. Radius plus accumulated translation

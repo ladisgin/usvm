@@ -149,6 +149,7 @@ internal fun analyzeIntervals(
         addProperty("geometryBoxChecks", geometry.boxChecks)
         addProperty("geometryBoundsChecks", geometry.boundsChecks)
         addProperty("geometrySectionEvaluations", geometry.sectionEvaluations)
+        addProperty("geometryPointDecisions", geometry.pointDecisions)
         addProperty("geometryCacheHits", geometry.cacheHits)
         addProperty("finiteCombinations", inputs.entrySet().fold(BigInteger.ONE) { count, (name, values) ->
             if (name in bounds) count else count * values.asJsonArray.size().toBigInteger()

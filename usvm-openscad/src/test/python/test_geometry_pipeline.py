@@ -374,6 +374,20 @@ linear_extrude(height=5) difference() {
         self.assertFalse(report["replay"]["observation"]["passed"])
         self.assertEqual(0, report["analysis"]["metrics"]["geometryEvaluations"])
 
+    def test_continuous_mixed_probe_point_is_replayed_once(self):
+        self.model.write_text("w=5; cube([w,4,4]);")
+        args = ("--inputs", '{"w":{"real":[4.9,5.1]}}', "--trig-mode", "interval", "--interval-max-boxes", "1")
+        for kind in ("contains_box", "disjoint_box"):
+            query = {"kind": "all", "checks": [
+                {"kind": "bounds", "min": [0,0,0], "max": [None,4,4], "tolerance": 0.001},
+                {"kind": kind, "min": [4,1,1], "max": [6,2,2]}]}
+            failure = self.analyze(1, "confirmed", query, *args)
+            stats = failure["analysis"]["metrics"]
+            self.assertEqual((1, 1, 0), (stats["pointsChecked"], stats["geometryPointDecisions"],
+                                         stats["geometryEvaluations"]))
+            self.assertTrue(failure["replay"]["observation"]["checks"][0]["passed"])
+            self.assertFalse(failure["replay"]["observation"]["checks"][1]["passed"])
+
     def test_continuous_bore_and_wall(self):
         self.model.write_text("""
 module sleeve(hole, depth) {
@@ -396,6 +410,8 @@ module sleeve(hole, depth) {
         failure = self.analyze(1, "confirmed", query, *args, '{"hole":{"real":[4,8]},"depth":[7]}')
         self.assertEqual("geometry", failure["replay"]["reason"])
         self.assertFalse(failure["replay"]["observation"]["passed"])
+        self.assertEqual(1, failure["analysis"]["metrics"]["geometryPointDecisions"])
+        self.assertEqual(0, failure["analysis"]["metrics"]["geometryEvaluations"])
         witness = failure["analysis"]["inputs"]
         self.assertEqual(7, witness["depth"])
         self.assertTrue(4 <= witness["hole"] <= 8)
