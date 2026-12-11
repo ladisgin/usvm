@@ -380,7 +380,7 @@ def execute(args):
         if mode not in ("model", "module"):
             raise InputError("--geometry requires a model or --module")
         geometry = validate_query(read_json_argument(args.geometry))
-        if geometry["kind"] in ("polyhedron_edges", "polyhedron_simple", "ascii_stl_nondegenerate") and continuous:
+        if geometry["kind"] in ("polyhedron_edges", "polyhedron_simple", "ascii_stl_nondegenerate", "csg_complexity") and continuous:
             raise InputError(f"{geometry['kind']} requires finite inputs")
         if ideal_z and (geometry["kind"] != "bounds" or len(geometry["min"]) != 3 or
                        any(v is not None for k in ("min", "max") for v in geometry[k][:2])):
@@ -436,7 +436,7 @@ def execute(args):
                 concrete = {"status": "unconfirmed", "reason": str(error)}
         else:
             concrete = replay(source, analysis["inputs"], analysis, libraries=roots, timeout=args.timeout,
-                              final_render=geometry is not None or args.polyhedron_faces,
+                              final_render=args.polyhedron_faces or (geometry is not None and geometry["kind"] != "csg_complexity"),
                               use_diagnostics=use_diagnostics, **target)
         report.update(status=concrete["status"], replay=concrete)
         return report, 1 if concrete["status"] == "confirmed" else 3

@@ -43,11 +43,15 @@ def validate_query(query):
         if set(q) != {"kind", "checks"} or not isinstance(q["checks"], list) or not q["checks"]:
             raise ValueError("all requires a nonempty checks array")
         q["checks"] = [validate_query(check) for check in q["checks"]]
-        if any(check["kind"] in ("polyhedron_edges", "polyhedron_simple", "ascii_stl_nondegenerate")
+        if any(check["kind"] in ("polyhedron_edges", "polyhedron_simple", "ascii_stl_nondegenerate", "csg_complexity")
                for check in q["checks"]):
-            raise ValueError("Mesh checks must be standalone queries")
+            raise ValueError("Mesh and preview checks must be standalone queries")
         if len({_dimension(check) for check in q["checks"]}) != 1:
             raise ValueError("all checks must use the same model dimension")
+    elif kind == "csg_complexity":
+        if (set(q) != {"kind", "maxLiterals"} or type(q["maxLiterals"]) is not int
+                or not 0 <= q["maxLiterals"] < 2**53):
+            raise ValueError("csg_complexity requires integer maxLiterals in [0, 2^53-1]")
     elif kind == "ascii_stl_nondegenerate":
         if set(q) != {"kind"}:
             raise ValueError("ascii_stl_nondegenerate takes no fields besides kind")
@@ -90,7 +94,7 @@ class _WrongDimension(ValueError):
     pass
 
 
-def _render(source, output, *, env, deadline, definitions=(), fmt=None, nef=False):
+def _render(source, output, *, env, deadline, definitions=(), fmt=None, nef=False, csg_warnings=None):
     args = ["openscad"]
     if fmt:
         args.extend(["--export-format", fmt])
@@ -104,6 +108,12 @@ def _render(source, output, *, env, deadline, definitions=(), fmt=None, nef=Fals
     # permit diagnostics with known evaluation semantics. An unlisted named
     # argument is handled by OpenSCAD itself on both the CSG and source replay.
     for line in log:
+        # OpenSCAD 2021.01 builtin_ord and ValueOperations both return
+        # undef for ord(undef). Retain this diagnostic in structural reports.
+        if csg_warnings is not None and line.startswith(("WARNING:", "DEPRECATED:")):
+            csg_warnings.add(line)
+            if re.fullmatch(r"WARNING: ord\(\) argument undef is not of type string in file .+, line \d+", line):
+                continue
         if re.match(r"(?:ERROR:|WARNING:|EXPORT-(?:WARNING|ERROR):|CGAL (?:error|warning):|Can't open|Can't parse)", line, re.I):
             if line.startswith("WARNING:") and " was overwritten in file " in line:
                 continue
@@ -274,6 +284,73 @@ def _nef(path):
         if not marks or marks[0] != "0":
             raise ValueError("Missing unbounded exterior in native Nef")
         return "1" in marks, vertices
+
+
+def _preview_dnf(lines, deadline=math.inf):
+    """Count one polarity at a time in the native line-oriented CSG export.
+
+    OpenSCAD already selected the ! root. Enter subtraction operands after
+    the first nonempty child with inverted polarity, applying De Morgan's
+    laws on descent. Absent groups do not consume the first operand.
+    """
+    groups = {"group", "union", "multmatrix", "color", "difference", "intersection"}
+    opaque = {"hull", "minkowski", "resize", "linear_extrude", "rotate_extrude",
+              "offset", "projection", "render"}
+    primitives = {"cube", "sphere", "cylinder", "polyhedron", "circle", "square",
+                  "polygon", "text", "import"}
+    operators = groups | opaque | primitives
+    # Arguments do not contribute to counts. Reject multiple calls per line
+    # or string data that cannot be isolated unambiguously.
+    call = re.compile(r'([%#]*)\s*([a-z_]+)\([^(){};"]*\)\s*([;{])')
+    quoted = re.compile(r'"(?:[^"\\]|\\.)*"')
+    cap = 1 << 1024
+    stack = [("union", False, None)]
+    for raw in lines:
+        if time.monotonic() > deadline:
+            raise subprocess.TimeoutExpired("preview CSG measurement", 0)
+        line = raw.strip()
+        if not line:
+            continue
+        if line == "}":
+            if len(stack) == 1:
+                raise ValueError("Extra closing brace in native CSG")
+            op, _, count = stack.pop()
+        else:
+            match = call.fullmatch(quoted.sub("", line))
+            if not match:
+                raise ValueError("Malformed native CSG call")
+            modifiers, op, ending = match.groups()
+            if op not in operators or (ending == "{" and op in primitives):
+                raise ValueError(f"Unsupported native CSG node {op}")
+            if "%" in modifiers:
+                op = "background"
+            if ending == "{":
+                parent, negative, acc = stack[-1]
+                invert = parent == "difference" and acc is not None
+                stack.append((op, negative ^ invert, None))
+                continue
+            count = None
+        if op == "background":
+            continue
+        if op not in groups:
+            count = (1, 1)
+        if count is None:
+            continue
+        parent, negative, acc = stack[-1]
+        if acc is not None:
+            m, a = acc
+            n, b = count
+            if (parent in ("intersection", "difference")) != negative:
+                count = min(m*n, cap), min(a*n + b*m, cap)
+            else:
+                count = min(m+n, cap), min(a+b, cap)
+        stack[-1] = parent, negative, count
+    if len(stack) != 1:
+        raise ValueError("Unclosed native CSG group")
+    products, literals = stack[0][2] or (0, 0)
+    if literals >= cap:
+        raise ValueError("Formal DNF size exceeds 1024 bits")
+    return products, literals
 
 
 def _read_polyhedron(path):
@@ -454,6 +531,19 @@ def observe(source, query, *, libraries=(), definitions=(), timeout=60):
     definitions = tuple(definitions)
     with tempfile.TemporaryDirectory(prefix="usvm-geometry-") as tmp:
         work = Path(tmp)
+        if q["kind"] == "csg_complexity":
+            csg = work / "preview.csg"
+            warnings = set()
+            # CSG defaults to preview. Preserve explicit source assignments.
+            if _render(source, csg, definitions=definitions,
+                       csg_warnings=warnings, **settings) != "ok":
+                raise ValueError("Expected a native CSG export")
+            with csg.open(encoding="utf-8") as stream:
+                products, literals = _preview_dnf(stream, settings["deadline"])
+            if time.monotonic() > settings["deadline"]:
+                raise subprocess.TimeoutExpired("preview CSG measurement", timeout)
+            return {**q, "products": products, "literals": literals, "passed": literals <= q["maxLiterals"],
+                    "warnings": sorted(warnings)}
         if q["kind"] in ("polyhedron_edges", "polyhedron_simple"):
             csg = work / "shape.csg"
             _render(source, csg, definitions=(*definitions, "$preview=false"), **settings)

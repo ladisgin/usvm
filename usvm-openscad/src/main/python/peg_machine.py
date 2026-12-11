@@ -1615,6 +1615,8 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
             return shapes
         if geometry is None:
             return lit(True)
+        if geometry.get("kind") == "csg_complexity":
+            return ["op", "geom_check", lit("csg_complexity:" + str(geometry["maxLiterals"])), shapes]
         if geometry.get("kind") in ("polyhedron_edges", "polyhedron_simple"):
             return ["op", "geom_check", lit(geometry["kind"] + ":" + geometry["identity"]), shapes]
         return ["op", "geom_check", lit(json.dumps(geometry, allow_nan=False, sort_keys=True)), shapes]
@@ -1646,7 +1648,8 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
             goal = ["let", [["#result", call]], check]
         else:
             goal = ["let", [["#result", call]], postcondition(["var", "#result"])]
-    defaults = SourceCompiler.CONFIG_DEFAULTS | {"$preview": inspect_complexity or not build_csg}
+    preview = inspect_complexity or not build_csg or (geometry or {}).get("kind") == "csg_complexity"
+    defaults = SourceCompiler.CONFIG_DEFAULTS | {"$preview": preview}
     config = [["$#moduleStack", lit([])], *[[key, lit(value)] for key, value in defaults.items()]]
     program = {"inputs": domains, "functions": machine.definitions(), "goal": ["let", config, goal]}
     if project.syntax_errors:

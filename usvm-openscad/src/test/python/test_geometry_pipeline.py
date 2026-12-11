@@ -102,6 +102,34 @@ polyhedron(points=[[{sign * 1.015625},0,0],[{sign * 1.01563},0,0],[0,1,0],[0,0,1
                 report = self.analyze(1, "confirmed", query)
                 self.assertEqual(3, report["replay"]["observation"]["vertices"])
 
+    def test_preview_complexity_source_flags(self):
+        query = {"kind": "csg_complexity", "maxLiterals": 1}
+        for source in ("$preview=false; cube(); if($preview) sphere();",
+                       "sphere(); !%cube();", "sphere(); %cube();"):
+            self.model.write_text(source)
+            for engine in ("symbolic", "native"):
+                with self.subTest(source=source, engine=engine):
+                    args = ("--geometry-engine", engine)
+                    self.analyze(0, "no_violation", query, *args)
+                    self.analyze(1, "confirmed", dict(query, maxLiterals=0), *args)
+
+    def test_preview_complexity_search(self):
+        self.model.write_text("""
+module shape(n) {
+    if ($preview) intersection_for (i=[1:n]) union() { cube(); sphere(); }
+}
+shape(n);
+""")
+        query = {"kind": "csg_complexity", "maxLiterals": 8}
+        for engine in ("symbolic", "native"):
+            for target in ((), ("--module", "shape")):
+                args = (*target, "--geometry-engine", engine, "--inputs")
+                self.analyze(0, "no_violation", query, *args, '{"n":[1,2]}')
+                report = self.analyze(1, "confirmed", query, *args, '{"n":[1,2,3]}')
+                self.assertEqual({"n": 3}, report.get("analysis", report)["inputs"])
+                observation = report.get("replay", report)["observation"]
+                self.assertEqual((8, 24), (observation["products"], observation["literals"]))
+
     def test_preview_complexity(self):
         args = [self.cli, "analyze", self.model, "--csg-complexity"]
 

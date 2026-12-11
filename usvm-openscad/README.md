@@ -357,3 +357,11 @@ even if their eventual geometry is empty. The empty root counts as zero.
 There is no spatial pruning or cancellation of identical literals. Compare
 revisions under identical inputs. Actual OpenCSG preview size and rendering
 time require separate measurements.
+
+To search finite inputs for a threshold violation use
+`--geometry '{"kind":"csg_complexity","maxLiterals":8}'`. The inclusive limit
+is an integer in [0, 2^53−1]. The symbolic engine reuses counts across paths.
+Here `geometryEvaluations` counts structural checks on distinct roots.
+Only witness replay exports the original source to native preview CSG.
+The native engine exports each configuration up to the first failure.
+Neither engine needs PNG, STL or SVG for this query.

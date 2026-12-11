@@ -163,11 +163,11 @@ internal class GeometryExecution(
 
     private data class Forms(val positive: Dnf, val negative: Dnf)
 
+    private val forms = mutableListOf<Forms?>()
+
     /** Formal expression size, without bounding-box pruning or Boolean simplification.
      * Child handles precede their parents. Shared subtrees are counted per occurrence. */
-    fun complexity(value: Any?): JsonObject {
-        val roots = selectedRoots(value)
-        val forms = arrayOfNulls<Forms>(nodes.size)
+    private fun countDnf(roots: List<Shape>): Dnf {
         fun combine(operator: String, children: List<Shape>): Forms? {
             var acc: Forms? = null
             for (child in children) {
@@ -183,16 +183,23 @@ internal class GeometryExecution(
             return acc
         }
         val atom = Dnf(BigInteger.ONE, BigInteger.ONE)
-        for ((i, node) in nodes.withIndex()) {
-            forms[i] = when (node.operator) {
+        // The DAG is append-only throughout a finite-domain search.
+        while (forms.size < nodes.size) {
+            val node = nodes[forms.size]
+            forms.add(when (node.operator) {
                 "background" -> null
                 "union", "intersection", "difference", "translate", "rotate", "scale",
                 "mirror", "multmatrix", "color" -> combine(node.operator, node.children)
                 else -> Forms(atom, atom)
-            }
+            })
         }
         val count = combine("union", roots)?.positive ?: Dnf(BigInteger.ZERO, BigInteger.ZERO)
         if (count.literals >= Dnf.cap) throw DiagramBudgetExceeded("Formal DNF size exceeds 1024 bits")
+        return count
+    }
+
+    fun complexity(value: Any?): JsonObject {
+        val count = countDnf(selectedRoots(value))
         return JsonObject().apply {
             addProperty("products", count.products)
             addProperty("literals", count.literals)
@@ -286,6 +293,16 @@ internal class GeometryExecution(
         val query = Query(contract, selectedRoots(operands[1]))
         results[query]?.let { cacheHits++; return it }
         val hasIntervals = query.roots.any { it.continuous }
+        if (contract.startsWith("csg_complexity:")) {
+            if (continuousSearch || hasIntervals) unsupportedGeometry("Preview complexity requires finite inputs")
+            val limit = contract.substringAfter(':').toLongOrNull()?.takeIf { it in 0L..9007199254740991L }
+                ?: unsupportedGeometry("Invalid preview literal limit")
+            if (evaluations >= maxEvaluations) throw DiagramBudgetExceeded("Geometry evaluation budget exceeded")
+            evaluations++
+            val passed = countDnf(query.roots).literals <= BigInteger.valueOf(limit)
+            results[query] = passed
+            return passed
+        }
         if (contract in listOf("polyhedron_edges:index", "polyhedron_edges:csg6", "polyhedron_simple:csg6")) {
             if (continuousSearch || hasIntervals) unsupportedGeometry("Mesh checks require finite inputs")
             if (evaluations >= maxEvaluations) throw DiagramBudgetExceeded("Geometry evaluation budget exceeded")
