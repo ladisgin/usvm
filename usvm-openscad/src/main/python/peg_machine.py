@@ -132,7 +132,7 @@ class Slice:
         return nodes[0]
 
 
-def declarations(text, origin, *, statements=False, start=0, end=None):
+def declarations(text, origin, *, statements=False, start=0, end=None, fragments=None):
     """Yield directives and top-level declarations, ignoring braces inside comments/strings."""
     tokens = [
         m
@@ -166,11 +166,17 @@ def declarations(text, origin, *, statements=False, start=0, end=None):
                 if j < len(tokens) and tokens[j][0] == "else":
                     continue
                 break
+        # Native include is textual. A trailing modifier or an incomplete
+        # statement can bind to tokens in the including file. Our index
+        # treats file boundaries as statement boundaries, so retain the
+        # standalone syntax probe whenever that assumption is in doubt.
+        if fragments is not None and (depth != 0 or item not in (";", "}") or first in ("else", "}")):
+            fragments.add(origin)
         if i + 1 < j:
             span = Slice(origin, text, tokens[i].start(), tokens[j - 1].end())
             if first == "{" and statements and item == "}":
                 yield from declarations(text, origin, statements=True,
-                                        start=tokens[i].end(), end=tokens[j - 1].start())
+                                        start=tokens[i].end(), end=tokens[j - 1].start(), fragments=fragments)
             elif first in {"function", "module"}:
                 yield first, tokens[i + 1][0], span
             elif tokens[i + 1][0] == "=":
@@ -183,7 +189,7 @@ def declarations(text, origin, *, statements=False, start=0, end=None):
 SYNTAX_ERROR = re.compile(r"ERROR: Parser error: syntax error in file (.+), line ([0-9]+)")
 
 
-def validate_sources(root, paths, search_dirs, *, diagnose_use_errors=False):
+def validate_sources(root, paths, search_dirs, *, diagnose_use_errors=False, units=None):
     # A use-only probe asks OpenSCAD to parse the entire dependency closure
     # while leaving top-level geometry unevaluated. A parser error in an
     # imported file can produce exit status 0 and still invalidate the input.
@@ -191,15 +197,33 @@ def validate_sources(root, paths, search_dirs, *, diagnose_use_errors=False):
         raise ValueError("Cannot encode entry path in an OpenSCAD use directive")
     with tempfile.TemporaryDirectory() as tmp:
         probe = Path(tmp) / "syntax.scad"
-        probe.write_text("".join(f"use <{path}>\n" for path in paths), encoding="utf-8")
+        # Include files are parsed in their enclosing translation unit.
+        # Probe root and use targets once, with a dependency manifest to
+        # ensure OpenSCAD actually loaded the full indexed closure.
+        compact = units is not None and len(units) < len(paths) and not diagnose_use_errors
+        entries = units if compact else paths
+        manifest = Path(tmp) / "loaded.d"
+        probe.write_text("".join(f"use <{path}>\n" for path in entries), encoding="utf-8")
+        options = ["-d", manifest] if compact else []
         run = subprocess.run(
-            ["openscad", "-o", Path(tmp) / "syntax.ast", probe],
+            ["openscad", "-o", Path(tmp) / "syntax.ast", *options, probe],
             cwd=root, env=os.environ | {"OPENSCADPATH": os.pathsep.join(map(str, search_dirs)), "LC_ALL": "C"},
             capture_output=True, text=True, timeout=60,
         )
         diagnostics = run.stderr + run.stdout
         failures = [line for line in diagnostics.splitlines() if line.startswith(("ERROR:", "WARNING: Can't open"))]
         if not run.returncode and not failures:
+            if compact:
+                from source_replay import _dependencies
+                try:
+                    loaded = _dependencies(manifest)
+                except (OSError, ValueError):
+                    loaded = set()
+                expected = {Path(path).resolve() for path in paths}
+                if loaded - {probe.resolve()} != expected:
+                    # Preserve full validation for incomplete or unfamiliar
+                    # dependency manifests. Never reuse results between runs.
+                    return validate_sources(root, paths, search_dirs)
             return set()
         if diagnose_use_errors and not run.returncode:
             # The same include can be parsed from multiple probe entries.
@@ -715,8 +739,10 @@ class SourceProject:
         self.files = {}
         self.scopes = {}
         self.parsed = {}
+        self.fragments = set()
         entry = self.scope(self.root)
         self.syntax_errors = validate_sources(self.root.parent, list(map(str, self.files)), self.search,
+                                              units=None if self.fragments else list(map(str, self.scopes)),
                                               diagnose_use_errors=diagnose_use_errors)
         if self.syntax_errors:
             invalid = {path for path, _ in self.syntax_errors}
@@ -734,7 +760,7 @@ class SourceProject:
             chain = " -> ".join(map(str, (*ancestors, path)))
             raise ValueError(f"Cyclic OpenSCAD include: {chain}")
         if path not in self.files:
-            self.files[path] = list(declarations(read_source(path), str(path), statements=True))
+            self.files[path] = list(declarations(read_source(path), str(path), statements=True, fragments=self.fragments))
         for kind, name, span in self.files[path]:
             if kind in ("include", "use"):
                 target = next(((base / name).resolve() for base in (path.parent, *self.search)

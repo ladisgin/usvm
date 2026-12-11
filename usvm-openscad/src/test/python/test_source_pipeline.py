@@ -33,6 +33,41 @@ class InstalledPipelineTest(unittest.TestCase):
         self.assertEqual(status, report["status"], report)
         return report
 
+    def test_syntax_probe_validates_include_closure_once(self):
+        from peg_machine import SourceProject
+        source = self.write("root.scad", "include <sub/part.scad> use <lib.scad> assert(f()==a);")
+        part = self.write("sub/part.scad", "include <nested.scad>")
+        nested = self.write("sub/nested.scad", "a=1;")
+        lib = self.write("lib.scad", "function f()=1;")
+        probes = []
+        run = subprocess.run
+
+        def record(args, **kwargs):
+            probes.append(Path(args[-1]).read_text())
+            return run(args, **kwargs)
+
+        with patch("peg_machine.subprocess.run", side_effect=record):
+            project = SourceProject(source, [])
+        self.assertEqual(set(project.files), {source, part, nested, lib})
+        self.assertEqual(probes, [f"use <{source}>\nuse <{lib}>\n"])
+        with patch("source_replay._dependencies", return_value={source}):
+            with patch("peg_machine.subprocess.run", side_effect=record):
+                SourceProject(source, [])
+        self.assertEqual(len(probes), 3)
+        self.assertIn(f"use <{nested}>", probes[-1])
+        nested.write_text("a=;")
+        with self.assertRaisesRegex(ValueError, "validation failed"):
+            SourceProject(source, [])
+
+    def test_fragment_includes_require_standalone_validation(self):
+        from peg_machine import SourceProject
+        source = self.write("root.scad", "include <fragment.scad> cube();")
+        for fragment in ("*", "!", "if(false)", "translate([1,0,0])"):
+            with self.subTest(fragment=fragment):
+                self.write("fragment.scad", fragment)
+                with self.assertRaisesRegex(ValueError, "validation failed"):
+                    SourceProject(source, [])
+
     def test_native_multiply_add_rounding_in_constant_dot_products(self):
         expressions = """let(a=[-1,1+2^-27], b=[1,1-2^-27], m=[[1],[b[1]]])
             [a*b==0, ([a]*b)[0]==0, (a*m)[0]==0, ([a]*m)[0][0]==0,
