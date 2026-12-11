@@ -170,6 +170,8 @@ def make_parser():
     analyze.add_argument("--observe-echo", action="store_true", help="record ordered echo events for finite inputs")
     analyze.add_argument("--max-echo-records", type=positive_int, help="maximum event/input records (default: 10000)")
     query = analyze.add_mutually_exclusive_group()
+    query.add_argument("--csg-complexity", action="store_true",
+                       help="count formal preview DNF products and literals for one configuration without rendering")
     query.add_argument("--polyhedron-faces", action="store_true",
                        help="inspect local points and faces of one polyhedron in a single configuration")
     query.add_argument("--geometry", metavar="JSON|@FILE", help="check a property of the final rendered geometry")
@@ -342,7 +344,8 @@ def execute(args):
         raise InputError("--interval-max-boxes requires --trig-mode interval or taylor")
     if args.interval_trace and not continuous:
         raise InputError("--interval-trace requires continuous inputs")
-    if args.diagnose_use_errors and (mode != "model" or continuous or args.geometry or args.polyhedron_faces):
+    inspect_csg = args.polyhedron_faces or args.csg_complexity
+    if args.diagnose_use_errors and (mode != "model" or continuous or args.geometry or inspect_csg):
         raise InputError("--diagnose-use-errors requires a finite model assertion query")
     if args.max_echo_records and not args.observe_echo:
         raise InputError("--max-echo-records requires --observe-echo")
@@ -359,18 +362,18 @@ def execute(args):
             report["taylorTerms"] = args.taylor_terms if args.taylor_terms is not None else 5
         if args.trig_check:
             report["trigCheck"] = args.trig_check
-    if args.polyhedron_faces and (mode not in ("model", "module") or continuous or
+    if inspect_csg and (mode not in ("model", "module") or continuous or
                                   any(len(values) != 1 for values in domains.values())):
-        raise InputError("--polyhedron-faces requires a model or module and one finite input configuration")
+        raise InputError("CSG observation requires a model or module and one finite input configuration")
     geometry = None
     ideal_z = args.geometry_engine == "ideal-csg-z"
     if ideal_z and (args.geometry is None or len(continuous) != 1 or any(len(v) != 1 for v in domains.values())):
         raise InputError("ideal-csg-z requires --geometry, one real input, and singleton finite inputs")
     if args.max_geometry_evaluations and (args.geometry is None or args.geometry_engine == "native"):
         raise InputError("--max-geometry-evaluations requires symbolic geometry")
-    if args.polyhedron_faces and args.geometry_engine == "native":
-        raise InputError("--polyhedron-faces requires the symbolic geometry engine")
-    if args.geometry_engine and args.geometry is None and not args.polyhedron_faces:
+    if inspect_csg and args.geometry_engine == "native":
+        raise InputError("CSG observation requires the symbolic geometry engine")
+    if args.geometry_engine and args.geometry is None and not inspect_csg:
         raise InputError("--geometry-engine requires --geometry")
     if args.geometry is not None:
         from geometry_kernel import validate_query
@@ -391,7 +394,8 @@ def execute(args):
             return enumerate_geometry(report, entry, domains, geometry, args.max_steps or 1_000_000, args.timeout)
     program = compile_source(source, domains, libraries=roots, geometry=geometry,
                              diagnose_use_errors=args.diagnose_use_errors,
-                             observe_echo=args.observe_echo, inspect_faces=args.polyhedron_faces, ideal_z=ideal_z, **target)
+                             observe_echo=args.observe_echo, inspect_faces=args.polyhedron_faces,
+                             inspect_complexity=args.csg_complexity, ideal_z=ideal_z, **target)
     use_diagnostics = program.pop("useDiagnostics", None)
     if use_diagnostics:
         report["useDiagnostics"] = use_diagnostics

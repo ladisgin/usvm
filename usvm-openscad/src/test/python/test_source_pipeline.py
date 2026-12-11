@@ -174,6 +174,35 @@ offset($fa=45, r=echo($fa) 1) { echo($fa); square(1); }
         self.assertEqual([45, 45, 12, 45], observed)
         self.assertEqual(observed, [int(line.removeprefix("ECHO: ")) for line in native.read_text().splitlines()])
 
+    def test_extrude_fragment_scope_matches_openscad(self):
+        source = self.write("fragments.scad", """
+$fa=2;
+$fs=1;
+precision=3;
+rotate_extrude($fs=precision) { $fs=7; echo($fs); translate([3,0]) circle(1); }
+linear_extrude($fa=6,$fs=$fa) { $fa=7; echo([$fa,$fs]); square(1); }
+rotate_extrude($fs=$fa,$fa=6) { $fa=7; echo([$fa,$fs]); translate([3,0]) circle(1); }
+linear_extrude($fs=5,$fn=$fs) { echo([$fn,$fs]); square(1); }
+linear_extrude(height=echo($fs) 2,$fs=5) square(1);
+linear_extrude($fs=5,height=echo($fs) 2) square(1);
+echo([$fa,$fs]);
+""")
+        report = self.run_cli(0, "observed", "analyze", source, "--observe-echo")
+        observed = [event["arguments"][0]["value"] for event in report["analysis"]["echoEvents"]]
+        native = self.cwd / "fragments.echo"
+        subprocess.run(["openscad", "-o", native, source], check=True, timeout=30)
+        expected = [json.loads(line[6:]) for line in native.read_text().splitlines() if line.startswith("ECHO: ")]
+        self.assertEqual([3, [6, 2], [6, 6], [1, 5], 5, 1, [2, 1]], expected)
+        self.assertEqual(expected, observed)
+        self.run_cli(3, "no_assertions_reached", "analyze", source)
+
+    def test_extrude_unverified_special_bindings_remain_unsupported(self):
+        for args in ("$fa=3,$fs=$fa,height=1", "$other=1", "$fs=1,$fs=2",
+                     'file="a.dxf",$fs=5', "echo(17) 2,$fs=5"):
+            with self.subTest(args=args):
+                source = self.write("unverified.scad", f"linear_extrude({args}) echo($fs);")
+                self.run_cli(3, "unsupported", "analyze", source, "--observe-echo")
+
     def test_extrude_does_not_apply_offset_argument_order(self):
         source = self.write("extrude.scad", """
 $fn=12;

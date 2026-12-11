@@ -1406,6 +1406,18 @@ class SourceCompiler(Compiler):
         "color": 2, "offset": 1, "linear_extrude": 8, "rotate_extrude": 4, "projection": 1, "render": 1,
     }
 
+    def fragment_extrusion(self, n):
+        # The two-argument binding order is verified on OpenSCAD 2021.01.
+        # Larger binding maps can visit arguments in a different order.
+        if n.name.name not in ("linear_extrude", "rotate_extrude") or len(n.arguments) > 2:
+            return False
+        # Legacy file arguments can suppress children. A positional height
+        # may be evaluated twice by the native linear_extrude implementation.
+        if any(not hasattr(arg, "name") or arg.name.name == "file" for arg in n.arguments):
+            return False
+        special = [arg.name.name for arg in n.arguments if arg.name.name.startswith("$")]
+        return bool(special) and len(set(special)) == len(special) and set(special) <= set(self.FRAGMENT_VARIABLES)
+
     def builtin_arguments(self, n, env):
         args = self.arguments(n.arguments, env)
         if not self.machine.observe_echo:
@@ -1421,6 +1433,10 @@ class SourceCompiler(Compiler):
             elif last[name] != i:
                 continue
             bound.append([name, value])
+        if self.fragment_extrusion(n):
+            # geometry_builtin installs the right-hand binding before lowering
+            # the left argument, including reads of another fragment variable.
+            return bound
         # Built-ins have no user-defined special defaults. A self-reference
         # reads the caller's value and cannot affect other lexical expressions.
         if all(pure_value(value) or value == ["dynamic", name] for name, value in bound):
@@ -1546,6 +1562,8 @@ class SourceCompiler(Compiler):
             if name in self.PRIMITIVES or name in self.GROUPS:
                 specials = [arg.name.name for arg in n.arguments
                             if hasattr(arg, "name") and arg.name.name.startswith("$")]
+                if self.fragment_extrusion(n):
+                    return self.geometry_builtin(n, env, name)
                 # The OpenSCAD 2021.01 binding order was checked for one
                 # fragment variable and at most one ordinary argument.
                 if (name == "offset" and len(n.arguments) <= 2
@@ -1569,15 +1587,15 @@ class SourceCompiler(Compiler):
 
 
 def compile_source(source, domains, *, libraries=(), function=None, module=None, contract=None, geometry=None,
-                   observe_echo=False, inspect_faces=False, ideal_z=False, diagnose_use_errors=False):
+                   observe_echo=False, inspect_faces=False, inspect_complexity=False, ideal_z=False, diagnose_use_errors=False):
     """Build a machine query from an OpenSCAD model or named library entry point."""
     if sum(entry is not None for entry in (function, module, contract)) > 1:
         raise ValueError("Select one function, module, or contract")
-    if inspect_faces and geometry is not None:
-        raise ValueError("Select a face observation or a rendered geometry property")
+    if sum((inspect_faces, inspect_complexity, geometry is not None)) > 1:
+        raise ValueError("Select one geometry observation or property")
     if ideal_z and geometry is None:
         raise ValueError("Ideal Z coverage requires a bounds contract")
-    build_csg = geometry is not None or inspect_faces
+    build_csg = geometry is not None or inspect_faces or inspect_complexity
     if build_csg and (function is not None or contract is not None):
         raise ValueError("Geometry requires a model or module entry point")
     if not isinstance(domains, dict) or any(
@@ -1593,7 +1611,7 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
     overrides = {param: "$#input:" + param for param in domains} if name is None else {}
     machine = SourceMachine(project, overrides, build_csg, observe_echo)
     def postcondition(shapes):
-        if inspect_faces or ideal_z:
+        if inspect_faces or inspect_complexity or ideal_z:
             return shapes
         if geometry is None:
             return lit(True)
@@ -1628,7 +1646,7 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
             goal = ["let", [["#result", call]], check]
         else:
             goal = ["let", [["#result", call]], postcondition(["var", "#result"])]
-    defaults = SourceCompiler.CONFIG_DEFAULTS | {"$preview": not build_csg}
+    defaults = SourceCompiler.CONFIG_DEFAULTS | {"$preview": inspect_complexity or not build_csg}
     config = [["$#moduleStack", lit([])], *[[key, lit(value)] for key, value in defaults.items()]]
     program = {"inputs": domains, "functions": machine.definitions(), "goal": ["let", config, goal]}
     if project.syntax_errors:
@@ -1640,6 +1658,8 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
         program["observeEcho"] = True
     if ideal_z:
         program["idealZContract"] = geometry
+    if inspect_complexity:
+        program["observation"] = "csg_complexity"
     if inspect_faces:
         program["observation"] = "polyhedron_faces"
     if machine.expressions:

@@ -102,6 +102,33 @@ polyhedron(points=[[{sign * 1.015625},0,0],[{sign * 1.01563},0,0],[0,1,0],[0,0,1
                 report = self.analyze(1, "confirmed", query)
                 self.assertEqual(3, report["replay"]["observation"]["vertices"])
 
+    def test_preview_complexity(self):
+        args = [self.cli, "analyze", self.model, "--csg-complexity"]
+
+        def observe(code, **expected):
+            self.model.write_text(code)
+            run = subprocess.run(args, text=True, capture_output=True, timeout=90, check=True)
+            report = json.loads(run.stdout)
+            self.assertEqual("observed", report["status"], report)
+            self.assertEqual(expected, report["analysis"]["csgComplexity"])
+            self.assertEqual(0, report["analysis"]["metrics"]["geometryEvaluations"])
+
+        observe("if ($preview) difference(){ cube(); difference(){ sphere(); cube(); } }",
+                products=2, literals=4)
+        observe("cube(); !intersection(){ translate([1,0]) { cube(); cube(); }"
+                " render(){sphere(); sphere();} %cube(); }", products=2, literals=4)
+        observe("%cube();", products=0, literals=0)
+        observe("intersection_for(i=[1:70]) union(){cube(); sphere();}",
+                products=2**70, literals=70*2**70)
+        observe("for(i=[1:1024]) intersection(){cube(); sphere();}", products=1024, literals=2048)
+        self.model.write_text("intersection_for(i=[1:1024]) union(){cube(); sphere();}")
+        large = subprocess.run(args, text=True, capture_output=True, timeout=90)
+        self.assertEqual("budget_exhausted", json.loads(large.stdout)["status"])
+        self.assertIn("1024 bits", large.stdout)
+        multi = subprocess.run([*args, "--inputs", '{"n":[1,2]}'], text=True, capture_output=True, timeout=90)
+        self.assertNotEqual(0, multi.returncode)
+        self.assertIn("one finite input configuration", multi.stdout + multi.stderr)
+
     def test_polyhedron_faces_before_difference(self):
         self.model.write_text("""
 module mesh(k=2) {

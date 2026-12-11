@@ -172,7 +172,7 @@ private class Executor(
     private var completed = BigInteger.ZERO
     private var depthReached = 0
     private var incomplete: Outcome? = null
-    private var observedFaces: JsonObject? = null
+    private var observedGeometry: JsonObject? = null
     private val idealContract = program["idealZContract"]?.let(::readIdealZContract)
     private var idealHeight: JsonObject? = null
     private var candidate: Outcome? = null
@@ -222,10 +222,12 @@ private class Executor(
             }
             if (program.has("observation")) {
                 try {
-                    observedFaces = geometry.polyhedronFaces(diagrams.evaluate(result, IntArray(axes.size)))
+                    val tree = diagrams.evaluate(result, IntArray(axes.size))
+                    observedGeometry = if (program["observation"].asString == "csg_complexity")
+                        geometry.complexity(tree) else geometry.polyhedronFaces(tree)
                     completed++
                 } catch (e: UnsupportedOperationException) {
-                    stop(state, e.message ?: "Unsupported polyhedron")
+                    stop(state, e.message ?: "Unsupported CSG observation")
                 }
                 return@addLast
             }
@@ -265,9 +267,13 @@ private class Executor(
             return report(Outcome("ideal_observed", "Evaluated ideal CSG height on the entire box", null, null)).apply {
                 add("idealCsgZ", idealHeight)
             }
-        if (observedFaces != null && outcome.status == "no_violation")
-            return report(Outcome("observed", "Inspected polyhedron arguments", null, null)).apply {
-                add("polyhedron", observedFaces)
+        if (observedGeometry != null && outcome.status == "no_violation")
+            return if (program["observation"].asString == "csg_complexity") {
+                report(Outcome("observed", "Counted formal CSG products", null, null)).apply {
+                    add("csgComplexity", observedGeometry)
+                }
+            } else report(Outcome("observed", "Inspected polyhedron arguments", null, null)).apply {
+                add("polyhedron", observedGeometry)
             }
         return report(outcome)
     }

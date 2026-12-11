@@ -58,9 +58,9 @@ internal fun validateMachineIr(program: JsonObject) {
         require(!it.asBoolean || !program.has("continuousInputs")) { "observeEcho requires finite inputs" }
     }
     program["observation"]?.let {
-        require(name(it, "observation") == "polyhedron_faces") { "Unknown machine observation" }
+        require(name(it, "observation") in setOf("polyhedron_faces", "csg_complexity")) { "Unknown machine observation" }
         require(!program.has("continuousInputs") && inputs.entrySet().all { (_, values) -> values.asJsonArray.size() == 1 }) {
-            "polyhedron_faces requires one finite input configuration"
+            "CSG observation requires one finite input configuration"
         }
     }
     program["limits"]?.let { value ->

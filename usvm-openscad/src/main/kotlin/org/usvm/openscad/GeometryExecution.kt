@@ -7,6 +7,7 @@ import com.google.gson.JsonParseException
 import com.google.gson.Strictness
 import org.usvm.approximation.RealInterval
 import java.math.BigDecimal
+import java.math.BigInteger
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -142,6 +143,60 @@ internal class GeometryExecution(
         val root = firstRoot(children)
         if (root?.conflict == true) unsupportedGeometry("More than one Root Modifier (!)")
         return if (root == null) children else listOf(Shape(root.handle, root.continuous))
+    }
+
+    // All represented terms are nonempty. Counts are monotone, so saturating
+    // unused complements cannot affect an exact result below the limit.
+    private data class Dnf(val products: BigInteger, val literals: BigInteger) {
+        operator fun plus(b: Dnf) =
+            Dnf((products + b.products).min(cap), (literals + b.literals).min(cap))
+
+        operator fun times(b: Dnf) = Dnf(
+            (products * b.products).min(cap),
+            (literals * b.products + b.literals * products).min(cap),
+        )
+
+        companion object {
+            val cap: BigInteger = BigInteger.ONE.shiftLeft(1024)
+        }
+    }
+
+    private data class Forms(val positive: Dnf, val negative: Dnf)
+
+    /** Formal expression size, without bounding-box pruning or Boolean simplification.
+     * Child handles precede their parents. Shared subtrees are counted per occurrence. */
+    fun complexity(value: Any?): JsonObject {
+        val roots = selectedRoots(value)
+        val forms = arrayOfNulls<Forms>(nodes.size)
+        fun combine(operator: String, children: List<Shape>): Forms? {
+            var acc: Forms? = null
+            for (child in children) {
+                val b = forms[child.handle] ?: continue
+                val a = acc
+                acc = when {
+                    a == null -> b
+                    operator == "difference" -> Forms(a.positive * b.negative, a.negative + b.positive)
+                    operator == "intersection" -> Forms(a.positive * b.positive, a.negative + b.negative)
+                    else -> Forms(a.positive + b.positive, a.negative * b.negative)
+                }
+            }
+            return acc
+        }
+        val atom = Dnf(BigInteger.ONE, BigInteger.ONE)
+        for ((i, node) in nodes.withIndex()) {
+            forms[i] = when (node.operator) {
+                "background" -> null
+                "union", "intersection", "difference", "translate", "rotate", "scale",
+                "mirror", "multmatrix", "color" -> combine(node.operator, node.children)
+                else -> Forms(atom, atom)
+            }
+        }
+        val count = combine("union", roots)?.positive ?: Dnf(BigInteger.ZERO, BigInteger.ZERO)
+        if (count.literals >= Dnf.cap) throw DiagramBudgetExceeded("Formal DNF size exceeds 1024 bits")
+        return JsonObject().apply {
+            addProperty("products", count.products)
+            addProperty("literals", count.literals)
+        }
     }
 
     /** Inspect the evaluated primitive arguments in local coordinates, before CSG operations. */

@@ -338,3 +338,22 @@ subtraction gives `unsupported`. The translation checks both branches of each
 conditional. Solver timeouts and other inconclusive solver checks give `unknown`.
 Each completed check prints a JSON object. Invalid CLI syntax, unreadable files
 and invalid PEG documents give a nonzero exit code.
+
+### Formal preview complexity
+
+Run `usvm-openscad analyze model.scad --csg-complexity` on a model or module
+with one finite configuration. This selects the preview path (`$preview=true`).
+The observed `analysis.csgComplexity` contains product and literal occurrence
+counts in fully distributed disjunctive normal form before simplification.
+For example, subtracting B minus C from A gives two products with four literal
+occurrences. Shared nodes count once per use. The machine computes sizes on
+the DAG without expanding products or rendering. Results over 1024 bits
+exhaust the budget.
+
+The metric skips background and absent children, respects root selection,
+and treats ordinary transforms and color as groups. Primitives and opaque
+operations such as hull, render, resize and extrusion each count as one atom
+even if their eventual geometry is empty. The empty root counts as zero.
+There is no spatial pruning or cancellation of identical literals. Compare
+revisions under identical inputs. Actual OpenCSG preview size and rendering
+time require separate measurements.
