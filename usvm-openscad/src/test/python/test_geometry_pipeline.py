@@ -25,6 +25,45 @@ class GeometryPipelineTest(unittest.TestCase):
         self.assertEqual(status, report["status"], report)
         return report
 
+    def test_polyhedron_edges(self):
+        self.model.write_text("""
+module shell(k=1, reverse=false) {
+    translate([10,0,0])
+        polyhedron(points=[[1,0,0],[k,0,0],[0,1,0],[0,0,1]],
+                   faces=[reverse ? [0,1,2] : [0,2,1],[0,1,3],[1,2,3],[2,0,3]]);
+}
+shell();
+""")
+        query = {"kind": "polyhedron_edges", "identity": "csg6"}
+        inputs = ('--module', 'shell', '--inputs', '{"k":[2,1.000001]}')
+        self.analyze(0, "no_violation", dict(query, identity="index"), *inputs)
+        for engine in ("symbolic", "native"):
+            report = self.analyze(1, "confirmed", query, *inputs, "--geometry-engine", engine)
+            self.assertEqual({"k": 1.000001}, report.get("analysis", report)["inputs"])
+            if engine == "symbolic":
+                self.assertEqual(2, report["replay"]["observation"]["collapsedFaces"])
+                self.assertEqual(2, report["analysis"]["metrics"]["geometryEvaluations"])
+        report = self.analyze(1, "confirmed", query, "--module", "shell", "--inputs", '{"k":[2],"reverse":[true]}')
+        self.assertEqual(3, report["replay"]["observation"]["sameDirectionPairs"])
+        self.analyze(2, "error", dict(query, identity="other"))
+        self.analyze(2, "error", {"kind": "all", "checks": [query]})
+        self.model.write_text("polyhedron([[0,0,0],[1,0,0],[0,1,0]], [[0,1,2]]);")
+        report = self.analyze(1, "confirmed", query)
+        self.assertEqual({"1": 3}, report["replay"]["observation"]["edgeIncidences"])
+        self.model.write_text(self.model.read_text() * 2)
+        self.analyze(3, "unsupported", query)
+
+    def test_polyhedron_edges_round_half_away_from_zero(self):
+        query = {"kind": "polyhedron_edges", "identity": "csg6"}
+        for sign in (1, -1):
+            with self.subTest(sign=sign):
+                self.model.write_text(f"""
+polyhedron(points=[[{sign * 1.015625},0,0],[{sign * 1.01563},0,0],[0,1,0],[0,0,1]],
+           faces=[[0,2,1],[0,1,3],[1,2,3],[2,0,3]]);
+""")
+                report = self.analyze(1, "confirmed", query)
+                self.assertEqual(3, report["replay"]["observation"]["vertices"])
+
     def test_polyhedron_faces_before_difference(self):
         self.model.write_text("""
 module mesh(k=2) {

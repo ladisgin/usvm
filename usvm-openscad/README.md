@@ -151,6 +151,24 @@ Other USVM frontends can use the `org.usvm.approximation` package in `usvm-core`
 
 ### Inspecting the faces of a polyhedron
 
+Use `--geometry '{"kind":"polyhedron_edges","identity":"csg6"}'` to search a finite
+domain for inconsistent edges in one local polyhedron. The symbolic machine
+checks the selected tree before transformations and Boolean operations.
+Each face must contain at least three distinct vertices without repetitions.
+The set of edges must be nonempty and each edge must occur twice in opposite
+directions. With `index`, vertex identity is the original point index. With
+`csg6`, equal coordinate triples merge after rounding each binary64 component
+to six significant decimal digits (ties away from zero, OpenSCAD 2021.01 CSG precision).
+The latter can expose precision loss. Neither mode checks vertex links,
+self-intersections, outward orientation or the final solid.
+
+The standalone query uses no renderer during symbolic search. A failing input
+is replayed by exporting the original source to CSG with `$preview=false`.
+Native replay checks the printed coordinates and face indices independently
+and reports edge multiplicities. Replay requires one readable polyhedron and
+rejects CSG containing strings. A different native serialization may leave
+a candidate unconfirmed. Continuous domains and nesting under `all` are unsupported.
+
 `analyze part.scad --polyhedron-faces` reports the evaluated point coordinates and ordered face indices in `analysis.polyhedron.points` and `analysis.polyhedron.faces` before transforms, Boolean operations or triangulation. For example, inspect a named module at one finite input configuration:
 
 ```sh

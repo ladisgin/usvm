@@ -377,6 +377,8 @@ def execute(args):
         if mode not in ("model", "module"):
             raise InputError("--geometry requires a model or --module")
         geometry = validate_query(read_json_argument(args.geometry))
+        if geometry["kind"] == "polyhedron_edges" and continuous:
+            raise InputError("polyhedron_edges requires finite inputs")
         if ideal_z and (geometry["kind"] != "bounds" or len(geometry["min"]) != 3 or
                        any(v is not None for k in ("min", "max") for v in geometry[k][:2])):
             raise InputError("ideal-csg-z requires one 3D bounds contract on the Z axis only")

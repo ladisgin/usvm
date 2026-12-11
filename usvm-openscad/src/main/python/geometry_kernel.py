@@ -42,8 +42,13 @@ def validate_query(query):
         if set(q) != {"kind", "checks"} or not isinstance(q["checks"], list) or not q["checks"]:
             raise ValueError("all requires a nonempty checks array")
         q["checks"] = [validate_query(check) for check in q["checks"]]
+        if any(check["kind"] == "polyhedron_edges" for check in q["checks"]):
+            raise ValueError("polyhedron_edges must be a standalone query")
         if len({_dimension(check) for check in q["checks"]}) != 1:
             raise ValueError("all checks must use the same model dimension")
+    elif kind == "polyhedron_edges":
+        if set(q) != {"kind", "identity"} or q["identity"] not in ("index", "csg6"):
+            raise ValueError("polyhedron_edges requires identity index or csg6")
     elif kind in ("empty", "nonempty"):
         if set(q) != {"kind", "dimension"} or type(q["dimension"]) is not int or q["dimension"] not in (2, 3):
             raise ValueError("empty and nonempty require dimension 2 or 3")
@@ -216,6 +221,38 @@ def _nef(path):
         return "1" in marks, vertices
 
 
+def _polyhedron_edges(path, query):
+    # Native replay uses the actual CSG serialization, before tessellation or Boolean operations.
+    text = path.read_text(encoding="utf-8")
+    if '"' in text:
+        raise ValueError("Cannot isolate a polyhedron in CSG containing strings")
+    calls = re.findall(r"\bpolyhedron\s*\(", text)
+    match = re.search(r"polyhedron\(points = (\[[^;]*?\]), faces = (\[[^;]*?\]), convexity = [0-9]+\);", text)
+    if len(calls) != 1 or not match:
+        raise ValueError("Expected exactly one supported polyhedron in the native CSG")
+    points, faces = map(json.loads, match.groups())
+    if not all(isinstance(p, list) and len(p) == 3 and all(math.isfinite(_number(x)) for x in p)
+               for p in points):
+        raise ValueError("Invalid native polyhedron coordinates")
+    vertices = list(range(len(points))) if query["identity"] == "index" else list(map(tuple, points))
+    directed = Counter()
+    collapsed = 0
+    for face in faces:
+        if not isinstance(face, list) or any(type(i) != int or not 0 <= i < len(points) for i in face):
+            raise ValueError("Invalid native polyhedron face")
+        row = [vertices[i] for i in face]
+        collapsed += len(row) < 3 or len(set(row)) != len(row)
+        directed.update(zip(row, row[1:] + row[:1]))
+    incidences = Counter()
+    for (a, b), n in directed.items():
+        incidences[min(a, b), max(a, b)] += n
+    same = sum(n == 2 and (a == b or directed[a, b] != 1) for (a, b), n in incidences.items())
+    passed = bool(incidences) and not collapsed and not same and all(n == 2 for n in incidences.values())
+    return {**query, "passed": passed, "vertices": len(set(vertices)), "faces": len(faces),
+            "collapsedFaces": collapsed, "sameDirectionPairs": same,
+            "edgeIncidences": dict(Counter(incidences.values()))}
+
+
 def observe(source, query, *, libraries=(), definitions=(), timeout=60):
     q = validate_query(query)
     if _number(timeout) <= 0:
@@ -229,6 +266,13 @@ def observe(source, query, *, libraries=(), definitions=(), timeout=60):
     definitions = tuple(definitions)
     with tempfile.TemporaryDirectory(prefix="usvm-geometry-") as tmp:
         work = Path(tmp)
+        if q["kind"] == "polyhedron_edges":
+            csg = work / "shape.csg"
+            _render(source, csg, definitions=(*definitions, "$preview=false"), **settings)
+            result = _polyhedron_edges(csg, q)
+            if time.monotonic() > settings["deadline"]:
+                raise subprocess.TimeoutExpired("polyhedron measurement", timeout)
+            return result
         native = work / "shape.nef3"
         mesh_path = work / "shape.stl"
         mesh = None

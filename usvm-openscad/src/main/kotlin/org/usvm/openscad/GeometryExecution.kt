@@ -6,6 +6,9 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParseException
 import com.google.gson.Strictness
 import org.usvm.approximation.RealInterval
+import java.math.BigDecimal
+import java.math.MathContext
+import java.math.RoundingMode
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -145,7 +148,36 @@ internal class GeometryExecution(
 
     /** Inspect the evaluated primitive arguments in local coordinates, before CSG operations. */
     fun polyhedronFaces(value: Any?): JsonObject {
-        val pending = ArrayDeque(selectedRoots(value))
+        val mesh = polyhedron(selectedRoots(value))
+        return Gson().toJsonTree(mesh).asJsonObject
+    }
+
+    private data class Mesh(val points: List<List<Number>>, val faces: List<List<Int>>) {
+        fun pairedEdges(byCoordinate: Boolean): Boolean {
+            val ids = if (byCoordinate) {
+                val precision = MathContext(6, RoundingMode.HALF_UP)
+                val seen = mutableMapOf<List<BigDecimal>, Int>()
+                points.map { point ->
+                    val key = point.map { BigDecimal(it.toDouble(), precision).stripTrailingZeros() }
+                    seen.getOrPut(key) { seen.size }
+                }
+            } else points.indices.toList()
+            val directed = mutableSetOf<Pair<Int, Int>>()
+            for (face in faces) {
+                val vertices = face.map { ids[it] }
+                if (vertices.size < 3 || vertices.distinct().size != vertices.size) return false
+                var previous = vertices.last()
+                for (current in vertices) {
+                    if (!directed.add(previous to current)) return false
+                    previous = current
+                }
+            }
+            return directed.isNotEmpty() && directed.all { (a, b) -> (b to a) in directed }
+        }
+    }
+
+    private fun polyhedron(roots: List<Shape>): Mesh {
+        val pending = ArrayDeque(roots)
         var visited = 0
         var target: Node? = null
         while (pending.isNotEmpty()) {
@@ -165,7 +197,7 @@ internal class GeometryExecution(
             val point = vector(row)
             if (point.size != 3 || point.any { it !is Number || !it.toDouble().isFinite() })
                 unsupportedGeometry("Expected finite 3D polyhedron points")
-            point
+            point.map { it as Number }
         }
         val faces = vector(args["faces"]).map { row ->
             vector(row).map { index ->
@@ -175,7 +207,7 @@ internal class GeometryExecution(
                 i
             }
         }
-        return Gson().toJsonTree(mapOf("points" to points, "faces" to faces)).asJsonObject
+        return Mesh(points, faces)
     }
 
     private fun boundsTrees(shapes: List<Shape>, visit: () -> Int): List<BoundsNode> {
@@ -202,6 +234,14 @@ internal class GeometryExecution(
         val query = Query(contract, selectedRoots(operands[1]))
         results[query]?.let { cacheHits++; return it }
         val hasIntervals = query.roots.any { it.continuous }
+        if (contract == "polyhedron_edges:index" || contract == "polyhedron_edges:csg6") {
+            if (continuousSearch || hasIntervals) unsupportedGeometry("Edge checks require finite inputs")
+            if (evaluations >= maxEvaluations) throw DiagramBudgetExceeded("Geometry evaluation budget exceeded")
+            evaluations++
+            val passed = polyhedron(query.roots).pairedEdges(contract.endsWith(":csg6"))
+            results[query] = passed
+            return passed
+        }
         val checks = when {
             hasIntervals -> intervalGeometryChecks(contract)
             // A concrete candidate in a continuous bounds search must use the same analytical
