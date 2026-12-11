@@ -86,6 +86,40 @@ class SolidZBoundsTest {
     }
 
     @Test
+    fun eachPairCanUseItsOwnSeparationAxisButMustKeepAPositiveGap() {
+        val cube = node("cube", "size" to 1)
+        fun shifted(x: Any, y: Int, z: Int) =
+            node("translate", "v" to listOf(x, y, z), children = listOf(cube))
+        fun layout(x: Any) = node("union", children = listOf(
+            cube, shifted(0, 3, 0), shifted(0, 0, 5), shifted(x, 0, 0)
+        ))
+        val separated = layout(RealInterval(2.0, 4.0))
+        assertPlanes(separated, 0, 0.0, 0.0, 3.0, 5.0)
+        assertPlanes(separated, 1, 0.0, 0.0, 4.0, 4.0)
+        assertPlanes(separated, 2, 0.0, 0.0, 6.0, 6.0)
+        // The first and last cubes touch, lie inside the guard band, or
+        // cross in the interior of an interval with two separated endpoints.
+        for (x in listOf(1.0, 1.0005, RealInterval(-2.0, 2.0))) {
+            for (axis in 0..2) assertNull(solidAxisBounds(listOf(layout(x)), axis))
+        }
+    }
+
+    @Test
+    fun pairBudgetIsSharedAcrossUnionsButNotChargedForCommonAxisSeparation() {
+        val cube = node("cube", "size" to 0.25)
+        fun grid(count: Int, columns: Int, z: Int) = node("union", children = List(count) { index ->
+            val offset = listOf((index % columns) * 0.5, (index / columns) * 0.5, z)
+            node("translate", "v" to offset, children = listOf(cube))
+        })
+        // 64 choose 2 plus 65 choose 2 is exactly 4096. Z separates the layers.
+        val lower = grid(64, 8, 0)
+        assertNotNull(solidAxisBounds(listOf(lower, grid(65, 8, 1)), 2))
+        assertNull(solidAxisBounds(listOf(lower, grid(66, 8, 1)), 2))
+        assertNull(solidAxisBounds(listOf(grid(100, 10, 0)), 2))
+        assertPlanes(grid(100, 100, 0), 0, 0.0, 0.0, 49.75, 49.75)
+    }
+
+    @Test
     fun rejectsPossibleContactAndEnclosesFacetedHorizontalExtrema() {
         val cube = node("cube", "size" to 1)
         val move = node("translate", "v" to listOf(RealInterval(0.9, 3.0), 0, 0), children = listOf(cube))

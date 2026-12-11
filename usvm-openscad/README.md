@@ -302,7 +302,7 @@ Use a three-dimensional `bounds` contract, setting coordinates that you wish to 
   --geometry '{"kind":"bounds","min":[0,null,0],"max":[null,null,12],"tolerance":0.001}'
 ```
 
-The analysis encloses the lowest and highest **attained** coordinates of a nonempty solid. It supports X, Y and Z for cubes and bounded translations, including copies with a continuously varying separation. To certify a union, all component envelopes must be separated by a positive gap on at least one common axis. The requested coordinate can lie on another axis. Fixed-facet cylinders and spheres and straight rectangular extrusions
+The analysis encloses the lowest and highest **attained** coordinates of a nonempty solid. It supports X, Y and Z for cubes and bounded translations, including copies with a continuously varying separation. To certify a union, the interpreter first looks for a common axis separating all component envelopes. Otherwise each pair must have a strictly positive gap on some axis throughout the parameter box. Different pairs may use different axes. Nested unions share a budget of 4096 such pair checks per requested coordinate. Contact or an exhausted budget leaves this proof inconclusive. Fixed-facet cylinders and spheres and straight rectangular extrusions
 support all three axes under the same limits as hybrid mode below.
 These solids also support the fixed quarter turns described for probes.
 A reversed axis exchanges the two attained ends and negates both coordinates.

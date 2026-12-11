@@ -293,6 +293,32 @@ module sleeve(depth) {
                 self.assertGreater(failure["replay"]["observation"]["min"][0], -1.9)
                 self.assertEqual(0, failure["analysis"]["metrics"]["geometryEvaluations"])
 
+    def test_pairwise_axis_separation_and_touching_bounds_fallback(self):
+        # The rows separate on Y and the cubes within each row on X. At x=1
+        # the lower cubes share a face, while the overall bounds stay fixed.
+        self.model.write_text("""
+x=2;
+union() {
+    cube(1);
+    translate([x,0,0]) cube(1);
+    translate([0,3,0]) cube(1);
+    translate([4,3,0]) cube(1);
+}
+""")
+        query = {"kind": "bounds", "min": [0, 0, 0], "max": [5, 4, 1], "tolerance": 0.001}
+        proof = self.analyze(0, "no_violation", query, "--inputs", '{"x":{"real":[2,3]}}',
+                             "--trig-mode", "interval", "--interval-max-boxes", "1")
+        metrics = proof["analysis"]["metrics"]
+        self.assertEqual((1, 0, 0), (metrics["boxesChecked"], metrics["pointsChecked"],
+                                     metrics["geometryEvaluations"]))
+        self.analyze(0, "no_violation", query, "--geometry-engine", "native", "--inputs", '{"x":[2,3,1]}')
+        for inputs, expected in (('{"x":[2,3]}', (2, 0, 0)), ('{"x":[1]}', (0, 1, 1))):
+            with self.subTest(inputs=inputs):
+                report = self.analyze(0, "no_violation", query, "--geometry-engine", "hybrid", "--inputs", inputs)
+                metrics = report["analysis"]["metrics"]
+                self.assertEqual(expected, (metrics["analyticalDecisions"], metrics["geometryFallbacks"],
+                                            metrics["geometryEvaluations"]))
+
     def test_rotated_pentagon_attained_bounds_match_native(self):
         self.model.write_text("r=2; translate([3,-2,7]) rotate([0,90,90]) cylinder(h=4,r=r,$fn=5);")
         # World coordinates are (3-y, z-2, 7-x). The negative X support of

@@ -179,19 +179,38 @@ private fun endPlanes(node: BoundsNode, position: List<RealInterval>, travel: Do
     }
 }
 
-private fun separatedUnion(parts: List<List<EndPlanes?>>): List<EndPlanes?>? {
+// All nested unions share the quadratic fallback budget for one axis query.
+private class PairBudget {
+    private var remaining = 4096
+
+    fun separated(parts: List<List<EndPlanes?>>): Boolean {
+        val pairs = parts.size.toLong() * (parts.size - 1) / 2
+        if (pairs > remaining) return false
+        remaining -= pairs.toInt()
+        for (i in parts.indices) for (j in 0 until i) {
+            val gap = (0..2).any { axis ->
+                val a = parts[i][axis] ?: return@any false
+                val b = parts[j][axis] ?: return@any false
+                a.high.upper < b.low.lower || b.high.upper < a.low.lower
+            }
+            if (!gap) return false
+        }
+        return true
+    }
+}
+
+private fun separatedUnion(parts: List<List<EndPlanes?>>, budget: PairBudget): List<EndPlanes?>? {
     if (parts.isEmpty()) return null
     if (parts.size == 1) return parts.single()
 
-    // Prove separation on any one axis before combining extrema on all axes. This
-    // also permits measuring the height of a horizontal array. Touching envelope
-    // endpoints can correspond to nonmanifold contact and leave the check unresolved.
+    // Prefer a sorted sweep on a common axis. Otherwise each pair needs
+    // its own strict gap over the entire domain, including plane guards.
     val projections = (0..2).map { axis -> parts.mapNotNull { it[axis] } }
     val separated = projections.any { projection ->
         projection.size == parts.size && projection.sortedBy { it.low.lower }
             .zipWithNext().all { (a, b) -> a.high.upper < b.low.lower }
     }
-    if (!separated) return null
+    if (!separated && !budget.separated(parts)) return null
     return projections.map { extents ->
         if (extents.size != parts.size) null
         else EndPlanes(
@@ -202,6 +221,7 @@ private fun separatedUnion(parts: List<List<EndPlanes?>>): List<EndPlanes?>? {
 }
 
 internal fun solidAxisBounds(roots: List<BoundsNode>, axis: Int): Pair<RealInterval, RealInterval>? {
+    val budget = PairBudget()
     fun bounds(nodes: List<BoundsNode>, position: List<RealInterval>, travel: Double, transforms: Int): List<EndPlanes?>? {
         val parts = nodes.map { node ->
             when (node.operator) {
@@ -230,7 +250,7 @@ internal fun solidAxisBounds(roots: List<BoundsNode>, axis: Int): Pair<RealInter
                 else -> endPlanes(node, position, travel)
             } ?: return null
         }
-        return separatedUnion(parts)
+        return separatedUnion(parts, budget)
     }
     val extent = bounds(roots, List(3) { origin }, 0.0, 0)?.get(axis) ?: return null
     return extent.low to extent.high
