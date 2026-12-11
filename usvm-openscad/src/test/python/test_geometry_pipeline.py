@@ -102,6 +102,36 @@ polyhedron(points=[[{sign * 1.015625},0,0],[{sign * 1.01563},0,0],[0,1,0],[0,0,1
                 report = self.analyze(1, "confirmed", query)
                 self.assertEqual(3, report["replay"]["observation"]["vertices"])
 
+    def test_hybrid_finite_bounds_and_fallback(self):
+        self.model.write_text("h=2; cube([1,1,h]);")
+        query = {"kind": "bounds", "min": [0,0,0], "max": [1,1,2], "tolerance": 0.001}
+        args = ("--geometry-engine", "hybrid")
+        found = self.analyze(1, "confirmed", query, *args, "--inputs", '{"h":[2,3]}')
+        self.assertEqual({"h": 3}, found["analysis"]["inputs"])
+        metrics = found["analysis"]["metrics"]
+        self.assertGreater(metrics["analyticalDecisions"], 0)
+        self.assertEqual((0, 0), (metrics["geometryEvaluations"], metrics["geometryFallbacks"]))
+        self.assertFalse(found["replay"]["observation"]["passed"])
+        self.model.write_text("cube(2);")
+        probe = {"kind": "contains_box", "min": [0,0,0], "max": [1,1,1]}
+        metrics = self.analyze(0, "no_violation", probe, *args)["analysis"]["metrics"]
+        self.assertEqual(0, metrics["analyticalDecisions"])
+        self.assertEqual((1, 1), (metrics["geometryEvaluations"], metrics["geometryFallbacks"]))
+
+    def test_hybrid_native_coordinate_range(self):
+        self.model.write_text("cube(1);")
+        query = {"kind": "disjoint_box", "min": [5000,0,0], "max": [5001,1,1]}
+        result = self.analyze(0, "no_violation", query, "--geometry-engine", "hybrid")
+        metrics = result["analysis"]["metrics"]
+        self.assertEqual((0, 1, 1), (metrics["analyticalDecisions"], metrics["geometryFallbacks"],
+                                     metrics["geometryEvaluations"]))
+
+    def test_hybrid_rejects_inapplicable_queries(self):
+        self.model.write_text("cube(2);")
+        for query in ({"kind": "volume", "min": 0, "max": 8},
+                      {"kind": "bounds", "min": [0,0], "max": [2,2]}):
+            self.analyze(2, "error", query, "--geometry-engine", "hybrid")
+
     def test_preview_complexity_source_flags(self):
         query = {"kind": "csg_complexity", "maxLiterals": 1}
         for source in ("$preview=false; cube(); if($preview) sphere();",

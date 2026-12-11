@@ -373,3 +373,22 @@ Here `geometryEvaluations` counts structural checks on distinct roots.
 Only witness replay exports the original source to native preview CSG.
 The native engine exports each configuration up to the first failure.
 Neither engine needs PNG, STL or SVG for this query.
+
+### Analytical checks on finite paths
+
+Select `--geometry-engine hybrid` with finite inputs and a 3D `bounds`,
+`contains_box`, `disjoint_box` or an `all` combination of those contracts.
+Each distinct evaluated tree is checked first with the interval backend's
+attained extrema and spatial classifiers. A uniform opposite relation can
+identify a counterexample. Unresolved extrema, boundary cases and unsupported
+shapes use the regular full-tree geometry kernel. The hybrid probe classifier
+never renders individual extrusion sections. The usual source replay is
+required for any reported violation. Geometry assumptions and numerical
+guards are the same as in the continuous backend. Analytical satisfaction
+of a spatial property alone does not establish manifoldness or successful
+export of the complete part.
+
+In `analysis.metrics`, `analyticalDecisions` counts resolved tree/contract
+pairs and `geometryFallbacks` counts fallback attempts. The geometry evaluation
+budget applies to calls of the native kernel. Cache hits and native replay
+are separate from those counts. The default engine is unchanged.

@@ -45,6 +45,12 @@ internal fun validateMachineIr(program: JsonObject) {
         require(!choices.isEmpty) { "inputs.$key: empty domain" }
         choices.forEach { literal(it, "inputs.$key") }
     }
+    program["hybridGeometry"]?.let {
+        require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean && it.asBoolean &&
+            !program.has("continuousInputs") && !program.has("observation")) {
+            "hybridGeometry requires a finite property query"
+        }
+    }
     program["idealZContract"]?.let { contract ->
         require(!program.has("observation") && program["continuousInputs"]?.isJsonObject == true &&
             program.getAsJsonObject("continuousInputs").size() == 1 &&

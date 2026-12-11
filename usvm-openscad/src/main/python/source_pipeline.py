@@ -175,8 +175,8 @@ def make_parser():
     query.add_argument("--polyhedron-faces", action="store_true",
                        help="inspect local points and faces of one polyhedron in a single configuration")
     query.add_argument("--geometry", metavar="JSON|@FILE", help="check a property of the final rendered geometry")
-    analyze.add_argument("--geometry-engine", choices=("symbolic", "native", "ideal-csg-z"),
-                         help="construct symbolic CSG (default), render finite inputs, or cover ideal CSG Z bounds on one real input")
+    analyze.add_argument("--geometry-engine", choices=("symbolic", "hybrid", "native", "ideal-csg-z"),
+                         help="symbolic CSG (default), finite analytical checks with render fallback, native rendering, or ideal Z coverage")
     analyze.add_argument("--trig-mode", choices=("point", "interval", "taylor"), default="point",
                          help="use finite choices, interval bounds or Taylor series bounds")
     analyze.add_argument("--taylor-terms", type=int,
@@ -369,6 +369,9 @@ def execute(args):
     ideal_z = args.geometry_engine == "ideal-csg-z"
     if ideal_z and (args.geometry is None or len(continuous) != 1 or any(len(v) != 1 for v in domains.values())):
         raise InputError("ideal-csg-z requires --geometry, one real input, and singleton finite inputs")
+    hybrid = args.geometry_engine == "hybrid"
+    if hybrid and (args.geometry is None or continuous):
+        raise InputError("hybrid requires --geometry and finite inputs")
     if args.max_geometry_evaluations and (args.geometry is None or args.geometry_engine == "native"):
         raise InputError("--max-geometry-evaluations requires symbolic geometry")
     if inspect_csg and args.geometry_engine == "native":
@@ -385,6 +388,13 @@ def execute(args):
         if ideal_z and (geometry["kind"] != "bounds" or len(geometry["min"]) != 3 or
                        any(v is not None for k in ("min", "max") for v in geometry[k][:2])):
             raise InputError("ideal-csg-z requires one 3D bounds contract on the Z axis only")
+        if hybrid:
+            def supported(check):
+                if check["kind"] == "all":
+                    return all(map(supported, check["checks"]))
+                return check["kind"] in ("bounds", "contains_box", "disjoint_box") and len(check["min"]) == 3
+            if not supported(geometry):
+                raise InputError("hybrid requires 3D bounds, contains_box, disjoint_box or their conjunction")
         engine = args.geometry_engine or "symbolic"
         report.update(geometry=geometry, geometryEngine=engine)
         if engine == "native":
@@ -396,6 +406,8 @@ def execute(args):
                              diagnose_use_errors=args.diagnose_use_errors,
                              observe_echo=args.observe_echo, inspect_faces=args.polyhedron_faces,
                              inspect_complexity=args.csg_complexity, ideal_z=ideal_z, **target)
+    if hybrid:
+        program["hybridGeometry"] = True
     use_diagnostics = program.pop("useDiagnostics", None)
     if use_diagnostics:
         report["useDiagnostics"] = use_diagnostics

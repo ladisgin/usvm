@@ -155,7 +155,10 @@ private class Executor(
     private val maxNodes = limit("maxNodes", 150_000)
     private val maxSteps = stepBudget ?: limit("maxSteps", 1_000_000)
     private val maxCallDepth = limit("maxCallDepth", 128)
-    private val geometry = sharedGeometry ?: GeometryExecution(maxNodes, limit("maxGeometryEvaluations", 512), readDxfAssets(program))
+    private val geometry = sharedGeometry ?: GeometryExecution(
+        maxNodes, limit("maxGeometryEvaluations", 512), readDxfAssets(program),
+        hybrid = program.has("hybridGeometry"),
+    )
     private val expressions = program.getAsJsonArray("expressions") ?: JsonArray()
     private val functions = program.getAsJsonObject("functions") ?: JsonObject()
     private val axes = requireNotNull(program.getAsJsonObject("inputs")) { "Missing inputs" }.entrySet().map { (name, values) ->
@@ -309,6 +312,10 @@ private class Executor(
             addProperty("geometryNodes", geometry.nodeCount)
             addProperty("geometryEvaluations", geometry.evaluations)
             addProperty("geometryCacheHits", geometry.cacheHits)
+            if (program.has("hybridGeometry")) {
+                addProperty("analyticalDecisions", geometry.analyticalDecisions)
+                addProperty("geometryFallbacks", geometry.geometryFallbacks)
+            }
             addProperty("steps", steps)
             addProperty("forks", forks)
             addProperty("assertionChecks", assertionChecks)

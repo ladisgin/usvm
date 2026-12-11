@@ -13,6 +13,24 @@ class GeometryExecutionTest {
     ) = node(listOf(name, labels, args, children))
 
     @Test
+    fun hybridResolvesBothProbePolaritiesAndCachesFallback() {
+        val geometry = GeometryExecution(100, 1, hybrid = true) { _, _ -> false }
+        val cube = geometry.make("cube", listOf("size"), listOf(10))
+        val inside = """{"kind":"contains_box","min":[1,1,1],"max":[2,2,2]}"""
+        val outside = inside.replace("contains_box", "disjoint_box")
+        assertTrue(geometry.check(listOf(inside, cube)))
+        assertFalse(geometry.check(listOf(outside, cube)))
+        assertEquals(2, geometry.analyticalDecisions)
+        assertEquals(0, geometry.evaluations)
+        val sphere = geometry.make("sphere")
+        repeat(2) { assertFalse(geometry.check(listOf(inside, sphere))) }
+        assertEquals(1, geometry.geometryFallbacks)
+        assertEquals(1, geometry.evaluations)
+        assertEquals(1, geometry.cacheHits)
+        assertFailsWith<DiagramBudgetExceeded> { geometry.check(listOf(outside, sphere)) }
+    }
+
+    @Test
     fun orderedChildrenAndPreciseArgumentsSurviveInterning() {
         val rendered = mutableListOf<String>()
         val geometry = GeometryExecution(16, 2) { source, _ -> rendered.add(source); false }

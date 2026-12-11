@@ -41,6 +41,7 @@ internal class GeometryExecution(
     private val maxEvaluations: Int,
     private val assets: Map<String, ByteArray> = emptyMap(),
     private val continuousSearch: Boolean = false,
+    private val hybrid: Boolean = false,
     private val measure: (String, String) -> Boolean = { source, contract -> measureGeometry(source, contract, assets) },
 ) {
     private data class Root(val site: String, val handle: Int, val continuous: Boolean, val conflict: Boolean = false) {
@@ -67,6 +68,10 @@ internal class GeometryExecution(
 
     val nodeCount get() = nodes.size
     var evaluations = 0
+        private set
+    var analyticalDecisions = 0
+        private set
+    var geometryFallbacks = 0
         private set
     var boxChecks = 0
         private set
@@ -315,6 +320,15 @@ internal class GeometryExecution(
             return passed
         }
         val checks = when {
+            hybrid -> {
+                if (continuousSearch || hasIntervals) unsupportedGeometry("Hybrid checks require finite inputs")
+                try {
+                    intervalGeometryChecks(contract)
+                } catch (_: UnsupportedOperationException) {
+                    // The native kernel accepts a wider range of coordinates.
+                    null
+                }
+            }
             hasIntervals -> intervalGeometryChecks(contract)
             // A concrete candidate in a continuous bounds search must use the same analytical
             // predicate as its enclosing box. Other concrete contracts retain the native kernel.
@@ -331,7 +345,10 @@ internal class GeometryExecution(
             fun classify(shape: Shape, box: GeometryBox, depth: Int): BoxRelation {
                 if (++visits > maxNodes || depth > 128) throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
                 val node = nodes[shape.handle]
+                if (hybrid && node.children.isEmpty() && node.operator !in setOf("cube", "cylinder"))
+                    unsupportedGeometry("Unresolved finite CSG leaf")
                 if (node.operator == "linear_extrude") {
+                    if (hybrid) unsupportedGeometry("Hybrid checks use full extrusion fallback")
                     return extrusionRelation(node.labels, node.values, box) { xy -> classifySection(node, xy) }
                 }
                 return classifyGeometry(node.operator, node.labels, node.values, node.children.size, box) { index, probe ->
@@ -340,6 +357,7 @@ internal class GeometryExecution(
             }
             val roots by lazy { boundsTrees(query.roots) { ++visits } }
             val extrema = mutableMapOf<Int, Pair<RealInterval, RealInterval>>()
+            var fallback = false
             val passed = try {
                 checks.all { check ->
                     when (check) {
@@ -353,9 +371,10 @@ internal class GeometryExecution(
                                 }
                         })
                         is IntervalGeometryCheck.Probe -> {
-                            if (unionRelations(query.roots.map { classify(it, check.box, 1) }) != check.required)
+                            val relation = unionRelations(query.roots.map { classify(it, check.box, 1) })
+                            if (relation == BoxRelation.UNKNOWN || (!hybrid && relation != check.required))
                                 throw IntervalRefinement("Box relation requires subdivision or a concrete geometry observation")
-                            true
+                            relation == check.required
                         }
                     }
                 }
@@ -366,15 +385,21 @@ internal class GeometryExecution(
                 val fixedHorizontal = continuousSearch && !hasIntervals &&
                     checks.any { it is IntervalGeometryCheck.AxisBounds && it.axis != 2 }
                 if (!unresolved) throw failure
-                if (fixedHorizontal) observe(render(query.roots), contract)
+                if (hybrid) {
+                    fallback = true
+                    geometryFallbacks++
+                    observe(render(query.roots), contract)
+                } else if (fixedHorizontal) observe(render(query.roots), contract)
                 else if (proposeCandidate && continuousSearch && !hasIntervals &&
                     checks.filterIsInstance<IntervalGeometryCheck.AxisBounds>().any { outsideZEnvelope(roots, it) }
                 ) return OuterBoundsMiss
                 else throw failure
             }
+            if (hybrid && !fallback) analyticalDecisions++
             results[query] = passed
             return passed
         }
+        if (hybrid) geometryFallbacks++
         val source = render(query.roots)
         val passed = observe(source, contract)
         results[query] = passed
