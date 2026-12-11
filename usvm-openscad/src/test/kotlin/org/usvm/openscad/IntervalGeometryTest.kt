@@ -137,20 +137,20 @@ class IntervalGeometryTest {
         val calls = mutableListOf<String>()
         val engine = GeometryExecution(100, 3) { source, contract ->
             assertTrue("linear_extrude(height=2,center=false" in source)
-            assertTrue("square(" in source)
+            assertTrue("circle(" in source)
             calls.add(contract)
             !contract.contains("disjoint_box")
         }
-        val square = engine.node(listOf("square", listOf("size"), listOf(8.0), emptyList<Any>()))
+        val circle = engine.node(listOf("circle", listOf("r"), listOf(8.0), emptyList<Any>()))
         val query = """{"kind":"contains_box","min":[1,1,1],"max":[2,2,2]}"""
         for (h in listOf(RealInterval(4.0, 9.0), RealInterval(5.0, 6.0))) {
-            val shape = engine.node(listOf("linear_extrude", listOf("height"), listOf(h), square))
+            val shape = engine.node(listOf("linear_extrude", listOf("height"), listOf(h), circle))
             assertTrue(engine.check(listOf(query, shape)))
         }
         assertEquals(3, calls.size)
         assertEquals(3, engine.sectionEvaluations)
         assertEquals(engine.sectionEvaluations, engine.evaluations)
-        val short = engine.node(listOf("linear_extrude", listOf("height"), listOf(RealInterval(1.0, 1.5)), square))
+        val short = engine.node(listOf("linear_extrude", listOf("height"), listOf(RealInterval(1.0, 1.5)), circle))
         assertFailsWith<IntervalRefinement> { engine.check(listOf(query, short)) }
     }
 
@@ -162,8 +162,25 @@ class IntervalGeometryTest {
             val shape = node("linear_extrude", "height" to RealInterval(1.0, 5.0), *options, children = fixed)
             assertFailsWith<UnsupportedOperationException> { kernel.check(listOf(query, shape)) }
         }
-        val varying = node("square", "size" to RealInterval(2.0, 3.0))
+        val varying = node("circle", "r" to RealInterval(2.0, 3.0))
         val extrusion = node("linear_extrude", "height" to RealInterval(1.0, 5.0), children = varying)
         assertFailsWith<UnsupportedOperationException> { kernel.check(listOf(query, extrusion)) }
+    }
+
+    @Test
+    fun rectangularSectionsRespectCenteringAndUncertainEdges() {
+        val section = node("square", "size" to listOf(RealInterval(4.0, 6.0), 8), "center" to true)
+        val shape = node("linear_extrude", "height" to RealInterval(3.0, 5.0), children = section)
+        assertTrue(check("contains_box", shape, listOf(-1.9, -3.9, 0.1), listOf(1.9, 3.9, 2.9)))
+        assertTrue(check("disjoint_box", shape, listOf(3.1, 0.0, 0.1), listOf(4.0, 1.0, 1.0)))
+        assertFailsWith<IntervalRefinement> {
+            check("contains_box", shape, listOf(1.9, 0.0, 0.1), listOf(2.1, 1.0, 1.0))
+        }
+        val invalid = node("square", "size" to RealInterval(-1.0, 2.0))
+        val broken = node("linear_extrude", "height" to 3, children = invalid)
+        assertFailsWith<UnsupportedOperationException> {
+            check("disjoint_box", broken, listOf(0.0, 0.0, 10.0), listOf(1.0, 1.0, 11.0))
+        }
+        assertEquals(0, kernel.evaluations)
     }
 }

@@ -21,8 +21,7 @@ private fun triple(value: Any?): List<RealInterval>? {
     return vector.map { dimension(it) ?: return null }
 }
 
-// An entry bounds the attained minimum and maximum along one axis. A missing entry
-// carries no certificate for that axis (in particular, the radial axes of a cylinder in continuous mode).
+// Each entry bounds the attained minimum and maximum along one axis.
 private data class EndPlanes(val low: RealInterval, val high: RealInterval)
 
 // OpenSCAD 2021.01 primitives.cc places vertices at longitude 2*pi*j/n.
@@ -83,15 +82,28 @@ private fun prismPlanes(node: BoundsNode, position: List<RealInterval>, travel: 
     }
 }
 
-private fun endPlanes(node: BoundsNode, position: List<RealInterval>, travel: Double, hybrid: Boolean): List<EndPlanes?>? {
-    if (hybrid && node.operator == "linear_extrude") return prismPlanes(node, position, travel)
+// Only the Cartesian product of three full intervals can be classified
+// by its attained planes alone. Never apply this to a general bounding box.
+internal fun prismRelation(node: BoundsNode, probe: GeometryBox): BoxRelation? {
+    if (node.operator != "linear_extrude") return null
+    val planes = try {
+        prismPlanes(node, List(3) { origin }, probe.translationMagnitude)
+    } catch (_: UnsupportedOperationException) {
+        // Other extrusion options can still use a fixed native section.
+        null
+    } ?: return null
+    return intersectRelations(planes.mapIndexed { axis, plane -> slab(probe.axes[axis], plane.low, plane.high) })
+}
+
+private fun endPlanes(node: BoundsNode, position: List<RealInterval>, travel: Double): List<EndPlanes?>? {
+    if (node.operator == "linear_extrude") return prismPlanes(node, position, travel)
     if (node.children.isNotEmpty()) return null
     val args: Map<String, Any?>
     val sizes: List<RealInterval?>
     val extent: Double
     var radial: List<EndPlanes>? = null
     when (node.operator) {
-        "sphere" -> return if (hybrid) spherePlanes(node, position, travel) else null
+        "sphere" -> return spherePlanes(node, position, travel)
         "cube" -> {
             args = geometryArguments(node.labels, node.values, listOf("size", "center"))
             val size = args.getOrDefault("size", 1)
@@ -117,7 +129,7 @@ private fun endPlanes(node: BoundsNode, position: List<RealInterval>, travel: Do
             if (radii.any { it.lower <= facets * 0.03125 }) return null
             val widest = RealInterval(radii.maxOf { it.lower }, radii.maxOf { it.upper })
             extent = maxOf(height.upper, widest.upper)
-            if (hybrid && extent + travel <= 64) radial = radialPlanes(widest, facets.toInt(), position)
+            if (extent + travel <= 64) radial = radialPlanes(widest, facets.toInt(), position)
         }
         else -> return null
     }
@@ -154,7 +166,7 @@ private fun separatedUnion(parts: List<List<EndPlanes?>>): List<EndPlanes?>? {
     }
 }
 
-internal fun solidAxisBounds(roots: List<BoundsNode>, axis: Int, hybrid: Boolean = false): Pair<RealInterval, RealInterval>? {
+internal fun solidAxisBounds(roots: List<BoundsNode>, axis: Int): Pair<RealInterval, RealInterval>? {
     fun bounds(nodes: List<BoundsNode>, position: List<RealInterval>, travel: Double, transforms: Int): List<EndPlanes?>? {
         val parts = nodes.map { node ->
             when (node.operator) {
@@ -169,7 +181,7 @@ internal fun solidAxisBounds(roots: List<BoundsNode>, axis: Int, hybrid: Boolean
                     if (transforms == 8 || moved > 64) return null
                     bounds(node.children, position.zip(vector, RealInterval::plus), moved, transforms + 1)
                 }
-                else -> endPlanes(node, position, travel, hybrid)
+                else -> endPlanes(node, position, travel)
             } ?: return null
         }
         return separatedUnion(parts)

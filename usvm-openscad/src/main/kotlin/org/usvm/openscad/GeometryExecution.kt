@@ -348,7 +348,15 @@ internal class GeometryExecution(
                 if (hybrid && node.children.isEmpty() && node.operator !in setOf("cube", "cylinder"))
                     unsupportedGeometry("Unresolved finite CSG leaf")
                 if (node.operator == "linear_extrude") {
-                    if (hybrid) unsupportedGeometry("Hybrid checks use full extrusion fallback")
+                    val child = node.children.singleOrNull()?.let { nodes[it.handle] }
+                    if (child != null && child.operator == "square" && child.children.isEmpty()) {
+                        if (++visits > maxNodes || depth >= 128)
+                            throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
+                        val square = BoundsNode(child.operator, child.labels, child.values, emptyList())
+                        val prism = BoundsNode(node.operator, node.labels, node.values, listOf(square))
+                        prismRelation(prism, box)?.let { return it }
+                    }
+                    if (hybrid) unsupportedGeometry("Unresolved hybrid extrusion")
                     return extrusionRelation(node.labels, node.values, box) { xy -> classifySection(node, xy) }
                 }
                 return classifyGeometry(node.operator, node.labels, node.values, node.children.size, box) { index, probe ->
@@ -363,7 +371,7 @@ internal class GeometryExecution(
                     when (check) {
                         is IntervalGeometryCheck.AxisBounds -> check.check(extrema.getOrPut(check.axis) {
                             boundsChecks++
-                            val solid = solidAxisBounds(roots, check.axis, hybrid = hybrid)
+                            val solid = solidAxisBounds(roots, check.axis)
                             solid ?: (if (check.axis == 2) symbolicZBounds(roots) else null)
                                 ?: run {
                                     onUnresolvedZ?.let { capture -> idealCsgZObservation(roots, check)?.let(capture) }

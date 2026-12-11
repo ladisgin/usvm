@@ -240,7 +240,16 @@ Supply a real domain and use `--trig-mode interval` or `taylor` with the default
 
 The interpreter bounds the position of the entire 3D probe relative to each solid over the current parameter box. It supports `cube`, `cylinder`, three-coordinate `translate`, `union`, `intersection` and ordered `difference` for `contains_box`, `disjoint_box` and their conjunction (`all`). Cylinder bounds enclose the faceted polygon and require a fixed integer `$fn` from 3 to 256. The numeric profile limits dimensions, probe coordinates and accumulated translation to 4096 model units and leaves a guard band around facets. Contact, small features and operations outside the profile may leave a check unresolved. A passing box discharges all parameter values inside it. An undecided box can be subdivided or probed at concrete values. A witness is replayed on the original source. The continuous report counts analytic geometry queries in `geometryBoxChecks` and concrete kernel evaluations in `geometryEvaluations`. The separate witness replay appears under `replay`.
 
-For a straight `linear_extrude` of a fixed planar profile, height may vary over a real interval. This profile requires positive height above the vertex guard, zero twist, unit scale and one slice. OpenSCAD measures the bounded nonempty cross-section on an auxiliary extrusion of height 2. USVM caches the XY classification and combines it with the Z bounds for the entire height interval, including centered extrusions. `geometrySectionEvaluations` is the subset of `geometryEvaluations` spent on fixed-section measurements. Both kinds of evaluation consume the native geometry budget.
+For a single `square` under a straight `linear_extrude` with explicit
+height, both edge lengths and the height may vary continuously. The
+classifier compares the probe to all six attained planes with a guard
+around each face. Independent centering of the square and extrusion is
+supported. This path requires no native section measurement. Omit
+`twist`, `scale`, `slices` and `convexity` even for neutral values to use
+this classifier. Probes within 0.0083125 model units of a face may be
+inconclusive even for a fixed rectangle, before further translation guards.
+
+For other straight extrusions of a fixed planar profile, height may vary over a real interval. This profile requires positive height above the vertex guard, zero twist, unit scale and one slice. OpenSCAD measures the bounded nonempty cross-section on an auxiliary extrusion of height 2. USVM caches the XY classification and combines it with the Z bounds for the entire height interval, including centered extrusions. `geometrySectionEvaluations` is the subset of `geometryEvaluations` spent on fixed-section measurements. Both kinds of evaluation consume the native geometry budget.
 
 #### Attained coordinate bounds on a continuous domain
 
@@ -251,7 +260,9 @@ Use a three-dimensional `bounds` contract, setting coordinates that you wish to 
   --geometry '{"kind":"bounds","min":[0,null,0],"max":[null,null,12],"tolerance":0.001}'
 ```
 
-The analysis encloses the lowest and highest **attained** coordinates of a nonempty solid. It supports X, Y and Z for cubes and bounded translations, including copies with a continuously varying separation. To certify a union, all component envelopes must be separated by a positive gap on at least one common axis. The requested coordinate can lie on another axis. Fixed-facet cylinders and supported solids of revolution have analytical bounds along Z. For a full revolution, it propagates guaranteed material and possible material through a supported planar profile. This includes rectangles, axis-aligned transforms, Boolean clipping, convex hull and matched inward/outward offsets on a rectangular profile. Guards on coordinates, feature sizes and rounding limit which shapes admit a proof. A coarse enclosure that overlaps the tolerance can leave the search inconclusive.
+The analysis encloses the lowest and highest **attained** coordinates of a nonempty solid. It supports X, Y and Z for cubes and bounded translations, including copies with a continuously varying separation. To certify a union, all component envelopes must be separated by a positive gap on at least one common axis. The requested coordinate can lie on another axis. Fixed-facet cylinders and spheres and straight rectangular extrusions
+support all three axes under the same limits as hybrid mode below.
+Supported solids of revolution have analytical bounds along Z. For a full revolution, it propagates guaranteed material and possible material through a supported planar profile. This includes rectangles, axis-aligned transforms, Boolean clipping, convex hull and matched inward/outward offsets on a rectangular profile. Guards on coordinates, feature sizes and rounding limit which shapes admit a proof. A coarse enclosure that overlaps the tolerance can leave the search inconclusive.
 
 A full revolution also supports a single ordered trapezoid supplied directly as a four-vertex `polygon`. One side lies on the axis, both horizontal edges have positive radial width, and their axial levels are constant on the OpenSCAD 2021.01 planar grid. The widths may vary continuously. This proof requires a fixed integer `$fn` from 3 to 256 and enough clearance for the vertices to survive native contour cleanup. The same proof can follow grid-preserving translations, positive integer scales and zero-radius offsets while checking feature clearance at each operation. It handles a difference with a provably empty square mask and an intersection with an exact rectangular window whose right edge stays inside the common radial width of the trapezoid. The final profile must meet the axis.
 
@@ -383,8 +394,8 @@ attained extrema and spatial classifiers. A uniform opposite relation can
 identify a counterexample. Unresolved extrema, boundary cases and unsupported
 shapes use the regular full-tree geometry kernel. The hybrid probe classifier
 never renders individual extrusion sections. The usual source replay is
-required for any reported violation. In addition to the continuous
-backend, hybrid bounds account for the actual longitudes of faceted
+required for any reported violation. Both hybrid and continuous
+bounds account for the actual longitudes of faceted
 cylinders and the standard OpenSCAD 2021.01 latitude rings of spheres.
 These require fixed integral `$fn` (3–256 for cylinders, 3–64 for spheres)
 and nondegenerate radii. A straight, unscaled `linear_extrude` with explicit

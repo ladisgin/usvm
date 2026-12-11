@@ -50,13 +50,13 @@ private fun Map<String, Any?>.centered(): Boolean =
 private fun span(size: RealInterval, centered: Boolean): Pair<RealInterval, RealInterval> =
     if (centered) (-(size / two) to size / two) else (zero to size)
 
-private fun slab(probe: RealInterval, lo: RealInterval, hi: RealInterval): BoxRelation = when {
+internal fun slab(probe: RealInterval, lo: RealInterval, hi: RealInterval): BoxRelation = when {
     probe.lower > lo.upper + vertexSlack && probe.upper < hi.lower - vertexSlack -> BoxRelation.INSIDE
     probe.upper < lo.lower - vertexSlack || probe.lower > hi.upper + vertexSlack -> BoxRelation.OUTSIDE
     else -> BoxRelation.UNKNOWN
 }
 
-private fun intersectRelations(parts: List<BoxRelation>): BoxRelation = when {
+internal fun intersectRelations(parts: List<BoxRelation>): BoxRelation = when {
     parts.isEmpty() || parts.any { it == BoxRelation.OUTSIDE } -> BoxRelation.OUTSIDE
     parts.all { it == BoxRelation.INSIDE } -> BoxRelation.INSIDE
     else -> BoxRelation.UNKNOWN

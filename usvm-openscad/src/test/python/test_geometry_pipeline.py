@@ -272,6 +272,54 @@ module sleeve(depth) {
                 self.assertEqual({"depth": 7}, report.get("analysis", report)["inputs"])
                 self.analyze(0, "no_violation", query, *args, '{"depth":[13]}')
 
+    def test_continuous_faceted_bounds_use_attained_vertices(self):
+        args = ("--inputs", '{"r":{"real":[2,2.02]}}', "--trig-mode", "interval", "--interval-max-boxes", "1")
+        # At r = 2.01 the octagonal sphere has no equatorial ring and the
+        # pentagonal cylinder has no vertex on the negative X axis.
+        for model, lo, hi in (
+            ("sphere(r=r,$fn=8);", [-1.856998]*3, [1.856998]*3),
+            ("cylinder(h=4,r=r,$fn=5);", [-1.626124, -1.911624, 0], [2.01, 1.911624, 4]),
+        ):
+            with self.subTest(model=model):
+                self.model.write_text("r=2; " + model)
+                query = {"kind": "bounds", "min": lo, "max": hi, "tolerance": 0.011}
+                proof = self.analyze(0, "no_violation", query, *args)
+                metrics = proof["analysis"]["metrics"]
+                self.assertEqual((1, 0, 0), (metrics["boxesChecked"], metrics["pointsChecked"],
+                                             metrics["geometryEvaluations"]))
+                # The ideal smooth solid would satisfy this negative X bound.
+                failure = self.analyze(1, "confirmed", dict(query, min=[-2.01, None, None]), *args)
+                self.assertTrue(2 <= failure["analysis"]["inputs"]["r"] <= 2.02)
+                self.assertGreater(failure["replay"]["observation"]["min"][0], -1.9)
+                self.assertEqual(0, failure["analysis"]["metrics"]["geometryEvaluations"])
+
+    def test_rectangular_extrusion_variable_section_and_height(self):
+        self.model.write_text("w=4; h=6; linear_extrude(height=h,center=true) square([w,4],center=true);")
+        query = {"kind": "all", "checks": [
+            {"kind": "contains_box", "min": [-1, -1, -2], "max": [1, 1, 2]},
+            {"kind": "disjoint_box", "min": [4, -1, -1], "max": [5, 1, 1]},
+            {"kind": "disjoint_box", "min": [-1, -1, 5], "max": [1, 1, 6]},
+            {"kind": "bounds", "min": [None, -2, None], "max": [None, 2, None], "tolerance": 0.001}]}
+        args = ("--inputs", '{"w":{"real":[4,6]},"h":{"real":[6,8]}}',
+                "--trig-mode", "interval", "--interval-max-boxes", "1")
+        proof = self.analyze(0, "no_violation", query, *args)
+        metrics = proof["analysis"]["metrics"]
+        self.assertEqual((1, 0, 0, 0), (metrics["boxesChecked"], metrics["pointsChecked"],
+                                        metrics["geometryEvaluations"], metrics["geometrySectionEvaluations"]))
+        bad = {"kind": "bounds", "min": [None, None, None], "max": [1, None, None], "tolerance": 0.001}
+        failure = self.analyze(1, "confirmed", bad, *args)
+        self.assertAlmostEqual(failure["analysis"]["inputs"]["w"] / 2,
+                               failure["replay"]["observation"]["max"][0], delta=0.001)
+        self.assertEqual(0, failure["analysis"]["metrics"]["geometryEvaluations"])
+        finite = ("--geometry-engine", "hybrid", "--inputs", '{"w":[4,6],"h":[6,8]}')
+        report = self.analyze(0, "no_violation", query, *finite)
+        metrics = report["analysis"]["metrics"]
+        self.assertEqual((4, 0, 0), (metrics["analyticalDecisions"], metrics["geometryFallbacks"],
+                                     metrics["geometryEvaluations"]))
+        failure = self.analyze(1, "confirmed", dict(query["checks"][0], kind="disjoint_box"), *finite)
+        self.assertFalse(failure["replay"]["observation"]["passed"])
+        self.assertEqual(0, failure["analysis"]["metrics"]["geometryEvaluations"])
+
     def test_continuous_bore_and_wall(self):
         self.model.write_text("""
 module sleeve(hole, depth) {

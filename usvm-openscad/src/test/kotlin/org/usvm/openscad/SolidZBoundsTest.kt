@@ -41,12 +41,12 @@ class SolidZBoundsTest {
     }
 
     @Test
-    fun rejectsPossibleContactAndUnsupportedFacetedHorizontalExtrema() {
+    fun rejectsPossibleContactAndEnclosesFacetedHorizontalExtrema() {
         val cube = node("cube", "size" to 1)
         val move = node("translate", "v" to listOf(RealInterval(0.9, 3.0), 0, 0), children = listOf(cube))
         for (axis in 0..2) assertNull(solidAxisBounds(listOf(cube, move), axis))
         val cylinder = node("cylinder", "r" to 2, "h" to 1, "\$fn" to 5)
-        for (axis in 0..1) assertNull(solidAxisBounds(listOf(cylinder), axis))
+        for (axis in 0..1) assertNotNull(solidAxisBounds(listOf(cylinder), axis))
     }
 
     @Test
@@ -61,7 +61,7 @@ class SolidZBoundsTest {
     }
 
     @Test
-    fun hybridRingBoundsMatchEnumeratedVertices() {
+    fun ringBoundsMatchEnumeratedVertices() {
         for (n in 3..64) {
             val rings = (n + 1) / 2
             val sphere = node("sphere", "d" to 6, "\$fn" to n)
@@ -77,7 +77,7 @@ class SolidZBoundsTest {
             }
             for (axis in 0..4) {
                 val solid = if (axis < 3) sphere else cylinder
-                val (lo, hi) = assertNotNull(solidAxisBounds(listOf(solid), axis % 3, hybrid = true))
+                val (lo, hi) = assertNotNull(solidAxisBounds(listOf(solid), axis % 3))
                 assertTrue(points.minOf { it[axis] } in lo.lower..lo.upper)
                 assertTrue(points.maxOf { it[axis] } in hi.lower..hi.upper)
             }
@@ -85,10 +85,10 @@ class SolidZBoundsTest {
     }
 
     @Test
-    fun hybridCylinderFacetLimit() {
+    fun facetedCylinderFacetLimit() {
         for (n in 255..257) {
             val cylinder = node("cylinder", "r" to 10, "\$fn" to n)
-            val planes = solidAxisBounds(listOf(cylinder), 0, hybrid = true)
+            val planes = solidAxisBounds(listOf(cylinder), 0)
             if (n > 256) assertNull(planes) else {
                 val (low, high) = assertNotNull(planes)
                 val expected = if (n == 256) -10.0 else -10 * StrictMath.cos(Math.PI / 255)
@@ -98,16 +98,16 @@ class SolidZBoundsTest {
     }
 
     @Test
-    fun hybridDeclinesUnresolvedTessellationAndProfiles() {
+    fun declinesUnresolvedTessellationAndProfiles() {
         val square = node("square", "size" to 2)
         for (solid in listOf(node("sphere"), node("sphere", "\$fn" to 4.5),
             node("sphere", "r" to 0.1, "\$fn" to 16), node("sphere", "r" to 2, "d" to 4, "\$fn" to 8),
             node("linear_extrude", "height" to 2, children = listOf(square, square)),
             node("linear_extrude", "height" to 2, children = listOf(node("square", "size" to 0))))) {
-            assertNull(solidAxisBounds(listOf(solid), 2, hybrid = true))
+            assertNull(solidAxisBounds(listOf(solid), 2))
         }
         val prism = node("linear_extrude", "height" to 2, children = listOf(square))
-        assertNull(solidAxisBounds(listOf(prism), 2))
-        assertNull(solidAxisBounds(listOf(node("sphere", "\$fn" to 8)), 2))
+        assertNotNull(solidAxisBounds(listOf(prism), 2))
+        assertNotNull(solidAxisBounds(listOf(node("sphere", "\$fn" to 8)), 2))
     }
 }
