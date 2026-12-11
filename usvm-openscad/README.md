@@ -264,6 +264,16 @@ polygon cleanup. Probe rectangles near an edge or drawings outside this
 subset use the fixed section path in continuous mode or full-tree evaluation
 in hybrid mode.
 
+A second restricted reader accepts ASCII AC1015 drawings with LINE, ARC
+and CIRCLE entities in the supported layer-0 record layout. It reconstructs
+closed loops from endpoints snapped on the OpenSCAD 2021.01 grid. Multiple
+loops, including holes, use even-odd parity. The fragment settings must be
+explicit in the IR, with `$fa=12`, `$fs=2` and either integer `$fn` from
+3 to 256 or `$fn=0` for radii up to 1.5. The reader refuses ambiguous grid
+rounding, segment counts near a rounding boundary, touching or intersecting
+loops, unsupported DXF records and more than 1024 generated edges.
+The cache separates drawings by fragment count.
+
 For other straight extrusions of a fixed planar profile, height may vary over a real interval. This profile requires positive height above the vertex guard, zero twist, unit scale and one slice. OpenSCAD measures the bounded nonempty cross-section on an auxiliary extrusion of height 2. USVM caches the XY classification and combines it with the Z bounds for the entire height interval, including centered extrusions. `geometrySectionEvaluations` is the subset of `geometryEvaluations` spent on fixed-section measurements. Both kinds of evaluation consume the native geometry budget.
 
 #### Attained coordinate bounds on a continuous domain

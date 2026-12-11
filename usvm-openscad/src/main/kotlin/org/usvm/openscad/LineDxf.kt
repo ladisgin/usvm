@@ -6,8 +6,8 @@ import kotlin.math.abs
 /** A bounded subset of the OpenSCAD 2021.01 DxfData reader. Unknown input or a
  * probe near a boundary must go through the existing native geometry path. */
 internal class LineDxf(private val assets: Map<String, ByteArray>) {
-    private data class Point(val x: Long, val y: Long)
-    private data class Edge(val a: Point, val b: Point) {
+    internal data class Point(val x: Long, val y: Long)
+    internal data class Edge(val a: Point, val b: Point) {
         val dx = b.x - a.x
         val dy = b.y - a.y
         val lengthBound = abs(dx) + abs(dy)
@@ -32,7 +32,9 @@ internal class LineDxf(private val assets: Map<String, ByteArray>) {
 
     // Cache both success and refusal per immutable asset. Bound total quadratic
     // validation work by charging n^2 for each of at most 1024 edges per drawing.
-    private val parsed = mutableMapOf<String, List<Edge>?>()
+    private data class Key(val file: String, val fragments: Int?)
+    private val parsed = mutableMapOf<Key, List<Edge>?>()
+    private var remainingBytes = 16 * 1024 * 1024
     private var remainingPairs = 4 * 1024 * 1024
 
     /** xy has already been expanded by extrusionRelation. Reject layer selection,
@@ -40,6 +42,9 @@ internal class LineDxf(private val assets: Map<String, ByteArray>) {
     fun classify(labels: List<*>, values: List<*>, xy: List<RealInterval>): BoxRelation? {
         if (xy.size != 2 || labels.size != values.size || labels.distinct().size != labels.size) return null
         var name: String? = null
+        var fn: Int? = null
+        var fa: Double? = null
+        var fs: Double? = null
         for (i in labels.indices) {
             val value = values[i]
             when (labels[i]) {
@@ -47,17 +52,27 @@ internal class LineDxf(private val assets: Map<String, ByteArray>) {
                 "\$fn" -> {
                     val n = (value as? Number)?.toDouble() ?: return null
                     if (n !in 0.0..256.0 || n != Math.rint(n)) return null
+                    fn = n.toInt()
                 }
                 "\$fa", "\$fs" -> {
                     val n = (value as? Number)?.toDouble() ?: return null
                     if (!n.isFinite() || n < 0.01) return null
+                    if (labels[i] == "\$fa") fa = n else fs = n
                 }
                 else -> return null
             }
         }
         val file = name ?: return null
-        if (!parsed.containsKey(file)) parsed[file] = parse(assets[file] ?: return null)
-        val edges = parsed[file] ?: return null
+        // Require explicit effective settings for curves. An omitted value
+        // in raw IR could inherit resolution from an enclosing extrusion.
+        val key = Key(file, fn.takeIf { fa == 12.0 && fs == 2.0 })
+        if (!parsed.containsKey(key)) {
+            val bytes = assets[file] ?: return null
+            if (bytes.size > remainingBytes || parsed.size >= 4096) return null
+            remainingBytes -= bytes.size
+            parsed[key] = parse(bytes, key.fragments)
+        }
+        val edges = parsed[key] ?: return null
         val (x, y) = xy
         // An entire connected rectangle disjoint from every edge has constant
         // parity. Include one extra cell so the rounded sample stays on its side.
@@ -85,11 +100,14 @@ internal class LineDxf(private val assets: Map<String, ByteArray>) {
         return Math.round(value * 1024)
     }
 
-    private fun parse(bytes: ByteArray): List<Edge>? {
+    private fun parse(bytes: ByteArray, fragments: Int?): List<Edge>? {
         if (bytes.size !in 1..131072) return null
         val text = bytes.toString(Charsets.US_ASCII).replace("\r\n", "\n").removeSuffix("\n")
         if (text.any { it != '\n' && it !in ' '..'~' }) return null
         val lines = text.split('\n', limit = 12320).map { it.trim(' ') }
+        if (lines.getOrNull(3) == "HEADER") {
+            return validate(Ac1015Dxf.parse(lines, fragments ?: return null) ?: return null)
+        }
         var i = 0
         fun take(code: String, data: String): Boolean {
             if (lines.getOrNull(i) != code || lines.getOrNull(i + 1) != data) return false
@@ -119,19 +137,37 @@ internal class LineDxf(private val assets: Map<String, ByteArray>) {
         if (take("0", "SECTION") &&
             (!take("2", "OBJECTS") || !take("0", "DICTIONARY") || !take("0", "ENDSEC"))) return null
         if (!take("0", "EOF") || i != lines.size || edges.size < 3 || edges.last().b != edges.first().a) return null
+        return validate(edges)
+    }
+
+    // A simple graph of degree two is a disjoint union of cycles. This
+    // mirrors DxfData's traversal without relying on entity order or winding.
+    private fun validate(edges: List<Edge>): List<Edge>? {
+        if (edges.size !in 3..1024) return null
         val charge = edges.size * edges.size
         if (charge > remainingPairs) return null
         remainingPairs -= charge
-        for ((index, edge) in edges.withIndex()) {
-            val next = edges[(index + 1) % edges.size]
+        val adjacent = mutableMapOf<Point, MutableList<Point>>()
+        for ((a, b) in edges) {
+            if (a == b) return null
+            adjacent.getOrPut(a) { mutableListOf() }.add(b)
+            adjacent.getOrPut(b) { mutableListOf() }.add(a)
+        }
+        for ((point, neighbors) in adjacent) {
+            if (neighbors.size != 2 || neighbors[0] == neighbors[1]) return null
+            val incoming = Edge(neighbors[0], point)
+            val outgoing = Edge(point, neighbors[1])
             // All three altitudes exceed 1/8 of a Grid2d cell, hence 8
             // Clipper cells. CleanPolygon's 1.415-cell threshold cannot fire.
-            if (8 * abs(edge.side(next.b)) <= edge.lengthBound + next.lengthBound) return null
+            if (8 * abs(incoming.side(outgoing.b)) <= incoming.lengthBound + outgoing.lengthBound) return null
+            for (x in point.x-1..point.x+1) for (y in point.y-1..point.y+1) {
+                if ((x != point.x || y != point.y) && Point(x, y) in adjacent) return null
+            }
+        }
+        for ((index, edge) in edges.withIndex()) {
             for (j in 0 until index) {
                 val prior = edges[j]
-                // Distinct snapped keys never enter Grid2d's neighbour search.
-                if (maxOf(abs(edge.a.x - prior.a.x), abs(edge.a.y - prior.a.y)) <= 1) return null
-                if (j + 1 == index || (j == 0 && index == edges.lastIndex)) continue
+                if (edge.a == prior.a || edge.a == prior.b || edge.b == prior.a || edge.b == prior.b) continue
                 if (!edge.separated(prior)) return null
             }
         }
