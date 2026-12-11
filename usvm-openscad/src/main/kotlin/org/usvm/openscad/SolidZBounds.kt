@@ -216,6 +216,17 @@ internal fun solidAxisBounds(roots: List<BoundsNode>, axis: Int): Pair<RealInter
                     if (transforms == 8 || moved > 64) return null
                     bounds(node.children, position.zip(vector, RealInterval::plus), moved, transforms + 1)
                 }
+                "rotate" -> {
+                    if (transforms == 8) return null
+                    val rotation = QuarterTurns.parse(node.labels, node.values) ?: return null
+                    // Express outer translations in child coordinates. The signed
+                    // permutation preserves the travel budget and plane guard.
+                    val local = rotation.apply(position, inverse = true) { -it }
+                    val planes = bounds(node.children, local, travel, transforms + 1) ?: return null
+                    rotation.apply(planes, inverse = false) { plane ->
+                        plane?.let { EndPlanes(-it.high, -it.low) }
+                    }
+                }
                 else -> endPlanes(node, position, travel)
             } ?: return null
         }

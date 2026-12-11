@@ -10,6 +10,51 @@ class SolidZBoundsTest {
     private fun node(op: String, vararg args: Pair<String, Any>, children: List<BoundsNode> = emptyList()) =
         BoundsNode(op, args.map { it.first }, args.map { it.second }, children)
 
+    private fun assertPlanes(solid: BoundsNode, axis: Int, minLo: Double, minHi: Double, maxLo: Double, maxHi: Double) {
+        val (low, high) = assertNotNull(solidAxisBounds(listOf(solid), axis))
+        assertTrue(low.lower in minLo - 0.001..minLo && low.upper in minHi..minHi + 0.001)
+        assertTrue(high.lower in maxLo - 0.001..maxLo && high.upper in maxHi..maxHi + 0.001)
+    }
+
+    @Test
+    fun rotationReversesAsymmetricFacetedExtremaAndMovesVariableHeight() {
+        val cylinder = node("cylinder", "r" to 4, "h" to RealInterval(7.0, 9.0), "\$fn" to 3)
+        val turned = node("rotate", "a" to listOf(0, 90, 0), children = listOf(cylinder))
+        // +Y quarter turn maps (x, y, z) to (z, y, -x). X ranges from -2 to +4.
+        val y = 2 * StrictMath.sqrt(3.0)
+        assertPlanes(turned, 0, 0.0, 0.0, 7.0, 9.0)
+        assertPlanes(turned, 1, -y, -y, y, y)
+        assertPlanes(turned, 2, -4.0, -4.0, 2.0, 2.0)
+    }
+
+    @Test
+    fun eulerOrderDistinguishesTranslationsInsideAndOutsideTheRotation() {
+        val cube = node("cube", "size" to listOf(2, 4, 6))
+        val offset = node("translate", "v" to listOf(1, 2, 3), children = listOf(cube))
+        fun rotate(a: Any, child: BoundsNode) = node("rotate", "a" to a, children = listOf(child))
+        fun place(child: BoundsNode) = node("translate", "v" to listOf(11, 13, 17), children = listOf(child))
+        // X, Y, -Z sends (x, y, z) to (-z, -y, -x). Reversing the order gives (z, y, -x).
+        val xyz = place(rotate(listOf(90, 90, -90), offset))
+        val zyx = place(rotate(listOf(90, 0, 0), rotate(listOf(0, 90, 0), rotate(-90, offset))))
+        assertPlanes(xyz, 0, 2.0, 2.0, 8.0, 8.0)
+        assertPlanes(xyz, 1, 7.0, 7.0, 11.0, 11.0)
+        assertPlanes(zyx, 0, 14.0, 14.0, 20.0, 20.0)
+        assertPlanes(zyx, 1, 15.0, 15.0, 19.0, 19.0)
+        for (body in listOf(xyz, zyx)) assertPlanes(body, 2, 14.0, 14.0, 16.0, 16.0)
+    }
+
+    @Test
+    fun rotationsShareTheTranslationBudgetAndRequireFixedQuarterTurns() {
+        val body = node("cube", "size" to 2)
+        for (angle in listOf(89.99, RealInterval(0.0, 90.0), listOf(0, 45, 0))) {
+            assertNull(solidAxisBounds(listOf(node("rotate", "a" to angle, children = listOf(body))), 0))
+        }
+        var shape = node("translate", "v" to listOf(2, 0, 0), children = listOf(body))
+        repeat(7) { shape = node("rotate", "a" to 90, children = listOf(shape)) }
+        assertPlanes(shape, 1, -4.0, -4.0, -2.0, -2.0)
+        assertNull(solidAxisBounds(listOf(node("rotate", "a" to 90, children = listOf(shape))), 1))
+    }
+
     @Test
     fun boundsEncloseAttainedEndPlanesOfSeparatedTranslatedSolids() {
         val height = RealInterval(4.0, 6.0)

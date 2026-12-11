@@ -293,6 +293,28 @@ module sleeve(depth) {
                 self.assertGreater(failure["replay"]["observation"]["min"][0], -1.9)
                 self.assertEqual(0, failure["analysis"]["metrics"]["geometryEvaluations"])
 
+    def test_rotated_pentagon_attained_bounds_match_native(self):
+        self.model.write_text("r=2; translate([3,-2,7]) rotate([0,90,90]) cylinder(h=4,r=r,$fn=5);")
+        # World coordinates are (3-y, z-2, 7-x). The negative X support of
+        # the pentagon becomes the positive Z support after rotation.
+        query = {"kind": "bounds", "min": [1.088376, -2, 4.99], "max": [4.911624, 2, 8.626124],
+                 "tolerance": 0.011}
+        args = ("--inputs", '{"r":{"real":[2,2.02]}}', "--trig-mode", "interval", "--interval-max-boxes", "1")
+        proof = self.analyze(0, "no_violation", query, *args)
+        metrics = proof["analysis"]["metrics"]
+        self.assertEqual((1, 0, 0), (metrics["boxesChecked"], metrics["pointsChecked"],
+                                     metrics["geometryEvaluations"]))
+        finite = ("--inputs", '{"r":[2,2.02]}', "--geometry-engine")
+        self.analyze(0, "no_violation", query, *finite, "native")
+        result = self.analyze(0, "no_violation", query, *finite, "hybrid")
+        metrics = result["analysis"]["metrics"]
+        self.assertEqual((2, 0, 0), (metrics["analyticalDecisions"], metrics["geometryFallbacks"],
+                                     metrics["geometryEvaluations"]))
+        bad = dict(query, max=[None, None, 9.01])
+        failure = self.analyze(1, "confirmed", bad, *args)
+        self.assertLess(failure["replay"]["observation"]["max"][2], 8.65)
+        self.assertEqual(0, failure["analysis"]["metrics"]["geometryEvaluations"])
+
     def test_rectangular_extrusion_variable_section_and_height(self):
         self.model.write_text("w=4; h=6; linear_extrude(height=h,center=true) square([w,4],center=true);")
         query = {"kind": "all", "checks": [

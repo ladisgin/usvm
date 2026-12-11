@@ -229,25 +229,41 @@ internal fun extrusionRelation(labels: List<*>, values: List<*>, probe: Geometry
 
 /** OpenSCAD applies Euler rotations in X, Y, Z order. A quarter turn
  * preserves axis alignment, so pulling back a box requires no hull. */
-private fun inverseRotation(angle: Any?, probe: GeometryBox): GeometryBox {
-    val angles = when (angle) {
-        is Number -> listOf(0, 0, angle)
-        is List<*> -> angle.takeIf { it.size <= 3 } ?: unsupported("too many rotation angles")
-        else -> unsupported("expected constant rotation angles")
-    }
-    val axes = probe.axes.toMutableList()
-    for (axis in angles.indices.reversed()) {
-        val degrees = (angles[axis] as? Number)?.toDouble() ?: unsupported("variable rotation angle")
-        if (abs(degrees) > coordinateLimit || degrees % 90.0 != 0.0)
-            unsupported("expected a bounded multiple of 90 degrees")
-        val i = (axis + 1) % 3
-        val j = (axis + 2) % 3
-        repeat(Math.floorMod((degrees / 90.0).toInt(), 4)) {
-            val old = axes[i]
-            axes[i] = axes[j]
-            axes[j] = -old
+internal class QuarterTurns private constructor(private val turns: List<Int>) {
+    companion object {
+        fun parse(labels: List<*>, values: List<*>): QuarterTurns? {
+            if (labels.size != 1 || values.size != 1 || (labels[0] != null && labels[0] != "a")) return null
+            val angles = when (val angle = values[0]) {
+                is Number -> listOf(0, 0, angle)
+                is List<*> -> angle.takeIf { it.size <= 3 } ?: return null
+                else -> return null
+            }
+            return QuarterTurns(angles.map {
+                val degrees = (it as? Number)?.toDouble() ?: return null
+                if (abs(degrees) > coordinateLimit || degrees % 90.0 != 0.0) return null
+                Math.floorMod((degrees / 90.0).toInt(), 4)
+            })
         }
     }
+
+    fun <T> apply(input: List<T>, inverse: Boolean, negate: (T) -> T): List<T> {
+        val axes = input.toMutableList()
+        for (axis in if (inverse) turns.indices.reversed() else turns.indices) {
+            val i = (axis + 1) % 3
+            val j = (axis + 2) % 3
+            repeat(if (inverse) (4 - turns[axis]) % 4 else turns[axis]) {
+                val old = axes[i]
+                axes[i] = negate(axes[j])
+                axes[j] = old
+            }
+        }
+        return axes
+    }
+}
+
+private fun inverseRotation(labels: List<*>, values: List<*>, probe: GeometryBox): GeometryBox {
+    val rotation = QuarterTurns.parse(labels, values) ?: unsupported("expected fixed quarter turns without an axis")
+    val axes = rotation.apply(probe.axes, inverse = true) { -it }
     val guard = RealInterval(-vertexSlack, vertexSlack)
     return probe.copy(axes = axes.map { it + guard })
 }
@@ -270,7 +286,7 @@ internal fun classifyGeometry(
             setOf("r", "d", "d1", "d2", "\$fn", "\$fa", "\$fs")), probe)
     }
     val local = when (name) {
-        "rotate" -> inverseRotation(geometryArguments(labels, values, listOf("a"))["a"], probe)
+        "rotate" -> inverseRotation(labels, values, probe)
         "translate" -> {
             val args = geometryArguments(labels, values, listOf("v"))
             val offset = vector(args["v"])
