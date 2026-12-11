@@ -383,8 +383,16 @@ attained extrema and spatial classifiers. A uniform opposite relation can
 identify a counterexample. Unresolved extrema, boundary cases and unsupported
 shapes use the regular full-tree geometry kernel. The hybrid probe classifier
 never renders individual extrusion sections. The usual source replay is
-required for any reported violation. Geometry assumptions and numerical
-guards are the same as in the continuous backend. Analytical satisfaction
+required for any reported violation. In addition to the continuous
+backend, hybrid bounds account for the actual longitudes of faceted
+cylinders and the standard OpenSCAD 2021.01 latitude rings of spheres.
+These require fixed integral `$fn` (3–256 for cylinders, 3–64 for spheres)
+and nondegenerate radii. A straight, unscaled `linear_extrude` with explicit
+height and one `square` also provides all three bounds. These primitives
+use a 0.0005 end-plane guard and a 64-unit extent and translation budget.
+Use named `height=` if a special argument precedes the height or if
+local assignments may change its value. The geometry frontend rejects
+these ambiguous positional cases before emitting CSG. Analytical satisfaction
 of a spatial property alone does not establish manifoldness or successful
 export of the complete part.
 

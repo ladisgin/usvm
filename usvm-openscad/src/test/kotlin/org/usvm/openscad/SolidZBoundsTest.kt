@@ -59,4 +59,55 @@ class SolidZBoundsTest {
             assertNull(solidAxisBounds(roots, 2))
         }
     }
+
+    @Test
+    fun hybridRingBoundsMatchEnumeratedVertices() {
+        for (n in 3..64) {
+            val rings = (n + 1) / 2
+            val sphere = node("sphere", "d" to 6, "\$fn" to n)
+            val cylinder = node("cylinder", "r1" to 3, "r2" to 4, "h" to 5, "\$fn" to n)
+            val points = (0 until rings).flatMap { i ->
+                val theta = Math.PI * (i + 0.5) / rings
+                (0 until n).map { j ->
+                    val phi = 2 * Math.PI * j / n
+                    val radius = 3 * StrictMath.sin(theta)
+                    listOf(radius * StrictMath.cos(phi), radius * StrictMath.sin(phi), 3 * StrictMath.cos(theta),
+                        4 * StrictMath.cos(phi), 4 * StrictMath.sin(phi))
+                }
+            }
+            for (axis in 0..4) {
+                val solid = if (axis < 3) sphere else cylinder
+                val (lo, hi) = assertNotNull(solidAxisBounds(listOf(solid), axis % 3, hybrid = true))
+                assertTrue(points.minOf { it[axis] } in lo.lower..lo.upper)
+                assertTrue(points.maxOf { it[axis] } in hi.lower..hi.upper)
+            }
+        }
+    }
+
+    @Test
+    fun hybridCylinderFacetLimit() {
+        for (n in 255..257) {
+            val cylinder = node("cylinder", "r" to 10, "\$fn" to n)
+            val planes = solidAxisBounds(listOf(cylinder), 0, hybrid = true)
+            if (n > 256) assertNull(planes) else {
+                val (low, high) = assertNotNull(planes)
+                val expected = if (n == 256) -10.0 else -10 * StrictMath.cos(Math.PI / 255)
+                assertTrue(expected in low.lower..low.upper && 10.0 in high.lower..high.upper)
+            }
+        }
+    }
+
+    @Test
+    fun hybridDeclinesUnresolvedTessellationAndProfiles() {
+        val square = node("square", "size" to 2)
+        for (solid in listOf(node("sphere"), node("sphere", "\$fn" to 4.5),
+            node("sphere", "r" to 0.1, "\$fn" to 16), node("sphere", "r" to 2, "d" to 4, "\$fn" to 8),
+            node("linear_extrude", "height" to 2, children = listOf(square, square)),
+            node("linear_extrude", "height" to 2, children = listOf(node("square", "size" to 0))))) {
+            assertNull(solidAxisBounds(listOf(solid), 2, hybrid = true))
+        }
+        val prism = node("linear_extrude", "height" to 2, children = listOf(square))
+        assertNull(solidAxisBounds(listOf(prism), 2))
+        assertNull(solidAxisBounds(listOf(node("sphere", "\$fn" to 8)), 2))
+    }
 }

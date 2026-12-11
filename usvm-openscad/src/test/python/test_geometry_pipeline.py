@@ -118,6 +118,48 @@ polyhedron(points=[[{sign * 1.015625},0,0],[{sign * 1.01563},0,0],[0,1,0],[0,0,1
         self.assertEqual(0, metrics["analyticalDecisions"])
         self.assertEqual((1, 1), (metrics["geometryEvaluations"], metrics["geometryFallbacks"]))
 
+    def test_hybrid_primitive_bounds_match_native(self):
+        for source, lo, hi in (
+            ("sphere(d=4,$fn=5);", [-1.618034, -1.902113, -1.732051], [2, 1.902113, 1.732051]),
+            ("cylinder(h=3,r1=2,r2=1,$fn=5);", [-1.618034, -1.902113, 0], [2, 1.902113, 3]),
+            ("translate([1,2,3]) linear_extrude(height=4,center=true) square([2,3]);",
+             [1, 2, 1], [3, 5, 5]),
+            ("linear_extrude(2) square(4,center=true);", [-2, -2, 0], [2, 2, 2]),
+        ):
+            with self.subTest(source=source):
+                self.model.write_text(source)
+                query = {"kind": "bounds", "min": lo, "max": hi, "tolerance": 0.001}
+                self.analyze(0, "no_violation", query, "--geometry-engine", "native")
+                report = self.analyze(0, "no_violation", query, "--geometry-engine", "hybrid")
+                metrics = report["analysis"]["metrics"]
+                self.assertEqual((1, 0), (metrics["analyticalDecisions"], metrics["geometryEvaluations"]))
+
+    def test_hybrid_sphere_replay_and_prism_fallback(self):
+        self.model.write_text("r=2; sphere(r=r,$fn=8);")
+        query = {"kind": "bounds", "min": [-1.847759]*3, "max": [1.847759]*3, "tolerance": 0.001}
+        report = self.analyze(1, "confirmed", query, "--geometry-engine", "hybrid", "--inputs", '{"r":[2,3]}')
+        self.assertEqual({"r": 3}, report["analysis"]["inputs"])
+        self.assertEqual(0, report["analysis"]["metrics"]["geometryEvaluations"])
+        self.assertFalse(report["replay"]["observation"]["passed"])
+        self.model.write_text("linear_extrude(height=2,scale=2) square(2);")
+        query.update(min=[0, 0, 0], max=[4, 4, 2])
+        result = self.analyze(0, "no_violation", query, "--geometry-engine", "hybrid")
+        self.assertEqual(1, result["analysis"]["metrics"]["geometryFallbacks"])
+
+    def test_extrusion_positional_height_binding(self):
+        query = {"kind": "bounds", "min": [0, 0, 0], "max": [4, 4, 2], "tolerance": 0.001}
+        for source, height in (("linear_extrude($fn=8,2) square(4);", 100),
+                               ("h=2; linear_extrude(h){h=3; square(4);}", 3)):
+            self.model.write_text(source)
+            self.analyze(0, "no_violation", dict(query, max=[4, 4, height]), "--geometry-engine", "native")
+            self.analyze(3, "unsupported", query, "--geometry-engine", "hybrid")
+        self.model.write_text("linear_extrude(h){h=3; square(4);}")
+        self.analyze(3, "unsupported", dict(query, max=[4, 4, 100]), "--geometry-engine", "hybrid")
+        self.model.write_text("linear_extrude(2){h=3; square(4);}")
+        self.analyze(0, "no_violation", query, "--geometry-engine", "hybrid")
+        self.model.write_text("h=2; linear_extrude(height=h){h=3; square(4);}")
+        self.analyze(0, "no_violation", query, "--geometry-engine", "hybrid")
+
     def test_hybrid_native_coordinate_range(self):
         self.model.write_text("cube(1);")
         query = {"kind": "disjoint_box", "min": [5000,0,0], "max": [5001,1,1]}

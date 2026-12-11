@@ -363,7 +363,7 @@ internal class GeometryExecution(
                     when (check) {
                         is IntervalGeometryCheck.AxisBounds -> check.check(extrema.getOrPut(check.axis) {
                             boundsChecks++
-                            val solid = solidAxisBounds(roots, check.axis)
+                            val solid = solidAxisBounds(roots, check.axis, hybrid = hybrid)
                             solid ?: (if (check.axis == 2) symbolicZBounds(roots) else null)
                                 ?: run {
                                     onUnresolvedZ?.let { capture -> idealCsgZObservation(roots, check)?.let(capture) }

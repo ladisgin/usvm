@@ -22,15 +22,76 @@ private fun triple(value: Any?): List<RealInterval>? {
 }
 
 // An entry bounds the attained minimum and maximum along one axis. A missing entry
-// carries no certificate for that axis (in particular, the radial axes of a faceted cylinder).
+// carries no certificate for that axis (in particular, the radial axes of a cylinder in continuous mode).
 private data class EndPlanes(val low: RealInterval, val high: RealInterval)
 
-private fun endPlanes(node: BoundsNode, position: List<RealInterval>, travel: Double): List<EndPlanes?>? {
+// OpenSCAD 2021.01 primitives.cc places vertices at longitude 2*pi*j/n.
+// For odd n, -X is between vertices. Y uses the nearest vertex to pi/2.
+// Trigonometry is only applied to fixed angles. Even at 64 units the angular
+// rounding error is below 1e-10, covered by the native end-plane guard.
+private fun radialPlanes(radius: RealInterval, n: Int, position: List<RealInterval>): List<EndPlanes> {
+    val west = if (n % 2 == 0) 1.0 else StrictMath.cos(Math.PI / n)
+    val north = StrictMath.cos(2 * Math.PI * abs(n / 4.0 - Math.rint(n / 4.0)) / n)
+    val xMin = -(radius * RealInterval(west, west))
+    val y = radius * RealInterval(north, north)
+    return listOf(EndPlanes(xMin + position[0] + planeSlack, radius + position[0] + planeSlack),
+                  EndPlanes(-y + position[1] + planeSlack, y + position[1] + planeSlack))
+}
+
+private fun validResolution(args: Map<String, Any?>): Boolean =
+    listOf("\$fa", "\$fs").all { key ->
+        key !in args || (args[key] as? Number)?.toDouble()?.let { it.isFinite() && it >= 0.01 } == true
+    }
+
+private fun spherePlanes(node: BoundsNode, position: List<RealInterval>, travel: Double): List<EndPlanes>? {
+    val args = geometryArguments(node.labels, node.values, listOf("r"), setOf("d", "\$fn", "\$fa", "\$fs"))
+    if (!validResolution(args) || ("r" in args && "d" in args)) return null
+    val facets = (args["\$fn"] as? Number)?.toDouble() ?: return null
+    if (facets !in 3.0..64.0 || facets != Math.rint(facets)) return null
+    val r = if ("d" in args) (dimension(args["d"]) ?: return null) * half
+            else dimension(args.getOrDefault("r", 1)) ?: return null
+    if (r.lower <= facets * 0.03125 || r.upper + travel > 64) return null
+    // Ring centres are offset by half a latitude step. Only odd counts reach the equator.
+    val rings = (facets.toInt() + 1) / 2
+    val c = StrictMath.cos(Math.PI / (2 * rings))
+    val z = r * RealInterval(c, c)
+    val widest = if (rings % 2 == 0) z else r
+    return radialPlanes(widest, facets.toInt(), position) +
+        EndPlanes(-z + position[2] + planeSlack, z + position[2] + planeSlack)
+}
+
+private fun prismPlanes(node: BoundsNode, position: List<RealInterval>, travel: Double): List<EndPlanes>? {
+    val section = node.children.singleOrNull() ?: return null
+    if (section.operator != "square" || section.children.isNotEmpty()) return null
+    val args = geometryArguments(node.labels, node.values, listOf("height"), setOf("center", "\$fn", "\$fa", "\$fs"))
+    val square = geometryArguments(section.labels, section.values, listOf("size", "center"))
+    val size = square.getOrDefault("size", 1)
+    val xy = if (size is List<*> && size.size == 2) size.map { dimension(it) ?: return null }
+             else dimension(size)?.let { listOf(it, it) } ?: return null
+    val h = dimension(args["height"]) ?: return null
+    val fn = (args.getOrDefault("\$fn", 0) as? Number)?.toDouble() ?: return null
+    if (!validResolution(args) || fn !in 0.0..256.0 || fn != Math.rint(fn)) return null
+    val centeredXY = square.getOrDefault("center", false) as? Boolean ?: return null
+    val centeredZ = args.getOrDefault("center", false) as? Boolean ?: return null
+    // The planar grid (2^-16) fits in planeSlack and cannot collapse either edge.
+    return (xy + h).mapIndexed { i, length ->
+        if (length.lower < 0.03125 || length.upper + travel > 64) return null
+        val centered = if (i == 2) centeredZ else centeredXY
+        val high = if (centered) length * half else length
+        val low = if (centered) -high else origin
+        EndPlanes(low + position[i] + planeSlack, high + position[i] + planeSlack)
+    }
+}
+
+private fun endPlanes(node: BoundsNode, position: List<RealInterval>, travel: Double, hybrid: Boolean): List<EndPlanes?>? {
+    if (hybrid && node.operator == "linear_extrude") return prismPlanes(node, position, travel)
     if (node.children.isNotEmpty()) return null
     val args: Map<String, Any?>
     val sizes: List<RealInterval?>
     val extent: Double
+    var radial: List<EndPlanes>? = null
     when (node.operator) {
+        "sphere" -> return if (hybrid) spherePlanes(node, position, travel) else null
         "cube" -> {
             args = geometryArguments(node.labels, node.values, listOf("size", "center"))
             val size = args.getOrDefault("size", 1)
@@ -46,9 +107,7 @@ private fun endPlanes(node: BoundsNode, position: List<RealInterval>, travel: Do
             sizes = listOf(null, null, height)
             val facets = (args["\$fn"] as? Number)?.toDouble() ?: return null
             if (height.lower < 0.03125 || facets !in 3.0..256.0 || facets != Math.rint(facets)) return null
-            for (name in listOf("\$fa", "\$fs")) {
-                if (name in args && (args[name] as? Number)?.toDouble()?.let { it.isFinite() && it >= 0.01 } != true) return null
-            }
+            if (!validResolution(args)) return null
             val keys = args.keys.intersect(setOf("r", "d", "r1", "r2", "d1", "d2"))
             if (keys !in listOf(emptySet(), setOf("r"), setOf("d"), setOf("r1", "r2"), setOf("d1", "d2"))) return null
             val radii = keys.map { key ->
@@ -56,14 +115,16 @@ private fun endPlanes(node: BoundsNode, position: List<RealInterval>, travel: Do
                 if (key.startsWith("d")) value * half else value
             }.ifEmpty { listOf(RealInterval(1.0, 1.0)) }
             if (radii.any { it.lower <= facets * 0.03125 }) return null
-            extent = maxOf(height.upper, radii.maxOf { it.upper })
+            val widest = RealInterval(radii.maxOf { it.lower }, radii.maxOf { it.upper })
+            extent = maxOf(height.upper, widest.upper)
+            if (hybrid && extent + travel <= 64) radial = radialPlanes(widest, facets.toInt(), position)
         }
         else -> return null
     }
     if (extent + travel > 64) return null
     val centered = args.getOrDefault("center", false) as? Boolean ?: return null
     return sizes.mapIndexed { axis, size ->
-        size?.let {
+        radial?.getOrNull(axis) ?: size?.let {
             val high = if (centered) it * half else it
             val low = if (centered) -high else origin
             EndPlanes(low + position[axis] + planeSlack, high + position[axis] + planeSlack)
@@ -93,7 +154,7 @@ private fun separatedUnion(parts: List<List<EndPlanes?>>): List<EndPlanes?>? {
     }
 }
 
-internal fun solidAxisBounds(roots: List<BoundsNode>, axis: Int): Pair<RealInterval, RealInterval>? {
+internal fun solidAxisBounds(roots: List<BoundsNode>, axis: Int, hybrid: Boolean = false): Pair<RealInterval, RealInterval>? {
     fun bounds(nodes: List<BoundsNode>, position: List<RealInterval>, travel: Double, transforms: Int): List<EndPlanes?>? {
         val parts = nodes.map { node ->
             when (node.operator) {
@@ -108,7 +169,7 @@ internal fun solidAxisBounds(roots: List<BoundsNode>, axis: Int): Pair<RealInter
                     if (transforms == 8 || moved > 64) return null
                     bounds(node.children, position.zip(vector, RealInterval::plus), moved, transforms + 1)
                 }
-                else -> endPlanes(node, position, travel)
+                else -> endPlanes(node, position, travel, hybrid)
             } ?: return null
         }
         return separatedUnion(parts)

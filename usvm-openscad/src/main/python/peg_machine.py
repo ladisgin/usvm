@@ -1506,6 +1506,15 @@ class SourceCompiler(Compiler):
                                            for child in n.children):
             return self.fail(n, "Primitive " + name + " does not support child modules")
         args = self.builtin_arguments(n, env)
+        if name == "linear_extrude" and self.machine.geometry and args:
+            # 2021.01 interprets a numeric argument as height only at source
+            # position zero, and evaluates it again in the child scope. Moving
+            # special arguments to the end would change the native result.
+            if args[0][0] is not None and any(label is None for label, _ in args):
+                return self.fail(n, "Ambiguous positional height after named linear_extrude argument")
+            if (args[0][0] is None and type(n.arguments[0].expr).__name__ != "NumberLiteral" and
+                    any(type(child).__name__ in ("Assignment", "FunctionDeclaration") for child in n.children)):
+                return self.fail(n, "Positional linear_extrude height may change in child scope")
         if name == "import":
             # Only a statically selected file can be captured in the portable IR.
             files = [i for i, (label, _) in enumerate(args) if label == "file" or (label is None and i == 0)]
