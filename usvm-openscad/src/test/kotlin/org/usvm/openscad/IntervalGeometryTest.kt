@@ -207,6 +207,51 @@ class IntervalGeometryTest {
     }
 
     @Test
+    fun taperedWallsUseOnlyTheRadiiAtTheProbeHeights() {
+        val h = RealInterval(10.0, 10.1)
+        val wide = RealInterval(9.9, 10.0)
+        val narrow = RealInterval(1.9, 2.0)
+        val growing = node("cylinder", "h" to h, "r2" to wide, "r1" to narrow, "\$fn" to 32)
+        val shrinking = node("cylinder", "h" to h, "center" to true,
+            "d1" to RealInterval(19.8, 20.0), "d2" to RealInterval(3.8, 4.0), "\$fn" to 32)
+        for ((shape, base) in listOf(growing to 0.0, shrinking to -5.0)) {
+            fun probe(kind: String, z: Double) =
+                check(kind, shape, listOf(5.0, -0.1, base + z), listOf(5.2, 0.1, base + z + 1.0))
+            assertTrue(probe("contains_box", if (base == 0.0) 8.0 else 1.0))
+            assertTrue(probe("disjoint_box", if (base == 0.0) 1.0 else 8.0))
+        }
+        assertEquals(0, kernel.evaluations)
+    }
+
+    @Test
+    fun steepTaperAmplifiesTheVerticalVertexGuard() {
+        val body = node("cylinder", "h" to RealInterval(1.0, 1.0001), "r1" to 2, "r2" to 66, "\$fn" to 4)
+        // At z=0.5 the wall is x+y≈34. Shifting z by 1/128 moves it by ≈0.5.
+        fun contained(x: Double) = check("contains_box", body, listOf(x, 0.1, 0.5), listOf(x + 0.1, 0.2, 0.6))
+        assertFailsWith<IntervalRefinement> { contained(33.5) }
+        assertTrue(contained(32.5))
+        assertEquals(0, kernel.evaluations)
+    }
+
+    @Test
+    fun taperedSquareFacetContactAndChangesAcrossTheDomainRequireRefinement() {
+        // For h=8 and fn=4 the first-quadrant wall is x+y=2+z.
+        fun shape(h: RealInterval) = node("cylinder", "h" to h, "r1" to 2, "r2" to 10, "\$fn" to 4)
+        val body = shape(RealInterval(8.0, 8.1))
+        assertTrue(check("disjoint_box", body, listOf(3.6, 3.6, 4.0), listOf(3.7, 3.7, 5.0)))
+        assertTrue(check("contains_box", body, listOf(5.0, 0.1, 4.0), listOf(5.1, 0.2, 5.0)))
+        fun classify(height: RealInterval, vararg axes: RealInterval) = classifyGeometry(
+            "cylinder", listOf("h", "r1", "r2", "\$fn"), listOf(height, 2, 10, 4),
+            0, GeometryBox(axes.toList())
+        ) { _, _ -> error("unexpected child") }
+        val diagonal = RealInterval(3.5, 3.6)
+        assertEquals(BoxRelation.UNKNOWN, classify(RealInterval(8.0, 8.1), diagonal, diagonal, RealInterval(4.0, 5.0)))
+        assertEquals(BoxRelation.UNKNOWN, classify(RealInterval(8.0, 12.0),
+            RealInterval(5.0, 5.1), RealInterval(0.1, 0.2), RealInterval(4.0, 4.1)))
+        assertEquals(0, kernel.evaluations)
+    }
+
+    @Test
     fun facetedSphereUsesLatitudesAndLongitudeBisectors() {
         val shape = node("sphere", "r" to RealInterval(10.0, 10.1), "\$fn" to 8)
         assertTrue(check("contains_box", shape, listOf(-4.0, -4.0, -4.0), listOf(4.0, 4.0, 4.0)))

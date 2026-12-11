@@ -103,16 +103,15 @@ private fun cylinderRelation(args: Map<String, Any?>, probe: GeometryBox): BoxRe
             unsupported("unsupported cylinder $key")
     }
     val keys = args.keys.intersect(setOf("r", "d", "r1", "r2", "d1", "d2"))
-    val radius = when (keys) {
-        emptySet<String>() -> one
-        setOf("r") -> real(args["r"])
-        setOf("d") -> real(args["d"]) / two
-        setOf("r1", "r2"), setOf("d1", "d2") -> {
-            val rs = keys.map { real(args[it]) }.let { if ("d1" in keys) it.map { d -> d / two } else it }
-            RealInterval(rs.minOf { it.lower }, rs.maxOf { it.upper })
-        }
+    val (bottom, top) = when (keys) {
+        emptySet<String>() -> one to one
+        setOf("r") -> real(args["r"]).let { it to it }
+        setOf("d") -> (real(args["d"]) / two).let { it to it }
+        setOf("r1", "r2") -> real(args["r1"]) to real(args["r2"])
+        setOf("d1", "d2") -> real(args["d1"]) / two to real(args["d2"]) / two
         else -> unsupported("ambiguous or incomplete radius arguments")
     }
+    val radius = RealInterval(minOf(bottom.lower, top.lower), maxOf(bottom.upper, top.upper))
     if (radius.lower <= 4 * vertexSlack * fn || h.lower <= 4 * vertexSlack)
         unsupported("cylinder too thin for the native facet and vertex guard")
     val (lo, hi) = span(h, args.centered())
@@ -130,7 +129,45 @@ private fun cylinderRelation(args: Map<String, Any?>, probe: GeometryBox): BoxRe
         StrictMath.hypot(magnitude(xy[0]), magnitude(xy[1])) < radius.lower * innerFactor - 2 * vertexSlack -> BoxRelation.INSIDE
         else -> BoxRelation.UNKNOWN
     }
-    return intersectRelations(listOf(z, radial))
+    if (z == BoxRelation.OUTSIDE || radial != BoxRelation.UNKNOWN) return intersectRelations(listOf(z, radial))
+
+    // Enlarge Z before normalizing: a small vertex shift can change the
+    // cross-section substantially on a steep wall. For a centered body,
+    // z/h + 1/2 avoids treating the base and the height as independent.
+    val t = (probe.axes[2] + RealInterval(-vertexSlack, vertexSlack)) / h +
+        (if (args.centered()) one / two else zero)
+    fun radiusAt(value: Double): RealInterval {
+        val v = RealInterval(value, value)
+        return (one - v) * bottom + v * top
+    }
+    // Each possible radius is affine in t, so its extrema occur at the ends.
+    val first = radiusAt(t.lower.coerceIn(0.0, 1.0))
+    val last = radiusAt(t.upper.coerceIn(0.0, 1.0))
+    val apothem = StrictMath.cos(Math.PI / fn)
+    val (minSupport, maxSupport) = longitudeSupports(xy[0], xy[1], fn.toInt())
+    val guard = 3 * vertexSlack
+    return when {
+        minSupport > apothem * maxOf(first.upper, last.upper) + guard -> BoxRelation.OUTSIDE
+        z == BoxRelation.INSIDE && maxSupport < apothem * minOf(first.lower, last.lower) - guard -> BoxRelation.INSIDE
+        else -> BoxRelation.UNKNOWN
+    }
+}
+
+private fun low(k: Double, axis: RealInterval) = k * if (k < 0) axis.upper else axis.lower
+private fun high(k: Double, axis: RealInterval) = k * if (k < 0) axis.lower else axis.upper
+
+// Strongest separating and containing tests over all polygon edge normals.
+private fun longitudeSupports(x: RealInterval, y: RealInterval, n: Int): Pair<Double, Double> {
+    var minSupport = Double.NEGATIVE_INFINITY
+    var maxSupport = Double.NEGATIVE_INFINITY
+    for (j in 0 until n) {
+        val longitude = (2 * j + 1) * Math.PI / n
+        val dx = StrictMath.cos(longitude)
+        val dy = StrictMath.sin(longitude)
+        minSupport = maxOf(minSupport, low(dx, x) + low(dy, y))
+        maxSupport = maxOf(maxSupport, high(dx, x) + high(dy, y))
+    }
+    return minSupport to maxSupport
 }
 
 /** Test the supporting planes of the tessellation from OpenSCAD 2021.01.
@@ -151,19 +188,7 @@ private fun sphereRelation(sphere: FacetedSphere, probe: GeometryBox): BoxRelati
     if (z.lower > c * r.upper + guard || -z.upper > c * r.upper + guard) return BoxRelation.OUTSIDE
     var contained = magnitude(z) < c * r.lower - guard
 
-    fun low(k: Double, axis: RealInterval) = k * if (k < 0) axis.upper else axis.lower
-    fun high(k: Double, axis: RealInterval) = k * if (k < 0) axis.lower else axis.upper
-    // sin(theta) is positive. Take the strongest longitude once for each
-    // kind of test, avoiding a Cartesian product of rings and longitudes.
-    var minSupport = Double.NEGATIVE_INFINITY
-    var maxSupport = Double.NEGATIVE_INFINITY
-    for (j in 0 until n) {
-        val longitude = (2 * j + 1) * Math.PI / n
-        val dx = StrictMath.cos(longitude)
-        val dy = StrictMath.sin(longitude)
-        minSupport = maxOf(minSupport, low(dx, x) + low(dy, y))
-        maxSupport = maxOf(maxSupport, high(dx, x) + high(dy, y))
-    }
+    val (minSupport, maxSupport) = longitudeSupports(x, y, n)
     for (k in 1 until m) {
         val theta = k * Math.PI / m
         val radial = StrictMath.sin(theta)
