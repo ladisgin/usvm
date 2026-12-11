@@ -320,6 +320,26 @@ module sleeve(depth) {
         self.assertFalse(failure["replay"]["observation"]["passed"])
         self.assertEqual(0, failure["analysis"]["metrics"]["geometryEvaluations"])
 
+    def test_simple_dxf_extrusion_analytic_and_native(self):
+        vertices = [(0, 0), (6, 0), (6, 2), (2, 2), (2, 6), (0, 6)]
+        segments = "".join(f"0\nLINE\n8\n0\n10\n{x}\n11\n{a}\n20\n{y}\n21\n{b}\n"
+                           for (x, y), (a, b) in zip(vertices, vertices[1:]+vertices[:1]))
+        (self.work / "angle.dxf").write_text("0\nSECTION\n2\nENTITIES\n" + segments + "0\nENDSEC\n0\nEOF\n")
+        self.model.write_text('h=6; linear_extrude(height=h) import("angle.dxf");')
+        query = {"kind": "all", "checks": [
+            {"kind": "contains_box", "min": [0.5, 3, 1], "max": [1, 4, 2]},
+            {"kind": "disjoint_box", "min": [3, 3, 1], "max": [4, 4, 2]}]}
+        self.analyze(0, "no_violation", query, "--geometry-engine", "native")
+        proof = self.analyze(0, "no_violation", query, "--trig-mode", "interval",
+                             "--inputs", '{"h":{"real":[4,12]}}', "--interval-max-boxes", "1")
+        self.assertEqual(0, proof["analysis"]["metrics"]["geometryEvaluations"])
+        hybrid = ("--geometry-engine", "hybrid")
+        report = self.analyze(0, "no_violation", query, *hybrid)
+        self.assertEqual(1, report["analysis"]["metrics"]["analyticalDecisions"])
+        self.model.write_text('linear_extrude(height=6) import("angle.dxf", scale=1);')
+        report = self.analyze(0, "no_violation", query, *hybrid)
+        self.assertEqual(1, report["analysis"]["metrics"]["geometryFallbacks"])
+
     def test_continuous_bore_and_wall(self):
         self.model.write_text("""
 module sleeve(hole, depth) {

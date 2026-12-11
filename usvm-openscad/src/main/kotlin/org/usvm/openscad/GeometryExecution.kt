@@ -60,6 +60,7 @@ internal class GeometryExecution(
     private val nodes = mutableListOf<Node>()
     private val handles = mutableMapOf<Node, Shape>()
     private val results = mutableMapOf<Query, Boolean>()
+    private val lineDxf = LineDxf(assets)
     private val validatedSections = mutableSetOf<Section>()
     private val sectionResults = mutableMapOf<SectionProbe, BoxRelation>()
     // Set only for one traced box/point assessment. The observation is scoped to
@@ -356,7 +357,9 @@ internal class GeometryExecution(
                         val prism = BoundsNode(node.operator, node.labels, node.values, listOf(square))
                         prismRelation(prism, box)?.let { return it }
                     }
-                    if (hybrid) unsupportedGeometry("Unresolved hybrid extrusion")
+                    if (child?.operator == "import" && child.children.isEmpty() &&
+                        (++visits > maxNodes || depth >= 128))
+                        throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
                     return extrusionRelation(node.labels, node.values, box) { xy -> classifySection(node, xy) }
                 }
                 return classifyGeometry(node.operator, node.labels, node.values, node.children.size, box) { index, probe ->
@@ -423,6 +426,22 @@ internal class GeometryExecution(
 
     private fun classifySection(node: Node, xy: List<RealInterval>): BoxRelation {
         if (node.children.any { it.continuous }) unsupportedGeometry("Continuous extrusion requires a constant planar profile")
+        val profile = node.children.singleOrNull()?.let { nodes[it.handle] }
+        if (profile?.operator == "import" && profile.children.isEmpty()) {
+            // extrusionRelation has already validated height, centering, scale,
+            // twist and slices. Restrict the remaining native options here.
+            val safeOptions = node.labels.zip(node.values).all { (label, value) ->
+                val number = (value as? Number)?.toDouble()
+                when (label) {
+                    "convexity" -> number != null && number in 1.0..256.0 && number == Math.rint(number)
+                    "\$fn" -> number != null && number in 0.0..256.0 && number == Math.rint(number)
+                    "\$fa", "\$fs" -> number != null && number.isFinite() && number >= 0.01
+                    else -> true
+                }
+            }
+            if (safeOptions) lineDxf.classify(profile.labels, profile.values, xy)?.let { return it }
+        }
+        if (hybrid) unsupportedGeometry("Unresolved hybrid extrusion")
         // Preserve fixed fragment settings inherited by raw-IR children. The reference
         // extrusion uses an interior slice well away from either cap.
         val options = node.labels.zip(node.values).filter { (label, _) ->

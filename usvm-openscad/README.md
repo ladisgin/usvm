@@ -249,6 +249,15 @@ supported. This path requires no native section measurement. Omit
 this classifier. Probes within 0.0083125 model units of a face may be
 inconclusive even for a fixed rectangle, before further translation guards.
 
+For a single embedded DXF import with default coordinates, the backend
+can classify a whole XY probe using crossing parity on a closed chain of
+3–1024 ordered LINE entities (layer 0, tags 8/10/11/20/21). This limited
+ASCII subset accepts at most three decimal places and coordinates within
+±512. It checks grid separation, nonadjacent edges and the clearance for
+polygon cleanup. Probe rectangles near an edge or drawings outside this
+subset use the fixed section path in continuous mode or full-tree evaluation
+in hybrid mode.
+
 For other straight extrusions of a fixed planar profile, height may vary over a real interval. This profile requires positive height above the vertex guard, zero twist, unit scale and one slice. OpenSCAD measures the bounded nonempty cross-section on an auxiliary extrusion of height 2. USVM caches the XY classification and combines it with the Z bounds for the entire height interval, including centered extrusions. `geometrySectionEvaluations` is the subset of `geometryEvaluations` spent on fixed-section measurements. Both kinds of evaluation consume the native geometry budget.
 
 #### Attained coordinate bounds on a continuous domain
