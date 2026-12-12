@@ -595,8 +595,8 @@ def observe(source, query, *, libraries=(), definitions=(), timeout=60):
                 interior, points = _nef(native)
                 if not interior:
                     points = []
-                elif result == "nonmanifold":
-                    raise ValueError("Nonmanifold Nef")
+                elif not points:
+                    raise ValueError("Marked Nef volume without bounded vertices")
         box_index = 0
         def measure(check):
             nonlocal mesh, box_index
@@ -606,6 +606,11 @@ def observe(source, query, *, libraries=(), definitions=(), timeout=60):
                 return {"kind": kind, "passed": all(c["passed"] for c in children), "checks": children}
             if kind in ("empty", "nonempty"):
                 return {"kind": kind, "passed": bool(points) == (kind == "nonempty"), "empty": not points}
+            # A marked bounded volume proves nonempty interior even when
+            # two solids meet along an edge. No other measurement here is
+            # certified on a non-simple boundary with material.
+            if result == "nonmanifold" and points:
+                raise ValueError("Nonmanifold Nef")
             if kind == "bounds":
                 low = [min(col) for col in zip(*points)] if points else None
                 high = [max(col) for col in zip(*points)] if points else None

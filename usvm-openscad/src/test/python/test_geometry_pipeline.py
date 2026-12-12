@@ -25,6 +25,21 @@ class GeometryPipelineTest(unittest.TestCase):
         self.assertEqual(status, report["status"], report)
         return report
 
+    def test_edge_contact_has_interior_despite_nonmanifold_boundary(self):
+        self.model.write_text("union() { cube(); translate([1,1,0]) cube(); }")
+        empty = {"kind": "empty", "dimension": 3}
+        solid = {"kind": "nonempty", "dimension": 3}
+        bounds = {"kind": "bounds", "min": [0,0,0], "max": [2,2,1], "tolerance": 0.001}
+        for engine in ("native", "symbolic"):
+            options = ("--geometry-engine", engine, "--inputs", "{}")
+            self.analyze(0, "no_violation", solid, *options)
+            report = self.analyze(1, "confirmed", empty, *options)
+            if engine == "symbolic":
+                self.assertIs(report["replay"]["observation"]["empty"], False)
+        self.analyze(0, "no_violation", {"kind": "all", "checks": [solid, solid]})
+        report = self.analyze(3, "unsupported", {"kind": "all", "checks": [solid, bounds]})
+        self.assertIn("Nonmanifold Nef", report["analysis"]["reason"])
+
     def test_ascii_stl_rounding_can_make_distinct_vertices_collinear(self):
         self.model.write_text("""
 polyhedron([[0,1,0],[2,1,0],[1,x,0],[0,0,1]],[[0,2,1],[0,1,3],[1,2,3],[2,0,3]]);

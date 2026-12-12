@@ -222,6 +222,12 @@ The symbolic engine represents the ordered CSG tree as a value of the finite-dom
 
 Pass `--geometry @property.json` for a compound check. The result describes OpenSCAD's faceted geometry at the model's `$fn`, `$fa` and `$fs`. The backend measures OpenSCAD's exported DXF coordinates for planar boundaries and uses CGAL Nef for 3D Booleans. For a single PolySet, OpenSCAD 2021.01 can require a binary STL intermediate with float32 vertices. Allow for export precision when choosing thresholds.
 
+For 3D `empty` and `nonempty` checks, a marked bounded CGAL Nef volume
+establishes nonempty interior even when the boundary is nonmanifold.
+For example, two cubes sharing only one edge have material. The same
+non-simple result with material remains unsupported for bounds, volume
+and box probes. A successful interior check makes no claim about mesh validity.
+
 Symbolic geometry includes 2D and 3D primitives, union, difference, intersection, hull, Minkowski sum, affine transforms, projection, offsets and extrusions. For a constant DXF filename, `import("part.dxf")` resolves the asset relative to the declaring SCAD file. The compiler snapshots regular files within the model or library directories and embeds their content in the machine IR under a SHA-256 digest. The total distinct DXF content is limited to 16 MiB. Each kernel invocation renders the staged DXFs with the active fragment settings. OpenSCAD import warnings can leave the result inconclusive. Dynamic filenames, other import formats, `surface` and source constructs outside the supported language profile require `--geometry-engine native`, which renders the original file separately for each finite configuration. This engine stops at the first failed geometric property and reports the number of configurations measured. An OpenSCAD evaluation error, including a source assertion, makes a native geometry run inconclusive. The symbolic engine also checks reachable source assertions.
 
 The show-only modifier (`!`) selects the first marked instantiation in depth-first source order on each execution path. The geometry query applies to that subtree in its own coordinates. For example, `translate([10,0,0]) !cube(2);` selects a cube at the origin. All reachable source assertions still execute. A loop or a repeated module call can reach the same mark several times. If a path reaches two distinct marks, OpenSCAD issues a warning and the symbolic geometry check reports `unsupported`.
