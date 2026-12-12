@@ -1352,6 +1352,7 @@ class SourceCompiler(Compiler):
         super().__init__(None, span)
         self.machine = machine
         self.scope = scope
+        self.closure_depth = 0
         self.child_list = None
         self.local_symbols = {}
         if enabled("roof"):
@@ -1462,6 +1463,11 @@ class SourceCompiler(Compiler):
             # evaluate to undef without evaluating any supplied arguments.
             self.machine.unavailable_calls.append({"name": name, **self.span.position(n)})
             return lit(None)
+        if (not self.closure_depth and name not in BUILTINS and name not in env and name not in self.scope.globals
+                and name not in self.machine.overrides):
+            # No callable in the selected dialect or in the complete lexical
+            # project. All three CLIs skip the actuals of an unknown function.
+            return lit(None)
         return super().named_call(n, env, args)
 
     def data_builtin(self, n, name, args):
@@ -1520,6 +1526,13 @@ class SourceCompiler(Compiler):
         return ["closure", key]
 
     def define_closure(self, key, node, env, recursive):
+        self.closure_depth += 1
+        try:
+            self.define_closure_body(key, node, env, recursive)
+        finally:
+            self.closure_depth -= 1
+
+    def define_closure_body(self, key, node, env, recursive):
         local = env.copy()
         if recursive is not None:
             local[recursive] = ["var", key]
@@ -1588,13 +1601,23 @@ class SourceCompiler(Compiler):
                 declarations[kind.removesuffix("Declaration").lower(), node.name.name] = node
             else:
                 statements.append(node)
-        if declarations:
-            return self.declaration_block(assignments, declarations, statements, env)
+        # A lambda can also appear in a vector, conditional or let initializer.
+        def captures_block(node):
+            if isinstance(node, list):
+                return any(map(captures_block, node))
+            if not hasattr(node, "position"):
+                return False
+            return type(node).__name__ == "FunctionLiteral" or any(
+                captures_block(v) for k, v in vars(node).items() if k != "position")
+
+        cells = any(captures_block(a.expr) for a in assignments.values())
+        if declarations or cells:
+            return self.declaration_block(assignments, declarations, statements, env, cells)
         bindings, local = self.bind(assignments.values(), env)
         body = ["op", "concat", *[self.module(child, local) for child in statements]]
         return bindings, body
 
-    def declaration_block(self, assignments, declarations, statements, env):
+    def declaration_block(self, assignments, declarations, statements, env, cells):
         # A nested declaration sees its defining block, even when called through a
         # sibling or under a same-named loop variable. Private $-slots survive a
         # machine call; let restores the outer frame after a recursive activation.
@@ -1605,7 +1628,7 @@ class SourceCompiler(Compiler):
             compiler.local_symbols[kind, name] = self.fresh(kind + ":" + name)
 
         if any(isinstance(value, tuple) for value in env.values()):
-            return [], self.fail(next(iter(declarations.values())), "Nested closures capturing a function value")
+            return [], self.fail(next(iter(declarations.values() or assignments.values())), "Nested closures capturing a function value")
 
         bindings = []
         closure = {}
@@ -1616,7 +1639,9 @@ class SourceCompiler(Compiler):
                 continue
             # Only expose the old value until this assignment's RHS completes.
             initial = env[name] if name in env else self.expr(assignments[name].name, env)
-            slot = "$" + self.fresh(name)
+            # A captured cell initially holds the visible outer value. The
+            # assignment below updates the same cell even across closure calls.
+            slot = ("$#global:" if cells and name in assignments else "$") + self.fresh(name)
             bindings.append([slot, initial])
             closure[name] = ["var", slot]
 
@@ -1631,6 +1656,8 @@ class SourceCompiler(Compiler):
             if name.startswith("$"):
                 closure[name] = ["var", name]
         body = ["op", "concat", *[compiler.module(child, closure) for child in statements]]
+        if cells:
+            return [], ["file", bindings, body]
         return bindings, body
 
     def loop_key(self, name):

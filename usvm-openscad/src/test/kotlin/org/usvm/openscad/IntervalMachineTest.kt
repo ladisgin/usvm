@@ -20,6 +20,12 @@ class IntervalMachineTest {
     ).asJsonObject
 
     @Test
+    fun unrecognizedPredicateCannotBeFoldedAsATypeTest() {
+        val report = CorpusMachine.analyze(program("""["op","!",["op","is_unsupported",["op","str",$angle]]]"""))
+        assertTrue(report["status"].asString != "no_violation", report.toString())
+    }
+
+    @Test
     fun realInputsAreDistinctFromUndefOnTheWholeDomain() {
         val undef = """["lit",null]"""
         for (args in listOf("$angle,$undef", "$undef,$angle")) {

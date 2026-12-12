@@ -437,7 +437,17 @@ internal class GeometryExecution(
                         is IntervalGeometryCheck.Probe -> {
                             fun relationAt(box: GeometryBox) = unionRelations(query.roots.map { classify(it, box, 1) })
                             val before = visits
-                            val relation = relationAt(check.box)
+                            val relation = try {
+                                relationAt(check.box)
+                            } catch (failure: UnsupportedOperationException) {
+                                // Only strict separation can be inferred from an
+                                // outer bound. Preserve all other inconclusive cases.
+                                if (!hasIntervals || check.required != BoxRelation.OUTSIDE ||
+                                    !roots.all { outsideExtrusion(it, check.box) ||
+                                        outsideRevolution(it, check.box) || outsideAggregate(it, check.box) }
+                                ) throw failure
+                                BoxRelation.OUTSIDE
+                            }
                             val cost = visits - before
                             if (!pointProbe && check.required == BoxRelation.INSIDE && relation == BoxRelation.UNKNOWN &&
                                 isCubePair(query.roots) &&

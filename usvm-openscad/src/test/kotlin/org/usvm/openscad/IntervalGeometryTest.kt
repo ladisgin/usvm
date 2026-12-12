@@ -236,16 +236,19 @@ class IntervalGeometryTest {
     }
 
     @Test
-    fun twistedScaledAndVaryingPlanarProfilesRequireRefinementOrAnotherEngine() {
+    fun twistedScaledAndVaryingProfilesCanProveSeparationAlongZ() {
         val query = """{"kind":"disjoint_box","min":[10,10,10],"max":[11,11,11]}"""
+        val near = """{"kind":"disjoint_box","min":[0,0,0],"max":[1,1,1]}"""
         val fixed = node("square", "size" to 5)
         for (options in listOf(arrayOf("twist" to 30), arrayOf("scale" to 2), arrayOf("slices" to 8))) {
             val shape = node("linear_extrude", "height" to RealInterval(1.0, 5.0), *options, children = fixed)
-            assertFailsWith<UnsupportedOperationException> { kernel.check(listOf(query, shape)) }
+            assertTrue(kernel.check(listOf(query, shape)))
+            assertFailsWith<UnsupportedOperationException> { kernel.check(listOf(near, shape)) }
         }
         val varying = node("circle", "r" to RealInterval(2.0, 3.0))
         val extrusion = node("linear_extrude", "height" to RealInterval(1.0, 5.0), children = varying)
-        assertFailsWith<UnsupportedOperationException> { kernel.check(listOf(query, extrusion)) }
+        assertTrue(kernel.check(listOf(query, extrusion)))
+        assertFailsWith<UnsupportedOperationException> { kernel.check(listOf(near, extrusion)) }
     }
 
     @Test

@@ -413,10 +413,16 @@ private class Executor(
         }
     }
 
-    private fun applyOperation(state: MachineState, name: String?, args: List<SymbolicValue>, terminal: Boolean = false) {
+    private fun applyOperation(
+        state: MachineState, name: String?, args: List<SymbolicValue>, terminal: Boolean = false,
+        typeTest: String? = null,
+    ) {
         try {
             state.stack.addLast(lift(state, args) { values ->
-                when (name) {
+                if (typeTest != null && intervalBackend != null && values.any(::containsInterval)) {
+                    intervalTypeProbe(typeTest, requireNotNull(name), values, state.orderFacts)?.let { return@lift it }
+                }
+                val value = when (name) {
                     null -> values
                     "geom_node" -> geometry.node(values, if (intervalBackend != null) state.orderFacts else null)
                     "textmetrics", "fontmetrics", "dxf_dim", "dxf_cross" -> geometry.measureValue(name, values)
@@ -428,11 +434,17 @@ private class Executor(
                         intervalOperation(name, values, intervalBackend, state.orderFacts)
                     } else ValueOperations.apply(name, values)
                 }
+                when {
+                    typeTest == null -> value
+                    intervalBackend != null && containsInterval(value) ->
+                        intervalOperation(typeTest, listOf(value), intervalBackend, state.orderFacts)
+                    else -> ValueOperations.apply(typeTest, listOf(value))
+                }
             })
         } catch (split: OrderSplit) {
             // Finite diagram leaves can disagree about which comparison to evaluate.
             // Retry from the same evaluated operands under each exhaustive real-order assumption.
-            val resume: Action = { applyOperation(it, name, args, terminal) }
+            val resume: Action = { applyOperation(it, name, args, terminal, typeTest) }
             alternative = state.fork(state.path).also {
                 it.orderFacts = state.orderFacts.assume(split, false)
                 it.todo.addLast(resume)
@@ -551,7 +563,15 @@ private class Executor(
             "vec", "op" -> {
                 val name = if (tag == "op") node[1].text() else null
                 val args = node.asList().drop(if (name == null) 1 else 2)
-                if (name == "object") {
+                if (intervalBackend != null && name != null && name in intervalTypeTests &&
+                    args.size == 1 && args[0].asJsonArray[0].text() == "op" &&
+                    args[0].asJsonArray[1].text() in setOf("str", "chr", "range", "index")) {
+                    val inner = args[0].asJsonArray
+                    val op = inner[1].text()
+                    val operands = inner.asList().drop(2)
+                    state.todo.addLast { s -> applyOperation(s, op, s.pop(operands.size), typeTest = name) }
+                    for (operand in operands.asReversed()) state.todo.addLast(eval(operand))
+                } else if (name == "object") {
                     state.todo.addLast(objectArguments(args, 0))
                 } else if ((name == "rands" || name == "rands_length" || name == "log" && args.size == 2) &&
                     (System.getenv("USVM_OPENSCAD_STANDARD") ?: "2021.01") == "2021.01") {
