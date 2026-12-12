@@ -83,6 +83,42 @@ class InstalledPipelineTest(unittest.TestCase):
         self.run_cli(0, "no_violation", *args, '{"x":[1]}')
         self.run_cli(0, "no_violation", *args, '{"x":{"real":[1,2]}}', "--trig-mode", "interval")
 
+    def test_cross_rounding_matches_native_in_both_orientations(self):
+        # Scale away the tiny residual before echo so a nonzero minor prints as an exact integer.
+        definition = """function minors(p) = let(u=1+p*2^-28, v=1-p*2^-28)
+            [cross([u,1],[1,v]), cross([0,u,1],[0,1,v]).x,
+             cross([1,0,u],[v,0,1]).y, cross([u,1,0],[1,v,0]).z,
+             cross([1,u],[v,1]), cross([0,1,u],[0,v,1]).x,
+             cross([u,0,1],[1,0,v]).y, cross([1,u,0],[v,1,0]).z] * 2^56;"""
+        source = self.write("cross.scad", definition + "\necho([minors(0),minors(1)]);")
+        output = self.root / "cross.echo"
+        subprocess.run(["openscad", "-o", output, source], check=True, timeout=30)
+        expected = json.loads(output.read_text().strip().removeprefix("ECHO: "))
+        self.assertEqual([0] * 8, expected[0])
+        self.assertEqual(8, len(expected[1]))
+        source.write_text(definition + f"\np=0; expected={json.dumps(expected)}; assert(minors(p)==expected[p]);")
+        args = ("analyze", source, "--inputs", '{"p":[0,1]}')
+        self.run_cli(0, "no_violation", *args)
+        source.write_text(definition + "\np=0; assert(minors(p)==minors(0));")
+        if any(expected[1]):
+            report = self.run_cli(1, "confirmed", *args)
+            self.assertEqual({"p": 1}, report["analysis"]["inputs"])
+        else:
+            self.run_cli(0, "no_violation", *args)
+
+    def test_finite_numeric_boundary_witnesses(self):
+        for predicate, domain, witness in (
+            ("[1:1:p]==[1:1:3.1]", [3, 4], 4),
+            ("[1:1:p]==[1:1:3.1]", [4, 3], 4),
+            ("[1:1:p]!=[1:1:3.1]", [3, 4], 3),
+            ('str(p==0 ? 1.23457 : 1.234565)=="1.23457"', [0, 1], 1),
+            ("!is_num(pow(1,0/p)) || p==1", [0, 1], 0),
+        ):
+            with self.subTest(predicate=predicate, domain=domain):
+                source = self.write("numeric.scad", f"p=0;\nassert({predicate});")
+                report = self.run_cli(1, "confirmed", "analyze", source, "--inputs", json.dumps({"p": domain}))
+                self.assertEqual({"p": witness}, report["analysis"]["inputs"])
+
     def test_recursive_children_remain_lazy_and_obey_execution_budgets(self):
         source = self.write("recursive.scad", """
 depth = 3;

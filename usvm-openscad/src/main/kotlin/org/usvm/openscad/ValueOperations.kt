@@ -6,7 +6,9 @@ import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import com.google.gson.JsonPrimitive
 import org.usvm.approximation.RealInterval
-import java.util.Locale
+import java.math.BigDecimal
+import java.math.MathContext
+import java.math.RoundingMode
 import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.ceil
@@ -36,6 +38,19 @@ object ValueOperations {
             if (start == end || step.isInfinite()) return 1.0
             // Preserve endpoints lost to binary64 rounding, e.g. [0:0.1:0.3].
             return floor(Math.nextUp((end - start) / step)) + 1.0
+        }
+
+        // OpenSCAD compares range lengths as saturating uint32 counts, even when
+        // a zero step prevents iteration. Keep the original end in the value key.
+        fun comparisonCount(): Double {
+            val limit = 4_294_967_295.0
+            return when {
+                start.isNaN() || step.isNaN() || end.isNaN() -> 0.0
+                step != 0.0 -> minOf(limit, elementCount())
+                start > end -> 0.0
+                start == end -> 1.0
+                else -> limit
+            }
         }
 
         fun element(index: Int): Double {
@@ -94,7 +109,12 @@ object ValueOperations {
             "*" -> multiply(a, b)
             "/" -> divide(a, b)
             "%" -> if (a is Number && b is Number) a.toDouble() % b.toDouble() else null
-            "^", "pow" -> if (a is Number && b is Number) a.toDouble().pow(b.toDouble()) else null
+            "^", "pow" -> if (a is Number && b is Number) {
+                val x = a.toDouble()
+                val y = b.toDouble()
+                // C pow returns one for 1^NaN and (+/-1)^(+/-infinity).
+                if (x == 1.0 || (x == -1.0 && y.isInfinite())) 1.0 else x.pow(y)
+            } else null
             "index" -> index(a, b)
             "member" -> when (a) {
                 is List<*> -> when (b) { "x" -> a.getOrNull(0); "y" -> a.getOrNull(1); "z" -> a.getOrNull(2); else -> null }
@@ -226,11 +246,41 @@ object ValueOperations {
         return if (trigDegrees(name.drop(1), whole) == x) whole else degrees
     }
 
+    // A native build can contract the first product of x*y - z*w. Probe both
+    // orientations and all four minors, so other contraction patterns stay unknown.
+    private val fusedCross by lazy {
+        probeFusedRounding(
+            """
+            u=1+2^-27; v=1-2^-27; e=-(2^-54); zero=[0,0,0,0];
+            a=[cross([u,1],[1,v]), cross([0,u,1],[0,1,v]).x,
+               cross([1,0,u],[v,0,1]).y, cross([u,1,0],[1,v,0]).z];
+            b=[cross([1,u],[v,1]), cross([0,1,u],[0,v,1]).x,
+               cross([u,0,1],[1,0,v]).y, cross([1,u,0],[v,1,0]).z];
+            echo(a==zero && b==zero, a==[e,e,e,e] && b==zero);
+            """.trimIndent()
+        )
+    }
+
     private fun cross(a: Any?, b: Any?): Any? {
         if (a !is List<*> || b !is List<*> || a.size != b.size || a.size !in 2..3) return null
-        val left = a.map { (it as? Number)?.toDouble() ?: return null }
-        val right = b.map { (it as? Number)?.toDouble() ?: return null }
-        fun minor(i: Int, j: Int) = left[i] * right[j] - left[j] * right[i]
+        // The 2D overload uses Value::toDouble (zero for non-numbers).
+        // The 3D overload requires all six components to be finite numbers.
+        if (a.size == 3 && (a + b).any { it !is Number || !it.toDouble().isFinite() }) return null
+        val left = a.map { (it as? Number)?.toDouble() ?: 0.0 }
+        val right = b.map { (it as? Number)?.toDouble() ?: 0.0 }
+        fun minor(i: Int, j: Int): Double {
+            val first = left[i] * right[j]
+            val second = left[j] * right[i]
+            val separate = first - second
+            val fused = Math.fma(left[i], right[j], -second)
+            if (separate.toBits() == fused.toBits() &&
+                separate.toBits() == Math.fma(-left[j], right[i], first).toBits()) return separate
+            return when (fusedCross) {
+                true -> fused
+                false -> separate
+                null -> throw UnsupportedOperationException("Cannot determine native cross product rounding")
+            }
+        }
         return if (a.size == 2) minor(0, 1) else listOf(minor(1, 2), minor(2, 0), minor(0, 1))
     }
 
@@ -305,6 +355,10 @@ object ValueOperations {
     private fun equal(a: Any?, b: Any?): Boolean = when {
         a is FunctionValue && b is FunctionValue -> throw UnsupportedOperationException("Function comparison")
         a is Number && b is Number -> a.toDouble() == b.toDouble()
+        a is Range && b is Range -> {
+            val count = a.comparisonCount()
+            count == b.comparisonCount() && (count == 0.0 || (a.start == b.start && a.step == b.step))
+        }
         a is List<*> && b is List<*> -> a.size == b.size && a.indices.all { equal(a[it], b[it]) }
         else -> a == b
     }
@@ -537,6 +591,8 @@ object ValueOperations {
         else -> throw UnsupportedOperationException("Echo of a function or internal value")
     }
 
+    private val displayPrecision = MathContext(6, RoundingMode.HALF_UP)
+
     fun render(value: Any?): String = when (value) {
         is FunctionValue -> throw UnsupportedOperationException("Rendering a function value")
         null -> "undef"
@@ -550,13 +606,12 @@ object ValueOperations {
                 n == Double.NEGATIVE_INFINITY -> "-inf"
                 n == 0.0 -> "0"
                 else -> {
-                    val parts = String.format(Locale.ROOT, "%.6g", n).split('e')
-                    val mantissa = if ('.' in parts[0]) parts[0].trimEnd('0').trimEnd('.') else parts[0]
-                    when {
-                        parts.size == 1 -> mantissa
-                        parts[1].toInt() == -5 -> java.math.BigDecimal(parts.joinToString("e")).stripTrailingZeros().toPlainString()
-                        else -> mantissa + "e" + "%+d".format(Locale.ROOT, parts[1].toInt())
-                    }
+                    // Round the exact binary64 value, not its shortest decimal representation.
+                    val decimal = BigDecimal(n, displayPrecision).stripTrailingZeros()
+                    val exponent = decimal.precision() - decimal.scale() - 1
+                    if (exponent in -5..5) decimal.toPlainString()
+                    else decimal.scaleByPowerOfTen(-exponent).toPlainString() +
+                        (if (exponent > 0) "e+" else "e") + exponent
                 }
             }
         }

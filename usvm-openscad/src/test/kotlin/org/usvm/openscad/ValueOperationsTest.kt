@@ -96,6 +96,55 @@ class ValueOperationsTest {
     }
 
     @Test
+    fun crossChecksComponentTypesByDimension() {
+        assertEquals(-6.0, op("cross", listOf(true, 2), listOf(3, "x")))
+        val axis = listOf(0, 1, 0)
+        for (x in listOf(Double.NaN, Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY, true, null)) {
+            assertNull(op("cross", listOf(x, 0, 0), axis))
+            assertNull(op("cross", axis, listOf(1, 0, x)))
+        }
+    }
+
+    @Test
+    fun rangeEqualityUsesSequenceLengthButPreservesTheWrittenEnd() {
+        val a = op("range", 1, 1, 3)
+        val b = op("range", 1, 1, 3.1)
+        assertEquals(true, op("==", a, b))
+        assertEquals(true, op("==", listOf(a), listOf(b)))
+        assertEquals(3.1, op("member", b, "end"))
+        assertEquals(false, op("==", a, op("range", 1, 1, 4)))
+        assertEquals(false, op("==", op("range", 1, 1, 1), op("range", 1, 2, 1)))
+        assertEquals(true, op("==", op("range", 2, 1, 1), op("range", 1, -1, 2)))
+        assertEquals(true, op("==", op("range", 1, 0, 2), op("range", 1, 0, 3)))
+        assertEquals(false, op("==", op("range", 1, 0, 1), op("range", 1, 0, 3)))
+        assertEquals(true, op("==", op("range", 1, 1, 4_294_967_295.0), op("range", 1, 1, 1e15)))
+    }
+
+    @Test
+    fun powersOfUnitsAgreeWithNativeSpecialValues() {
+        for (name in listOf("pow", "^")) {
+            assertEquals(1.0, op(name, 1, Double.NaN))
+            assertTrue((op(name, -1, Double.NaN) as Double).isNaN())
+            for (e in listOf(Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)) {
+                assertEquals(1.0, op(name, -1, e))
+                assertEquals(1.0, op(name, 1, e))
+            }
+            assertNull(op(name, 1, null))
+        }
+    }
+
+    @Test
+    fun numberStringsRoundBinaryValuesBeforeChoosingNotation() {
+        for ((x, expected) in listOf(
+            1.234565 to "1.23456", 1.234575 to "1.23457",
+            123456.5 to "123457", -123456.5 to "-123457",
+            1.015625 to "1.01563", 9.999994e-6 to "9.99999e-6",
+            9.999996e-6 to "0.00001", 999999.4 to "999999", 999999.5 to "1e+6",
+            1e-100 to "1e-100", -0.0 to "0"
+        )) assertEquals(expected, op("str", x), x.toString())
+    }
+
+    @Test
     fun vectorsRetainShapeAndUndefAtMissingIndices() {
         assertEquals(listOf(6.0, 8.0), op("+", listOf(1, 2, 3), listOf(5, 6)))
         assertNull(op("index", listOf(1, 2), -1))
