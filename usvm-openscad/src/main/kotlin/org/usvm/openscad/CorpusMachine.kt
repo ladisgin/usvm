@@ -575,10 +575,18 @@ private class Executor(
     ): Action = { state ->
         val active = lift(state, listOf(sequence)) { index < (it.single() as List<*>).size }
         branch(state, active, { live ->
+            val mark = diagrams.nodeCount
+            val fileSlots = live.fileValues.size
             val element = lift(live, listOf(sequence)) { (it.single() as List<*>)[index] }
             live.env = outer + (name to element)
             live.todo.addLast { s ->
-                val next = lift(s, listOf(acc, s.pop())) { Item(it[0] as Item?, it[1]) }
+                // The sequence, prefix and outer bindings all predate this
+                // iteration. Drop the loop variable before reusing its handle.
+                s.env = outer
+                val item = s.pop()
+                val value = if (reclaimCalls && s.fileValues.size == fileSlots)
+                    diagrams.releaseFrame(mark, item) else item
+                val next = lift(s, listOf(acc, value)) { Item(it[0] as Item?, it[1]) }
                 s.todo.addLast(iteration(name, body, sequence, index + 1, next, outer))
             }
             live.todo.addLast(eval(body))
@@ -653,7 +661,7 @@ private class Executor(
             // New file slots persist and may reference local handles. All older
             // slots and caller operands predate mark. Never rewind a closure.
             if (reclaimCalls && it.fileValues.size == fileSlots) {
-                it.stack.addLast(diagrams.releaseScalarFrame(mark, it.pop()))
+                it.stack.addLast(diagrams.releaseFrame(mark, it.pop()))
             }
             it.env = caller
             it.source = oldSource

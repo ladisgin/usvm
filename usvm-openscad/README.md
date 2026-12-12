@@ -463,7 +463,7 @@ pairs and `geometryFallbacks` counts fallback attempts. The geometry evaluation
 budget applies to calls of the native kernel. Cache hits and native replay
 are separate from those counts. The default engine is unchanged.
 
-### Reclaiming temporary nodes on scalar returns
+### Reclaiming temporary nodes across calls and list iterations
 
 For singleton finite inputs, `analyze --reclaim-call-nodes` lets a long
 calculation reuse the decision diagram budget across function calls.
@@ -472,11 +472,16 @@ one choice per input, no continuous domains and machine execution.
 This mode evaluates a fixed input. The step budget still applies to the
 entire run.
 
-At a numeric or Boolean return, the machine can drop nodes interned since
-call entry and re-intern the result. It skips small frames (fewer than 256
-additional nodes), frames that added persistent file slots, and returns
-that could retain local handles such as lists or closures. Arguments
-already evaluated at entry remain live in the caller. `diagramNodes` counts
+On function return or after an ordinary list comprehension body, the
+machine can rewind its diagram to frame entry and re-intern the result.
+Values already live at entry are safe. New results must be numbers,
+Booleans, strings, undef or lists of those values. List inspection stops
+after 65,536 elements across all levels. The machine keeps the frame's
+nodes if inspection is inconclusive, if a file slot was added, or if fewer
+than eight nodes were allocated. Closures can retain local handles, even
+when nested in a list. The accumulator and sequence remain live between
+iterations. C-style loops keep their increment bindings and do not use
+this iteration optimization. `diagramNodes` counts
 retained nodes at exit, `peakDiagramNodes` reports the high-water mark and
 `reclaimedNodes` counts net releases across frames. The latter can exceed
 the node budget, which limits simultaneous nodes.

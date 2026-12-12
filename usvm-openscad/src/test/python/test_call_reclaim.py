@@ -57,6 +57,57 @@ echo(exercise(base));
         self.assertEqual(actual["echoEvents"][0]["arguments"][0]["value"], [7512, 8513, 13489, 7514])
         self.assertGreater(actual["metrics"]["reclaimedNodes"], 0)
 
+    def test_matrix_return_releases_local_values(self):
+        self.source.write_text("""
+base=0;
+function matrix(n)=let(v=max([for(i=[0:127]) n*1000+i]))
+    [[v, true, "left", undef], [n, false, "right", v+1]];
+echo(matrix(base));
+""")
+        reference = self.analyze(0, "observed")["analysis"]
+        actual = self.analyze(0, "observed", "--reclaim-call-nodes")["analysis"]
+        self.assertEqual(actual["echoEvents"], reference["echoEvents"])
+        value = actual["echoEvents"][0]["arguments"][0]["value"]
+        self.assertEqual(value, [[7127, True, "left", None], [7, False, "right", 7128]])
+        self.assertIs(value[0][1], True)
+        self.assertIs(value[1][1], False)
+        self.assertGreater(actual["metrics"]["reclaimedNodes"], 128)
+        self.assertLess(actual["metrics"]["diagramNodes"], reference["metrics"]["diagramNodes"])
+
+    def test_nested_closures_survive_return_and_iteration(self):
+        self.source.write_text("""
+base=0;
+function make(n)=let(v=max([for(i=[0:63]) n*1000+i])) [[n, [function(x) v+x]]];
+function exercise(n)=let(
+    a=[for(j=[0:1]) let(t=max([for(i=[0:31]) n*100+j+i])) make(t)],
+    f=a[0][0][1][0], g=a[1][0][1][0],
+    noise=max([for(i=[0:255]) n*2000+i])
+) [f(1),g(2),noise,f(3)];
+echo(exercise(base));
+""")
+        reference = self.analyze(0, "observed")["analysis"]
+        actual = self.analyze(0, "observed", "--reclaim-call-nodes")["analysis"]
+        self.assertEqual(actual["echoEvents"], reference["echoEvents"])
+        self.assertEqual(actual["echoEvents"][0]["arguments"][0]["value"],
+                         [731064, 732065, 14255, 731066])
+
+    def test_comprehension_reclaims_each_let_without_user_calls(self):
+        self.source.write_text("""
+base=0;
+echo([for(j=[0:31]) let(xs=[for(i=[0:127]) (base+j)*1000+i]) [min(xs),max(xs)]]);
+""")
+        tight = ("--max-nodes", "1500")
+        exhausted = self.analyze(3, "budget_exhausted", *tight)
+        self.assertIn("1500 nodes", exhausted["analysis"]["reason"])
+        reference = self.analyze(0, "observed")["analysis"]
+        actual = self.analyze(0, "observed", *tight, "--reclaim-call-nodes")["analysis"]
+        self.assertEqual(actual["echoEvents"], reference["echoEvents"])
+        self.assertEqual(actual["echoEvents"][0]["arguments"][0]["value"],
+                         [[n * 1000, n * 1000 + 127] for n in range(7, 39)])
+        self.assertEqual(actual["metrics"]["steps"], reference["metrics"]["steps"])
+        self.assertGreater(actual["metrics"]["reclaimedNodes"], 1500)
+        self.assertLessEqual(actual["metrics"]["peakDiagramNodes"], 1500)
+
     def test_rejects_multiple_configurations(self):
         self.source.write_text("base=0; echo(base);")
         report = self.analyze(2, "error", "--reclaim-call-nodes", inputs='{"base":[7,8]}')

@@ -168,7 +168,7 @@ def make_parser():
     analyze.add_argument("--diagnose-use-errors", action="store_true",
                          help="look for assertion failures after syntax errors in used libraries")
     analyze.add_argument("--reclaim-call-nodes", action="store_true",
-                         help="release temporary decision nodes on scalar returns for singleton finite domains")
+                         help="release temporary decision nodes on calls and list iterations for singleton finite domains")
     analyze.add_argument("--observe-echo", action="store_true", help="record ordered echo events for finite inputs")
     analyze.add_argument("--max-echo-records", type=positive_int, help="maximum event/input records (default: 10000)")
     query = analyze.add_mutually_exclusive_group()

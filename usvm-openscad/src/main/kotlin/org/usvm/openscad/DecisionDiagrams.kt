@@ -27,10 +27,12 @@ internal class DecisionDiagrams(domainSizes: List<Int>, private val maxNodes: In
 
     // A single finite model has no branch nodes or suspended sibling states.
     // The caller must also have excluded writes to persistent file slots.
-    fun releaseScalarFrame(mark: Int, result: Int): Int {
-        if (nodeCount - mark < 256) return result
+    fun releaseFrame(mark: Int, result: Int): Int {
+        if (nodeCount - mark < 8) return result
         val leaf = nodes[result] as? Leaf ?: return result
-        if (leaf.value !is Boolean && leaf.value !is Double) return result
+        // Older values cannot refer to this frame. New lists may contain
+        // closures at arbitrary depths, so fail closed on unknown payloads.
+        if (result >= mark && !plainValue(leaf.value)) return result
         check(sizes.all { it == 1 })
         val previous = nodeCount
         while (nodeCount > mark) {
@@ -42,6 +44,26 @@ internal class DecisionDiagrams(domainSizes: List<Int>, private val maxNodes: In
         reclaimedNodes += previous - nodeCount
         return restored
     }
+
+    private fun plainValue(value: Any?): Boolean {
+        if (value !is List<*>) return scalar(value)
+        // Bound the work even on shared sublists with exponential expansion.
+        var remaining = 65536
+        val pending = ArrayDeque<List<*>>()
+        pending.addLast(value)
+        while (pending.isNotEmpty()) {
+            val list = pending.removeLast()
+            if (list.size > remaining) return false
+            remaining -= list.size
+            for (element in list) {
+                if (element is List<*>) pending.addLast(element)
+                else if (!scalar(element)) return false
+            }
+        }
+        return true
+    }
+
+    private fun scalar(value: Any?) = value == null || value is Double || value is Boolean || value is String
 
     init {
         require(sizes.all { it > 0 }) { "A decision-diagram axis needs at least one choice" }

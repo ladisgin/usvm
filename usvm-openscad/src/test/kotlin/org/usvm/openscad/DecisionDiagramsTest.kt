@@ -11,6 +11,26 @@ import kotlin.test.assertTrue
 
 class DecisionDiagramsTest {
     @Test
+    fun frameReclamationRespectsBothInspectionLimits() {
+        for (nodes in listOf(7, 8)) for (elements in listOf(65536, 65537)) {
+            val dd = DecisionDiagrams(emptyList(), maxNodes = 16)
+            val older = dd.constant(true)
+            val mark = dd.nodeCount
+            repeat(nodes - 1) { dd.constant(it.toDouble()) }
+            // Count the outer list entry as well as the nested elements.
+            val matrix = listOf(List(elements - 1) { 0.5 })
+            val result = dd.constant(matrix)
+            val returned = dd.releaseFrame(mark, result)
+            val released = nodes == 8 && elements == 65536
+            assertEquals(if (released) mark else result, returned)
+            assertEquals(if (released) 7L else 0L, dd.reclaimedNodes)
+            assertEquals(true, dd.evaluate(older, intArrayOf()))
+            assertEquals(matrix, dd.evaluate(returned, intArrayOf()))
+            assertEquals(returned, dd.constant(matrix))
+        }
+    }
+
+    @Test
     fun irrelevantAxesDoNotExpandTheDomain() {
         val dd = DecisionDiagrams(List(100) { 2 }, maxNodes = 32)
         val a = dd.variable(4, listOf(true, false))
