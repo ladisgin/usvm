@@ -221,13 +221,13 @@ def _mesh(path):
         count, = struct.unpack_from("<I", header, 80)
         if path.stat().st_size != 84 + count * 50 or not count:
             raise ValueError("Invalid binary STL triangle count")
-        for _ in range(count):
+        for index in range(count):
             xyz = struct.unpack("<12x9f2x", stream.read(50))
             if not all(map(math.isfinite, xyz)):
                 raise ValueError("Nonfinite STL vertex")
             a, b, c = xyz[:3], xyz[3:6], xyz[6:]
             if len({a, b, c}) != 3:
-                raise ValueError("Collapsed STL triangle")
+                raise ValueError(f"Collapsed STL triangle at index {index} (zero-based)")
             triangles.append((a, b, c))
             edges.update(((a, b), (b, c), (c, a)))
     if any(n != 1 or edges[(b, a)] != 1 for (a, b), n in edges.items()):

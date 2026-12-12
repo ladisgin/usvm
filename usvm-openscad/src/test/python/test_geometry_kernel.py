@@ -2,16 +2,36 @@ import json
 import math
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "main/python"))
-from geometry_kernel import _ascii_triangles, _polyhedron_simple, observe, validate_query
+from geometry_kernel import _ascii_triangles, _mesh, _polyhedron_simple, observe, validate_query
 
 
 class GeometryQueryTests(unittest.TestCase):
+    def test_binary_stl_reports_first_collapsed_triangle_in_file_order(self):
+        a, b, c, d = (0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)
+        tetrahedron = [(a, b, c), (a, d, b), (a, c, d), (b, d, c)]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "model.stl"
+
+            def write(faces):
+                records = (struct.pack("<12x9f2x", *x, *y, *z) for x, y, z in faces)
+                path.write_bytes(struct.pack("<80xI", len(faces)) + b"".join(records))
+
+            write(tetrahedron)
+            self.assertEqual(tetrahedron, _mesh(path))
+            for index in (0, 2, 3):
+                with self.subTest(index=index):
+                    write(tetrahedron[:index] + [(a, b, a)] * (4 - index))
+                    with self.assertRaises(ValueError) as error:
+                        _mesh(path)
+                    self.assertEqual(f"Collapsed STL triangle at index {index} (zero-based)", str(error.exception))
+
     def test_ascii_exact_decimals_and_truncated_records(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "model.stl"
