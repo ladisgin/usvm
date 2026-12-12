@@ -33,7 +33,7 @@ private fun inverseAxisRotation(p: Axes, axis: Axes, angle: RealInterval): Axes 
     return List(3) { i -> p[i] * cosine + axis[i] * parallel - perpendicular[i] * sine }
 }
 
-private fun inverseEuler(p: Axes, angles: Axes): Axes {
+internal fun inverseEuler(p: Axes, angles: Axes): Axes {
     val local = p.toMutableList()
     for (i in angles.indices.reversed()) {
         val j = (i + 1) % 3

@@ -149,6 +149,44 @@ polyhedron(points=[[{sign * 1.015625},0,0],[{sign * 1.01563},0,0],[0,1,0],[0,0,1
                 metrics = report["analysis"]["metrics"]
                 self.assertEqual((1, 0), (metrics["analyticalDecisions"], metrics["geometryEvaluations"]))
 
+    def test_hybrid_cylinder_support_preserves_longitudes_and_rotation_order(self):
+        for shape, low, high in (
+            ("rotate([0,0,60]) cylinder(r=2,h=3,$fn=3);",
+             [-2, -1.732051, 0], [1, 1.732051, 3]),
+            ("rotate([12,23,34]) translate([1,-2,1]) cylinder(r=2,h=3,$fn=5);",
+             [0.356889, -2.996169, -0.654571], [4.981107, 0.914453, 3.685261]),
+            ("translate([-3.535533906,0,0]) rotate([0,-45,0]) cylinder(d=10,h=20,center=true);",
+             [-14.142136, -5, -10.606602], [7.071068, 5, 10.606602]),
+        ):
+            with self.subTest(shape=shape):
+                self.model.write_text(shape)
+                query = {"kind": "bounds", "min": low, "max": high, "tolerance": 0.001}
+                self.analyze(0, "no_violation", query, "--geometry-engine", "native")
+                report = self.analyze(0, "no_violation", query, "--geometry-engine", "hybrid")
+                metrics = report["analysis"]["metrics"]
+                self.assertEqual((1, 0), (metrics["analyticalDecisions"], metrics["geometryEvaluations"]))
+
+    def test_hybrid_cylinder_empty_branch_and_nonempty_siblings(self):
+        query = {"kind": "bounds", "min": [None]*3, "max": [0, None, None], "tolerance": 0.2}
+        shape = """
+            angle=0;
+            shift=-abs(10*cos(angle)+20*sin(angle))/2;
+            module wrap(){children();}
+            translate([shift,0,0]) rotate([0,angle,0]) cylinder(d=10,h=20,center=true);
+            translate([shift,0,0]) wrap();
+        """
+        self.model.write_text(shape)
+        args = ("--geometry-engine", "hybrid")
+        report = self.analyze(1, "confirmed", query, *args, "--inputs", '{"angle":[0,-45]}')
+        self.assertEqual({"angle": -45}, report["analysis"]["inputs"])
+        self.assertAlmostEqual(7.071068, report["replay"]["observation"]["max"][0], places=4)
+        metrics = report["analysis"]["metrics"]
+        self.assertEqual((2, 0), (metrics["analyticalDecisions"], metrics["geometryEvaluations"]))
+        for sibling in ("translate([10,0,0]) cube(2);", "translate([10,0,0]) cylinder(h=2,r=1);"):
+            self.model.write_text(shape + sibling)
+            report = self.analyze(1, "confirmed", query, *args)
+            self.assertEqual(1, report["analysis"]["metrics"]["geometryFallbacks"])
+
     def test_hybrid_sphere_replay_and_prism_fallback(self):
         self.model.write_text("r=2; sphere(r=r,$fn=8);")
         query = {"kind": "bounds", "min": [-1.847759]*3, "max": [1.847759]*3, "tolerance": 0.001}

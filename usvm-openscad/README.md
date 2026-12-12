@@ -589,7 +589,17 @@ required for any reported violation. Both hybrid and continuous
 bounds account for the actual longitudes of faceted
 cylinders and the standard OpenSCAD 2021.01 latitude rings of spheres.
 These require fixed integral `$fn` (3–256 for cylinders, 3–64 for spheres)
-and nondegenerate radii. A straight, unscaled `linear_extrude` with explicit
+and nondegenerate radii.
+
+For 2021.01 with CGAL, hybrid bounds can also project a single straight
+cylinder through translations and Euler rotations. This path projects all
+polygon vertices and both end planes, including automatic facet counts
+from `$fa` and `$fs` when `$fn=0`. It allows empty union branches and
+requires 3–256 facets, at most eight transforms, and a combined height,
+radius and translation budget of 64 model units. Near the uncertainty
+margin of 0.0005 model units an undecided comparison uses the kernel.
+
+A straight, unscaled `linear_extrude` with explicit
 height and one `square` also provides all three bounds. These primitives
 use a 0.0005 end-plane guard and a 64-unit extent and translation budget.
 Use named `height=` if a special argument precedes the height or if

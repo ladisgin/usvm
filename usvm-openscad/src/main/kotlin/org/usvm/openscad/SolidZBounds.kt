@@ -283,3 +283,82 @@ internal fun solidAxisBounds(roots: List<BoundsNode>, axis: Int): Pair<RealInter
     val extent = bounds(roots, 0.0, 0)?.get(axis) ?: return null
     return extent.low to extent.high
 }
+
+/** Attained supports of a single, rigidly transformed polygonal cylinder.
+ * Empty unions are neutral, including through transforms. Unknown shapes
+ * and a second solid invalidate the whole proof, never just one branch.
+ * The caller restricts this calculation to finite 2021.01 CGAL queries. */
+internal fun cylinderAxisBounds(roots: List<BoundsNode>, axis: Int): Pair<RealInterval, RealInterval>? {
+    var result: Pair<RealInterval, RealInterval>? = null
+    fun visit(nodes: List<BoundsNode>, direction: List<RealInterval>, offset: RealInterval,
+              travel: Double, transforms: Int): Boolean {
+        if (transforms > 8 || travel > 64) return false
+        for (node in nodes) {
+            val ok = when (node.operator) {
+                "union" -> node.labels.isEmpty() && visit(node.children, direction, offset, travel, transforms)
+                "rotate" -> {
+                    val angle = geometryArguments(node.labels, node.values, listOf("a"))["a"]
+                    val a = triple(angle) ?: return false
+                    if (a.any { it.magnitude() > 360 }) return false
+                    visit(node.children, inverseEuler(direction, a), offset, travel, transforms + 1)
+                }
+                "translate" -> {
+                    val shift = triple(geometryArguments(node.labels, node.values, listOf("v"))["v"]) ?: return false
+                    val moved = travel + shift.sumOf { it.magnitude() }
+                    if (moved > 64) return false
+                    val projection = shift.indices.fold(offset) { acc, i -> acc + direction[i] * shift[i] }
+                    visit(node.children, direction, projection, moved, transforms + 1)
+                }
+                "cylinder" -> {
+                    if (result != null || node.children.isNotEmpty()) return false
+                    result = projectedCylinder(node, direction, offset, travel) ?: return false
+                    true
+                }
+                else -> false
+            }
+            if (!ok) return false
+        }
+        return true
+    }
+    val direction = List(3) { if (it == axis) RealInterval(1.0, 1.0) else origin }
+    return if (visit(roots, direction, origin, 0.0, 0)) result else null
+}
+
+private fun projectedCylinder(node: BoundsNode, direction: List<RealInterval>, offset: RealInterval,
+                              travel: Double): Pair<RealInterval, RealInterval>? {
+    val args = geometryArguments(node.labels, node.values, listOf("h", "r1", "r2", "center"),
+        setOf("r", "d", "\$fn", "\$fa", "\$fs"))
+    if ("r1" in args || "r2" in args || ("d" in args && "r" in args) || !validResolution(args)) return null
+    fun number(key: String, default: Double) = (args.getOrDefault(key, default) as? Number)?.toDouble()
+    val h = number("h", 1.0) ?: return null
+    val r = if ("d" in args) (number("d", 2.0) ?: return null) / 2 else number("r", 1.0) ?: return null
+    if (h !in 0.03125..64.0 || r !in 0.03125..64.0 || h + r + travel > 64) return null
+    val centered = args.getOrDefault("center", false) as? Boolean ?: return null
+    val fn = number("\$fn", 0.0) ?: return null
+    // Calc::get_fragments_from_r (2021.01). Only integral explicit
+    // counts are accepted. The automatic case uses the same binary64
+    // operations and order as Calc, with no clamped or tiny dimensions.
+    val n = if (fn == 0.0) {
+        val fa = number("\$fa", 12.0) ?: return null
+        val fs = number("\$fs", 2.0) ?: return null
+        kotlin.math.ceil(maxOf(5.0, minOf(360.0 / fa, r * 2 * Math.PI / fs)))
+    } else fn
+    if (n !in 3.0..256.0 || n != Math.rint(n) || r <= n * 0.03125) return null
+
+    // The prism is the Cartesian product of the regular n-gon and its
+    // height interval. Project both independently. Using the full circle
+    // instead of the longitudes would overestimate oblique or odd facets.
+    val (x, y, z) = direction
+    val radius = RealInterval(r, r)
+    val rim = List(n.toInt()) { j ->
+        val degrees = 360.0 * j / n
+        val angle = RealInterval(degrees, degrees)
+        radius * (x * angle.cosDegrees() + y * angle.sinDegrees())
+    }
+    val dz = z * RealInterval(h, h)
+    val caps = if (centered) listOf(-dz * half, dz * half) else listOf(origin, dz)
+    fun minimum(v: List<RealInterval>) = RealInterval(v.minOf { it.lower }, v.minOf { it.upper })
+    fun maximum(v: List<RealInterval>) = RealInterval(v.maxOf { it.lower }, v.maxOf { it.upper })
+    val shift = offset + planeSlack
+    return minimum(rim) + minimum(caps) + shift to maximum(rim) + maximum(caps) + shift
+}

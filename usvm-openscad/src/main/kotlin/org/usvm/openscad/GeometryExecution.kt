@@ -428,6 +428,8 @@ internal class GeometryExecution(
                         is IntervalGeometryCheck.AxisBounds -> check.check(extrema.getOrPut(check.axis) {
                             boundsChecks++
                             val solid = solidAxisBounds(roots, check.axis)
+                                ?: if (hybrid && (System.getenv("USVM_OPENSCAD_STANDARD") ?: "2021.01") == "2021.01")
+                                    cylinderAxisBounds(roots, check.axis) else null
                             solid ?: (if (check.axis == 2) symbolicZBounds(roots) else null)
                                 ?: run {
                                     onUnresolvedZ?.let { capture -> idealCsgZObservation(roots, check)?.let(capture) }
