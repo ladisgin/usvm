@@ -155,6 +155,24 @@ location, and quiet replay must reproduce the assertion. This establishes
 co-occurrence, not which declarations the missing file should contain.
 A missing main-unit dependency or missing `include` remains fatal.
 
+### Tail calls through identifiers
+
+For OpenSCAD 2021.01 a tail call through the identifier used to enter a
+function repeats that function even if a local binding now shadows its name.
+For example, `f=let(f=function(n)2) function(n)n==0?1:f(n-1); g=f;`
+gives `[1,2]` for `[f(1),g(1)]`. Both 2026 profiles resolve the inner
+function again and give `[2,2]`. The compiler keeps both targets for a
+legacy closure whose invocation name is only known on the current path.
+
+Repeated calls evaluate actuals in the old frame and cache omitted defaults
+per tail site and execution path. Cached handles stay live across frame
+reclamation. If an unspecified argument order could initialize a nonconstant
+cached default, the analysis reports `unsupported` on that path. The
+instruction budget still applies to each iteration. A single legacy call can
+repeat at most one million times even with a larger instruction budget.
+This name rule covers identifier calls. Calls through expressions such as
+an indexed function value use ordinary dispatch.
+
 ### Counting inputs that reach an assertion
 
 ```sh

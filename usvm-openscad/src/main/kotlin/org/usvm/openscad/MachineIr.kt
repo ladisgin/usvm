@@ -133,6 +133,7 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
     }
 
     val pending = ArrayDeque<Pair<JsonElement, String>>()
+    val tailSites = mutableMapOf<String, List<String>>()
     pending.addLast(requireNotNull(program["goal"]) { "Missing goal" } to "goal")
     val expressions = program["expressions"]?.let { array(it, "expressions") } ?: JsonArray()
     expressions.forEachIndexed { i, expr -> pending.addLast(expr to "expressions[$i]") }
@@ -144,6 +145,7 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
             fn["display"]?.let {
                 require(it.isJsonPrimitive && it.asJsonPrimitive.isString) { "$path: invalid function display" }
             }
+            fn["legacyName"]?.let { name(it, "$path.legacyName") }
             fn["sourceFunction"]?.let {
                 require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "$path: expected function flag" }
             }
@@ -208,12 +210,28 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
             "for" -> { arity(3); name(node[1], path); child(2); child(3) }
             "vec" -> for (i in 1 until node.size()) child(i)
             "closure" -> { arity(1); name(node[1], path) }
-            "call", "invoke", "let", "file", "echo" -> {
-                arity(if (tag == "echo") 3 else 2)
-                val isCall = tag == "call" || tag == "invoke" || tag == "echo"
+            "call", "invoke", "let", "file", "echo", "legacy_tail", "legacy_frame" -> {
+                when (tag) {
+                    "legacy_tail" -> arity(5)
+                    "echo" -> arity(3)
+                    "invoke" -> arity(2, 3)
+                    else -> arity(2)
+                }
+                val isCall = tag != "let" && tag != "file" && tag != "legacy_frame"
                 when (tag) {
                     "call" -> name(node[1], path)
-                    "invoke" -> child(1)
+                    "invoke" -> {
+                        child(1)
+                        if (node.size() == 4) name(node[3], path)
+                    }
+                    "legacy_tail" -> {
+                        name(node[1], path)
+                        child(3)
+                        require(node[4].isJsonPrimitive && node[4].asJsonPrimitive.isNumber &&
+                            node[4].asString.toIntOrNull() in 0..array(node[2], path).size()) {
+                            "$path: invalid number of cached defaults"
+                        }
+                    }
                     "echo" -> {
                         require(program["observeEcho"]?.asBoolean == true) { "$path: echo requires observeEcho" }
                         obj(node[1], "$path.source")
@@ -225,8 +243,13 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
                 for ((i, entry) in entries.withIndex()) {
                     val pair = array(entry, "$path.$tag[$i]")
                     require(pair.size() == 2) { "$path.$tag[$i]: expected a name and expression" }
-                    if (!isCall || !pair[0].isJsonNull) name(pair[0], path)
+                    if (!isCall || tag == "legacy_tail" || !pair[0].isJsonNull) name(pair[0], path)
                     pending.addLast(pair[1] to "$path.$tag[$i]")
+                }
+                if (tag == "legacy_tail") {
+                    val key = name(node[5], path)
+                    val defaults = entries.take(node[4].asInt).map { it.asJsonArray[0].asString }
+                    require(tailSites.getOrPut(key) { defaults } == defaults) { "$path: inconsistent tail defaults" }
                 }
             }
             "op" -> {

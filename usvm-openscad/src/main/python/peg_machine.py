@@ -1128,6 +1128,9 @@ class SourceMachine:
         self.initializing = set()
         self.global_lambdas = {}
         self.pending_lambdas = {}
+        self.tail_keys = {}
+        self.order_guards = []
+        self.has_variable_tail_default = False
         self.expressions = []
         self.local_declarations = {}
         self.serial = 0
@@ -1137,8 +1140,6 @@ class SourceMachine:
         return f"#src{self.serial}:{name}"
 
     def binding_effects(self, params, caller, target):
-        if not self.observe_echo:
-            return False
         return (any(may_observe(p.default) for p in params)
                 or (caller is not target and any(may_observe(self.project.node(span).expr)
                                                   for span in target.globals.values())))
@@ -1193,10 +1194,18 @@ class SourceMachine:
             if index == 1:
                 label, first = args[0]
                 args = [[label, ["let", [[name, value]], first]], args[1]]
-        if not self.observe_echo or (not other_bindings and sum(not pure_value(v) for _, v in args) < 2):
+        return self.guard_order(args, other_bindings)
+
+    def guard_order(self, args, other_bindings=False):
+        if not other_bindings and sum(not pure_value(v) for _, v in args) < 2:
             return args
-        return [[label, value if pure_value(value) else
-                 ["let", [["$#echoBindingOrder", lit(True)]], value]] for label, value in args]
+        guarded = []
+        for label, value in args:
+            if not pure_value(value):
+                value = ["let", [["$#echoBindingOrder", lit(True)]], value]
+                self.order_guards.append(value)
+            guarded.append([label, value])
+        return guarded
 
     def share_argument(self, value):
         # The closure and named fallback consume the same syntax in the caller.
@@ -1364,7 +1373,9 @@ class SourceMachine:
                 entry["body"] = ["let", [[slot, ["var", "#children"]]], body]
             else:
                 entry["sourceFunction"] = True
-                entry["body"] = compiler.expr(node.expr, env)
+                entry["body"] = compiler.function_body(node.expr, env, node.parameters, name)
+                if not modern_standard():
+                    entry["legacyName"] = name
         return self.functions
 
 
@@ -1383,6 +1394,7 @@ class SourceCompiler(Compiler):
         self.machine = machine
         self.scope = scope
         self.closure_depth = 0
+        self.tail_sites = {}
         self.child_list = None
         self.local_symbols = {}
         if enabled("roof"):
@@ -1393,6 +1405,96 @@ class SourceCompiler(Compiler):
 
     def fresh(self, name):
         return self.machine.fresh(name)
+
+    def function_body(self, node, env, parameters, name=None):
+        # In 2021 evaluate_function unwraps only these source constructs.
+        # An IR conditional introduced by lowering an operator is not enough
+        # to make one of its arguments a tail call.
+        sites = []
+        if not modern_standard():
+            pending = [node]
+            while pending:
+                current = pending.pop()
+                kind = type(current).__name__
+                if kind == "TernaryOp":
+                    pending.extend([current.true_expr, current.false_expr])
+                elif kind in ("LetOp", "AssertOp", "EchoOp"):
+                    pending.append(current.body)
+                elif kind == "CommentedExpr":
+                    pending.append(current.expr)
+                elif (kind == "PrimaryCall" and type(current.left).__name__ == "Identifier"
+                      and (name is None or name == current.left.name)):
+                    sites.append(current)
+                    self.tail_sites[id(current)] = parameters
+        if not sites:
+            return self.expr(node, env)
+        # The legacy loop updates one parameter frame. A closure made during
+        # an iteration can observe a later write, whereas nested lets are fresh.
+        declared = {p.name.name for p in parameters}
+        captured = set(closure_identifiers([node, *[p.default for p in parameters]]))
+        slots = {p.name.name: ["var", p.name.name] for p in parameters
+                 if p.name.name in captured and not p.name.name.startswith("$")}
+        # A named actual may introduce a new lexical name even when it was
+        # not a formal. Its initial value comes from the enclosing scope.
+        for site in sites:
+            for arg in site.arguments:
+                if hasattr(arg, "name"):
+                    label = arg.name.name
+                    if not label.startswith("$") and label not in declared and label not in slots:
+                        slots[label] = self.expr(arg.name, env)
+        if not slots:
+            return self.expr(node, env)
+        local = env | {key: ["var", key] for key in slots}
+        return ["legacy_frame", [[k, v] for k, v in slots.items()], self.expr(node, local)]
+
+    def legacy_tail(self, node, env, args, params):
+        # The name of a lambda depends on the call site, so keep both
+        # alternatives. Sharing IR does not evaluate the operands.
+        name = node.left.name
+        args = [[label, self.machine.share_argument(value)] for label, value in args]
+        ordinary = self.identifier_call(node, env, args)
+        positional = iter(param.name.name for param in params)
+        supplied = {}
+        for label, value in args:
+            label = label if label is not None else next(positional, None)
+            if label is not None:
+                supplied[label] = value
+        defaults = []
+        for param in params:
+            formal = param.name.name
+            if formal not in supplied:
+                default = self.expr(param.default, env) if param.default is not None else lit(None)
+                defaults.append([formal, default])
+        # The 2021 tail loop evaluates all actuals in the old frame before
+        # installing any, including specials. Do not reuse normal binding order.
+        actuals = [[k, v] for k, v in supplied.items()]
+        actuals = self.machine.guard_order(actuals)
+        # Several argument specializations may lower the same source call.
+        # The native default cache belongs to the AST, not the specialization.
+        location = (self.scope, self.span.origin, self.span.expansion, self.span.start, node.position.start_offset)
+        site = self.machine.tail_keys.setdefault(location, str(len(self.machine.tail_keys)))
+        if any(value[0] != "lit" for _, value in defaults):
+            self.machine.has_variable_tail_default = True
+        return ["legacy_tail", name, defaults + actuals, ordinary, len(defaults), site]
+
+    def identifier_call(self, n, env, args):
+        name = n.left.name
+        if name in env and isinstance(env[name], tuple):
+            return self.named_call(n, env, args)
+        if name.startswith("$"):
+            value = ["dynamic", name]
+            invoke = lit(None)  # OpenSCAD forbids calls through special variables.
+        elif name in env or name in self.scope.globals or name in self.machine.overrides:
+            value = env[name] if name in env else ["var", self.scope.global_key(name)]
+            if (name in BUILTINS or ("function", name) in self.local_symbols
+                    or self.scope.resolve("function", name) is not None):
+                args = [[label, self.machine.share_argument(expr)] for label, expr in args]
+            invoke = ["invoke", value, self.machine.binding_arguments(args)]
+            if not modern_standard():
+                invoke.append(name)
+        else:
+            return self.named_call(n, env, args)
+        return ["if", ["op", "is_function", value], invoke, self.named_call(n, env, args)]
 
     def expr(self, n, env):
         kind = type(n).__name__
@@ -1415,22 +1517,11 @@ class SourceCompiler(Compiler):
             return ["invoke", self.expr(n.left, env), self.machine.binding_arguments(
                 self.arguments(n.arguments, env))]
         if kind == "PrimaryCall":
-            name = n.left.name
             args = self.arguments(n.arguments, env)
-            if name in env and isinstance(env[name], tuple):
-                return self.named_call(n, env, args)
-            if name.startswith("$"):
-                value = ["dynamic", name]
-                invoke = lit(None)  # OpenSCAD forbids calls through special variables.
-            elif name in env or name in self.scope.globals or name in self.machine.overrides:
-                value = env[name] if name in env else ["var", self.scope.global_key(name)]
-                if (name in BUILTINS or ("function", name) in self.local_symbols
-                        or self.scope.resolve("function", name) is not None):
-                    args = [[label, self.machine.share_argument(expr)] for label, expr in args]
-                invoke = ["invoke", value, self.machine.binding_arguments(args)]
-            else:
-                return self.named_call(n, env, args)
-            return ["if", ["op", "is_function", value], invoke, self.named_call(n, env, args)]
+            params = self.tail_sites.get(id(n))
+            if params is not None:
+                return self.legacy_tail(n, env, args, params)
+            return self.identifier_call(n, env, args)
         if kind == "EchoOp":
             return self.echo(n, env, self.expr(n.body, env))
         if kind == "CommentedExpr":
@@ -1576,7 +1667,7 @@ class SourceCompiler(Compiler):
             name = param.name.name
             params.append([name, self.expr(param.default, env) if param.default is not None else None])
             local[name] = ["var", name]
-        self.machine.functions[key] = {"params": params, "body": self.expr(node.body, local),
+        self.machine.functions[key] = {"params": params, "body": self.function_body(node.body, local, node.parameters),
                                        "source": self.span.position(node)}
         from scad_function import function_text
         display = function_text(node, BINARY, string_value, modern_standard())
@@ -2184,6 +2275,11 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
     defaults = SourceCompiler.CONFIG_DEFAULTS | {"$preview": preview}
     config = [["$#moduleStack", lit([])], *[[key, lit(value)] for key, value in defaults.items()]]
     program = {"inputs": domains, "functions": machine.definitions(), "goal": ["let", config, goal]}
+    # Only after lowering all reachable functions do we know whether argument
+    # order can be observed through a default cache in another function.
+    if not observe_echo and not machine.has_variable_tail_default:
+        for guard in machine.order_guards:
+            guard[:] = guard[2]
     if project.syntax_errors or project.missing_use:
         program["useDiagnostics"] = {
             "syntaxErrors": [{"origin": str(path), "line": line} for path, line in sorted(project.syntax_errors)],

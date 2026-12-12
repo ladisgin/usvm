@@ -132,6 +132,17 @@ internal class FunctionValue(
 private class FileCell
 private typealias Action = (MachineState) -> Unit
 
+private data class TailFrame(
+    val mark: Int,
+    val lookup: String?,
+    val body: JsonElement,
+    val lexical: Environment,
+    val source: JsonElement?,
+    val specialBindings: Set<String> = emptySet(),
+    val cells: Map<String, SymbolicValue> = emptyMap(),
+    val repetitions: Int = 0,
+)
+
 /** Values and pending actions are immutable across forks. Each fork owns its stacks and refers to a distinct symbolic path condition. */
 private class MachineState(
     var path: Int,
@@ -142,8 +153,12 @@ private class MachineState(
     var source: JsonElement? = null,
     var orderFacts: OrderFacts = OrderFacts(),
     val fileValues: MutableMap<Int, SymbolicValue> = mutableMapOf(),
+    var tailDefaults: Map<String, List<SymbolicValue>>? = null,
 ) {
-    fun fork(mask: Int) = MachineState(mask, env, ArrayDeque(todo), ArrayDeque(stack), depth, source, orderFacts, fileValues.toMutableMap())
+    fun fork(mask: Int) = MachineState(
+        mask, env, ArrayDeque(todo), ArrayDeque(stack), depth, source, orderFacts, fileValues.toMutableMap(),
+        tailDefaults,
+    )
     fun pop(): SymbolicValue = stack.removeLast()
     fun pop(count: Int): List<SymbolicValue> = List(count) { pop() }.asReversed()
 }
@@ -528,7 +543,7 @@ private class Executor(
         }
     }
 
-    private fun eval(expr: JsonElement, terminal: Boolean = false, tailFrame: Int? = null): Action = { state ->
+    private fun eval(expr: JsonElement, terminal: Boolean = false, tailFrame: TailFrame? = null): Action = { state ->
         val node = expr.asJsonArray
         when (val tag = node[0].text()) {
             "expr_ref" -> state.todo.addLast(eval(expressions[node[1].asInt], terminal, tailFrame))
@@ -595,7 +610,11 @@ private class Executor(
                     state.env = outer.extend { putAll(slots) }
                 }
                 state.todo.addLast { it.env = outer }
-                state.todo.addLast(eval(node[2], terminal, tailFrame))
+                val innerFrame = if (tailFrame?.lookup == null) tailFrame else {
+                    val specials = bindings.map { it[0].text() }.filter { it.startsWith('$') && !it.startsWith("$#") }
+                    if (specials.isEmpty()) tailFrame else tailFrame.copy(specialBindings = tailFrame.specialBindings + specials)
+                }
+                state.todo.addLast(eval(node[2], terminal, innerFrame))
                 for (binding in bindings.asReversed()) {
                     val name = binding[0].text()
                     val cell = slots[name]
@@ -614,14 +633,34 @@ private class Executor(
                 val closure = FunctionValue(key, state.env, method, display = definition?.get("display")?.text())
                 state.stack.addLast(diagrams.constant(closure))
             }
+            "legacy_frame" -> {
+                val bindings = node[1].asJsonArray.map { it.asJsonArray }
+                state.todo.addLast { live ->
+                    val values = live.pop(bindings.size)
+                    val cells = bindings.mapIndexed { index, binding ->
+                        val cell = diagrams.constant(FileCell())
+                        live.fileValues[cell] = values[index]
+                        binding[0].text() to cell
+                    }.toMap()
+                    live.env = live.env.extend { putAll(cells) }
+                    val frame = tailFrame?.copy(body = node[2], lexical = live.env, cells = cells)
+                    live.todo.addLast(eval(node[2], tailFrame = frame))
+                }
+                for (binding in bindings.asReversed()) state.todo.addLast(eval(binding[1]))
+            }
+            "legacy_tail" -> {
+                if (tailFrame?.lookup == node[1].text()) {
+                    repeatLegacy(state, node, requireNotNull(tailFrame))
+                } else state.todo.addLast(eval(node[3], terminal, tailFrame))
+            }
             "invoke" -> {
                 val args = node[2].asJsonArray.map { it.asJsonArray }
-                state.todo.addLast { s -> s.todo.addLast(invokeClosure(s.pop(), args)) }
+                state.todo.addLast { s -> s.todo.addLast(invokeClosure(s.pop(), args, node.getOrNull(3)?.text())) }
                 state.todo.addLast(eval(node[1]))
             }
             "call" -> {
                 val args = node[2].asJsonArray.map { it.asJsonArray }
-                state.todo.addLast { call(it, node[1].text(), args.map { a -> if (a[0].isJsonNull) null else a[0].text() }, tailFrame = tailFrame) }
+                state.todo.addLast { call(it, node[1].text(), args.map { a -> if (a[0].isJsonNull) null else a[0].text() }, tailFrame = tailFrame?.mark) }
                 for (arg in args.asReversed()) state.todo.addLast(eval(arg[1]))
             }
             "cfor" -> {
@@ -819,7 +858,7 @@ private class Executor(
                 // iteration. Drop the loop variable before reusing its handle.
                 s.env = outer
                 val item = s.pop()
-                val value = if (reclaimCalls && s.fileValues.size == fileSlots)
+                val value = if (reclaimCalls && s.fileValues.size == fileSlots && s.tailDefaults == null)
                     diagrams.releaseFrame(mark, item) else item
                 val next = lift(s, listOf(acc, value)) { Item(it[0] as Item?, it[1]) }
                 s.todo.addLast(iteration(name, body, sequence, index + 1, next, outer))
@@ -831,7 +870,57 @@ private class Executor(
         })
     }
 
-    private fun invokeClosure(target: SymbolicValue, args: List<JsonArray>): Action = { state ->
+    // OpenSCAD 2021 repeats the current function on a tail call through
+    // the same identifier, even if a local has since shadowed that name.
+    // Its omitted defaults are evaluated once per call site and concrete run.
+    private fun repeatLegacy(state: MachineState, node: JsonArray, frame: TailFrame) {
+        val args = node[2].asJsonArray.map { it.asJsonArray }
+        val count = node[4].asInt
+        val site = node[5].text()
+        val cached = state.tailDefaults?.get(site)
+        // An unordered argument group or an effectful ordinary default may
+        // initialize this site first. Do not certify a guessed evaluation order.
+        if (cached == null && "$#echoBindingOrder" in state.env &&
+            args.take(count).any { it[1].asJsonArray[0].text() != "lit" }) {
+            return stop(state, "Tail default depends on argument evaluation order")
+        }
+        state.todo.addLast resume@{ live ->
+            // evaluate_function checks its per-activation counter after actuals.
+            if (frame.repetitions >= 1_000_000) {
+                return@resume stop(live, "OpenSCAD 2021 tail recursion limit exceeded", "budget_exhausted")
+            }
+            val values = live.pop(args.size)
+            val current = live.env
+            live.env = frame.lexical.extend {
+                // Transfer dynamic variables, but leave internal lexical cells
+                // in the defining activation. The inner let wins over an actual.
+                for ((name, value) in current) if (name.startsWith('$') && !name.startsWith("$#")) put(name, value)
+                for ((i, arg) in args.withIndex()) {
+                    val name = arg[0].text()
+                    val cell = frame.cells[name]
+                    if (cell != null) live.fileValues[cell] = values[i]
+                    else if (name !in frame.specialBindings) put(name, values[i])
+                }
+            }
+            live.source = frame.source
+            while (live.todo.size > frame.mark) live.todo.removeLast()
+            val next = frame.copy(specialBindings = emptySet(), repetitions = frame.repetitions + 1)
+            live.todo.addLast(eval(frame.body, tailFrame = next))
+        }
+        for (i in args.lastIndex downTo count) state.todo.addLast(eval(args[i][1]))
+        if (cached != null) {
+            state.stack.addAll(cached)
+        } else if (count > 0) {
+            state.todo.addLast { live ->
+                val defaults = live.pop(count)
+                live.tailDefaults = live.tailDefaults.orEmpty() + (site to defaults)
+                live.stack.addAll(defaults)
+            }
+            for (i in count - 1 downTo 0) state.todo.addLast(eval(args[i][1]))
+        }
+    }
+
+    private fun invokeClosure(target: SymbolicValue, args: List<JsonArray>, lookup: String?): Action = { state ->
         val representative = diagrams.evaluate(target, requireNotNull(diagrams.witness(state.path)))
         val matches = lift(state, listOf(target)) { it.single() == representative }
         branch(state, matches, { live ->
@@ -856,21 +945,21 @@ private class Executor(
                 live.todo.addLast {
                     call(it, representative.key, labels,
                         representative.captured.bind(representative.key, diagrams.constant(representative)),
-                        representative.receiver)
+                        representative.receiver, lookup = lookup)
                 }
-                if (echoEvents != null && fn?.get("effectfulDefaults")?.asBoolean == true) {
+                if (fn?.get("effectfulDefaults")?.asBoolean == true && actuals.isNotEmpty()) {
                     val outer = live.env
                     live.env = outer.bind("$#echoBindingOrder", diagrams.constant(true))
                     live.todo.addLast { it.env = outer }
                 }
                 for (arg in actuals.asReversed()) live.todo.addLast(eval(arg[1]))
             } else stop(live, "Invocation of a value without a function body")
-        }, { other -> other.todo.addLast(invokeClosure(target, args)) })
+        }, { other -> other.todo.addLast(invokeClosure(target, args, lookup)) })
     }
 
     private fun call(
         state: MachineState, name: String, names: List<String?>, captures: Environment = emptyMap(),
-        receiver: ScadObject? = null, tailFrame: Int? = null,
+        receiver: ScadObject? = null, tailFrame: Int? = null, lookup: String? = null,
     ) {
         val fn = functions[name]?.asJsonObject
         if (fn == null) return stop(state, "Unresolved call: $name")
@@ -930,7 +1019,7 @@ private class Executor(
             state.todo.addLast {
                 // New file slots persist and may reference local handles. All older
                 // slots and caller operands predate mark. Never rewind a closure.
-                if (reclaimCalls && it.fileValues.size == fileSlots) {
+                if (reclaimCalls && it.fileValues.size == fileSlots && it.tailDefaults == null) {
                     it.stack.addLast(diagrams.releaseFrame(mark, it.pop()))
                 }
                 it.env = caller
@@ -938,7 +1027,14 @@ private class Executor(
                 it.depth--
             }
         }
-        state.todo.addLast(eval(fn["body"], tailFrame = if (function) state.todo.size else null))
+        val frame = if (function || lookup != null) {
+            val identifier = fn["legacyName"]?.text() ?: lookup
+            // Additional named actuals of the original call remain visible
+            // across repetitions even when the tail site omits them.
+            val lexical = if (identifier == null) state.env else state.env.extend { putAll(supplied) }
+            TailFrame(state.todo.size, identifier, fn["body"], lexical, state.source)
+        } else null
+        state.todo.addLast(eval(fn["body"], tailFrame = frame))
         // Only 2021 evaluates overridden defaults and exposes special defaults
         // while evaluating the remaining ones. In 2026 defaults see the definition scope.
         state.todo.addLast { s ->
