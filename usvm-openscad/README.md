@@ -501,3 +501,13 @@ hash maps to share unchanged entries between lexical scopes, call frames
 and forked states. This is useful for long computations with many bindings.
 Both modes assemble each group of call bindings in one pass. The flag
 preserves default evaluation, closure capture and instruction accounting.
+
+### Finding a witness on a small branch
+
+`analyze --small-branch-first` (IR `"smallBranchFirst": true`) explores the
+smaller set of input assignments first at each finite fork. Ties retain
+the default false-first DFS order. Both paths remain scheduled. Counting
+assignments costs time and a failing input can be on the larger path.
+This option can change the first witness, including whether native replay
+confirms it. An unsuccessful replay still returns `unconfirmed`. Use
+finite machine queries without echo observation.

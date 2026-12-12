@@ -173,6 +173,8 @@ def make_parser():
                          help="release temporary decision nodes on calls and list iterations for singleton finite domains")
     analyze.add_argument("--share-bindings", action="store_true",
                          help="share immutable environment entries across bindings and calls")
+    analyze.add_argument("--small-branch-first", action="store_true",
+                         help="visit the smaller finite branch first (can change the first witness)")
     analyze.add_argument("--observe-echo", action="store_true", help="record ordered echo events for finite inputs")
     analyze.add_argument("--max-echo-records", type=positive_int, help="maximum event/input records (default: 10000)")
     query = analyze.add_mutually_exclusive_group()
@@ -367,6 +369,8 @@ def execute(args):
         raise InputError("--reclaim-call-nodes requires singleton finite inputs and machine execution")
     if args.share_bindings and args.geometry_engine == "native":
         raise InputError("--share-bindings requires machine execution")
+    if args.small_branch_first and (continuous or args.geometry_engine == "native" or args.observe_echo):
+        raise InputError("--small-branch-first requires finite machine execution without echo observation")
     if args.max_echo_records and not args.observe_echo:
         raise InputError("--max-echo-records requires --observe-echo")
     if args.observe_echo and (continuous or args.geometry_engine == "native"):
@@ -444,6 +448,8 @@ def execute(args):
             program["intervalTraceLimit"] = args.interval_trace
     if args.share_bindings:
         program["shareBindings"] = True
+    if args.small_branch_first:
+        program["smallBranchFirst"] = True
     if args.reclaim_call_nodes:
         program["reclaimCallNodes"] = True
     program["limits"] = {key: value for key, value in (("maxSteps", args.max_steps),

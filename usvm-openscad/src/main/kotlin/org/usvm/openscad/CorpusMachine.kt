@@ -165,6 +165,7 @@ private class Executor(
             ?: throw IllegalArgumentException("Expected a positive integer for limits.$key")
     }
     private val reclaimCalls = program["reclaimCallNodes"]?.asBoolean == true
+    private val smallBranchFirst = program["smallBranchFirst"]?.asBoolean == true
     private val maxNodes = limit("maxNodes", 150_000)
     private val maxSteps = stepBudget ?: limit("maxSteps", 1_000_000)
     private val maxCallDepth = limit("maxCallDepth", 128)
@@ -388,9 +389,14 @@ private class Executor(
             state.todo.addLast(if (truePath == state.path) yes else no)
         } else {
             val falsePath = diagrams.and(state.path, diagrams.negate(truePath))
-            alternative = state.fork(falsePath).also { it.todo.addLast(no) }
-            state.path = truePath
-            state.todo.addLast(yes)
+            // DFS visits the newly pushed alternative first. Keep the original
+            // false-first order on ties and retain the other path for backtracking.
+            val visitTrue = smallBranchFirst && diagrams.cardinality(truePath) < diagrams.cardinality(falsePath)
+            alternative = state.fork(if (visitTrue) truePath else falsePath).also {
+                it.todo.addLast(if (visitTrue) yes else no)
+            }
+            state.path = if (visitTrue) falsePath else truePath
+            state.todo.addLast(if (visitTrue) no else yes)
             forks++
         }
     }

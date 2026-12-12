@@ -73,6 +73,12 @@ internal fun validateMachineIr(program: JsonObject) {
         require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "observeEcho: expected a Boolean" }
         require(!it.asBoolean || !program.has("continuousInputs")) { "observeEcho requires finite inputs" }
     }
+    program["smallBranchFirst"]?.let {
+        require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "smallBranchFirst: expected a Boolean" }
+        require(!it.asBoolean || !program.has("continuousInputs") && program["observeEcho"]?.asBoolean != true) {
+            "smallBranchFirst requires finite inputs without echo observation"
+        }
+    }
     program["observation"]?.let {
         require(name(it, "observation") in setOf("polyhedron_faces", "csg_complexity")) { "Unknown machine observation" }
         require(!program.has("continuousInputs") && inputs.entrySet().all { (_, values) -> values.asJsonArray.size() == 1 }) {
