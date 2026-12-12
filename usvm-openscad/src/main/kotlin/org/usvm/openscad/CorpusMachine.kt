@@ -152,6 +152,7 @@ private class Executor(
         return value.asString.toIntOrNull()?.takeIf { it > 0 }
             ?: throw IllegalArgumentException("Expected a positive integer for limits.$key")
     }
+    private val reclaimCalls = program["reclaimCallNodes"]?.asBoolean == true
     private val maxNodes = limit("maxNodes", 150_000)
     private val maxSteps = stepBudget ?: limit("maxSteps", 1_000_000)
     private val maxCallDepth = limit("maxCallDepth", 128)
@@ -322,6 +323,10 @@ private class Executor(
             addProperty("completedModels", completed)
             addProperty("domainModels", axes.fold(BigInteger.ONE) { n, axis -> n * axis.choices.size().toBigInteger() })
             addProperty("diagramNodes", if (::diagrams.isInitialized) diagrams.nodeCount else 0)
+            if (reclaimCalls && ::diagrams.isInitialized) {
+                addProperty("reclaimedNodes", diagrams.reclaimedNodes)
+                addProperty("peakDiagramNodes", diagrams.peakNodeCount)
+            }
             addProperty("maxCallDepth", depthReached)
         })
     }
@@ -642,7 +647,14 @@ private class Executor(
         state.source = fn["source"] ?: oldSource
         state.depth++
         depthReached = maxOf(depthReached, state.depth)
+        val mark = diagrams.nodeCount
+        val fileSlots = state.fileValues.size
         state.todo.addLast {
+            // New file slots persist and may reference local handles. All older
+            // slots and caller operands predate mark. Never rewind a closure.
+            if (reclaimCalls && it.fileValues.size == fileSlots) {
+                it.stack.addLast(diagrams.releaseScalarFrame(mark, it.pop()))
+            }
             it.env = caller
             it.source = oldSource
             it.depth--

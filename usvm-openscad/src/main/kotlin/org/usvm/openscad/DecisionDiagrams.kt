@@ -20,6 +20,28 @@ internal class DecisionDiagrams(domainSizes: List<Int>, private val maxNodes: In
     private val nodes = mutableListOf<Node>()
     private val unique = HashMap<Node, Int>()
     val nodeCount: Int get() = nodes.size
+    var peakNodeCount = 0
+        private set
+    var reclaimedNodes = 0L
+        private set
+
+    // A single finite model has no branch nodes or suspended sibling states.
+    // The caller must also have excluded writes to persistent file slots.
+    fun releaseScalarFrame(mark: Int, result: Int): Int {
+        if (nodeCount - mark < 256) return result
+        val leaf = nodes[result] as? Leaf ?: return result
+        if (leaf.value !is Boolean && leaf.value !is Double) return result
+        check(sizes.all { it == 1 })
+        val previous = nodeCount
+        while (nodeCount > mark) {
+            val handle = nodes.lastIndex
+            counts.remove(handle)
+            check(unique.remove(nodes.removeAt(handle)) == handle)
+        }
+        val restored = constant(leaf.value)
+        reclaimedNodes += previous - nodeCount
+        return restored
+    }
 
     init {
         require(sizes.all { it > 0 }) { "A decision-diagram axis needs at least one choice" }
@@ -29,6 +51,7 @@ internal class DecisionDiagrams(domainSizes: List<Int>, private val maxNodes: In
     private fun intern(node: Node): Int = unique.getOrPut(node) {
         if (nodeCount >= maxNodes) throw DiagramBudgetExceeded("Decision diagram exceeds $maxNodes nodes")
         nodes.add(node)
+        peakNodeCount = maxOf(peakNodeCount, nodeCount)
         nodes.lastIndex
     }
 
@@ -70,6 +93,12 @@ internal class DecisionDiagrams(domainSizes: List<Int>, private val maxNodes: In
      * the JVM call stack. The first component is a Boolean guard, including at terminals.
      */
     private fun applyOn(path: Int, args: List<Int>, outside: Any?, op: (List<Any?>) -> Any?): Int {
+        // Terminal tuples need no traversal stack or memo table.
+        val guardNode = nodes[path]
+        if (guardNode is Leaf) {
+            if (!ValueOperations.truth(guardNode.value)) return constant(outside)
+            if (args.all { nodes[it] is Leaf }) return constant(op(args.map { (nodes[it] as Leaf).value }))
+        }
         val memo = HashMap<List<Int>, Int>()
         val frames = ArrayDeque<Frame>()
         var tuple = listOf(path) + args

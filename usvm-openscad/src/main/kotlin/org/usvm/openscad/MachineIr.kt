@@ -59,6 +59,13 @@ internal fun validateMachineIr(program: JsonObject) {
         }
         readIdealZContract(contract)
     }
+    program["reclaimCallNodes"]?.let {
+        require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "reclaimCallNodes: expected a Boolean" }
+        require(!it.asBoolean || !program.has("continuousInputs") &&
+            inputs.entrySet().all { (_, domain) -> domain.asJsonArray.size() == 1 }) {
+            "reclaimCallNodes requires singleton finite inputs"
+        }
+    }
     program["observeEcho"]?.let {
         require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "observeEcho: expected a Boolean" }
         require(!it.asBoolean || !program.has("continuousInputs")) { "observeEcho requires finite inputs" }

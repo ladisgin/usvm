@@ -462,3 +462,21 @@ In `analysis.metrics`, `analyticalDecisions` counts resolved tree/contract
 pairs and `geometryFallbacks` counts fallback attempts. The geometry evaluation
 budget applies to calls of the native kernel. Cache hits and native replay
 are separate from those counts. The default engine is unchanged.
+
+### Reclaiming temporary nodes on scalar returns
+
+For singleton finite inputs, `analyze --reclaim-call-nodes` lets a long
+calculation reuse the decision diagram budget across function calls.
+The machine IR setting is `"reclaimCallNodes": true`. It requires exactly
+one choice per input, no continuous domains and machine execution.
+This mode evaluates a fixed input. The step budget still applies to the
+entire run.
+
+At a numeric or Boolean return, the machine can drop nodes interned since
+call entry and re-intern the result. It skips small frames (fewer than 256
+additional nodes), frames that added persistent file slots, and returns
+that could retain local handles such as lists or closures. Arguments
+already evaluated at entry remain live in the caller. `diagramNodes` counts
+retained nodes at exit, `peakDiagramNodes` reports the high-water mark and
+`reclaimedNodes` counts net releases across frames. The latter can exceed
+the node budget, which limits simultaneous nodes.
