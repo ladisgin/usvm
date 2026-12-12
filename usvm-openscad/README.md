@@ -493,3 +493,11 @@ this iteration optimization. `diagramNodes` counts
 retained nodes at exit, `peakDiagramNodes` reports the high-water mark and
 `reclaimedNodes` counts net releases across frames. The latter can exceed
 the node budget, which limits simultaneous nodes.
+
+### Sharing lexical bindings
+
+`analyze --share-bindings` (machine IR `"shareBindings": true`) uses persistent
+hash maps to share unchanged entries between lexical scopes, call frames
+and forked states. This is useful for long computations with many bindings.
+Both modes assemble each group of call bindings in one pass. The flag
+preserves default evaluation, closure capture and instruction accounting.

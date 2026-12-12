@@ -3,6 +3,9 @@ package org.usvm.openscad
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
+import kotlinx.collections.immutable.PersistentMap
+import kotlinx.collections.immutable.mutate
+import kotlinx.collections.immutable.toPersistentHashMap
 import org.usvm.approximation.SmtLibTrigOracle
 import org.usvm.approximation.SolverCheckedRealTheory
 import org.usvm.approximation.TaylorRealTheory
@@ -100,6 +103,15 @@ private fun literal(value: JsonElement): Any? = when {
 
 private typealias SymbolicValue = Int
 private typealias Environment = Map<String, SymbolicValue>
+
+// No mutable builder escapes a binding operation: forks, saved callers and
+// closures may all keep the previous environment alive.
+private inline fun Environment.extend(bind: MutableMap<String, SymbolicValue>.() -> Unit): Environment =
+    if (this is PersistentMap) mutate(bind) else LinkedHashMap(this).apply(bind)
+
+private fun Environment.bind(name: String, value: SymbolicValue): Environment =
+    if (this is PersistentMap) put(name, value) else this + (name to value)
+
 internal data class FunctionValue(val key: String, val captured: Map<String, Int>)
 // A lexical file slot has a stable identity across later assignments and closure returns.
 // Each execution path owns the mapping from these handles to its current values.
@@ -168,7 +180,7 @@ private class Executor(
     }
     private val echoEvents = if (program["observeEcho"]?.asBoolean == true) JsonArray() else null
     private val maxEchoRecords = limit("maxEchoRecords", 10_000)
-    private val globals = mutableMapOf<String, SymbolicValue>()
+    private lateinit var globals: Environment
     private lateinit var diagrams: DecisionDiagrams
     private var steps = 0
     private var forks = 0
@@ -202,12 +214,14 @@ private class Executor(
     }
 
     private fun explore(): JsonObject {
+        val bindings = mutableMapOf<String, SymbolicValue>()
         for ((axis, input) in axes.withIndex()) {
             val value = overrides[input.name]
-            globals[input.name] = if (value == null) {
+            bindings[input.name] = if (value == null) {
                 diagrams.variable(axis, input.choices.map(::literal))
             } else diagrams.constant(value)
         }
+        globals = if (program["shareBindings"]?.asBoolean == true) bindings.toPersistentHashMap() else bindings
         val goal = requireNotNull(program["goal"]) { "Missing goal" }
         val initial = MachineState(diagrams.constant(true), globals)
         initial.todo.addLast { state ->
@@ -461,7 +475,7 @@ private class Executor(
                 if (slots.isNotEmpty()) {
                     val undef = diagrams.constant(null)
                     for (cell in slots.values) state.fileValues[cell] = undef
-                    state.env = outer + slots
+                    state.env = outer.extend { putAll(slots) }
                 }
                 state.todo.addLast { it.env = outer }
                 state.todo.addLast(eval(node[2], terminal))
@@ -469,7 +483,7 @@ private class Executor(
                     val name = binding[0].text()
                     val cell = slots[name]
                     state.todo.addLast {
-                        if (cell == null) it.env = it.env + (name to it.pop()) else it.fileValues[cell] = it.pop()
+                        if (cell == null) it.env = it.env.bind(name, it.pop()) else it.fileValues[cell] = it.pop()
                     }
                     state.todo.addLast(eval(binding[1]))
                 }
@@ -558,7 +572,7 @@ private class Executor(
                     // Native OpenSCAD binds each increment before evaluating the next.
                     for (binding in node[3].asJsonArray.asList().asReversed()) {
                         val pair = binding.asJsonArray
-                        afterBody.todo.addLast { it.env = it.env + (pair[0].text() to it.pop()) }
+                        afterBody.todo.addLast { it.env = it.env.bind(pair[0].text(), it.pop()) }
                         afterBody.todo.addLast(eval(pair[1]))
                     }
                 }
@@ -578,7 +592,7 @@ private class Executor(
             val mark = diagrams.nodeCount
             val fileSlots = live.fileValues.size
             val element = lift(live, listOf(sequence)) { (it.single() as List<*>)[index] }
-            live.env = outer + (name to element)
+            live.env = outer.bind(name, element)
             live.todo.addLast { s ->
                 // The sequence, prefix and outer bindings all predate this
                 // iteration. Drop the loop variable before reusing its handle.
@@ -618,11 +632,13 @@ private class Executor(
                     retained.values.toList()
                 }
                 val labels = actuals.map { if (it[0].isJsonNull) null else it[0].text() }
-                live.todo.addLast { call(it, representative.key, labels, representative.captured +
-                        (representative.key to diagrams.constant(representative))) }
+                live.todo.addLast {
+                    call(it, representative.key, labels,
+                        representative.captured.bind(representative.key, diagrams.constant(representative)))
+                }
                 if (echoEvents != null && fn?.get("effectfulDefaults")?.asBoolean == true) {
                     val outer = live.env
-                    live.env = outer + ("$#echoBindingOrder" to diagrams.constant(true))
+                    live.env = outer.bind("$#echoBindingOrder", diagrams.constant(true))
                     live.todo.addLast { it.env = outer }
                 }
                 for (arg in actuals.asReversed()) live.todo.addLast(eval(arg[1]))
@@ -650,8 +666,14 @@ private class Executor(
         val oldSource = state.source
         // A closure retains lexical slots of its defining activation. User
         // special variables and the module call stack belong to the caller.
-        val lexical = captures.filterKeys { !it.startsWith('$') || it.startsWith("$#") && it != "$#moduleStack" && it != "$#echoBindingOrder" }
-        state.env = globals + caller.filterKeys { it.startsWith('$') } + lexical
+        state.env = globals.extend {
+            for ((key, value) in caller) if (key.startsWith('$')) put(key, value)
+            for ((key, value) in captures) {
+                if (!key.startsWith('$') || key.startsWith("$#") && key != "$#moduleStack" && key != "$#echoBindingOrder") {
+                    put(key, value)
+                }
+            }
+        }
         state.source = fn["source"] ?: oldSource
         state.depth++
         depthReached = maxOf(depthReached, state.depth)
@@ -672,12 +694,15 @@ private class Executor(
         // overridden parameters. Formal arguments become visible together in the body.
         state.todo.addLast { s ->
             val defaults = s.pop(params.size)
-            s.env = s.env + paramNames.zip(defaults) + supplied
+            s.env = s.env.extend {
+                for (i in paramNames.indices) put(paramNames[i], defaults[i])
+                putAll(supplied)
+            }
         }
         for (param in params.asReversed()) {
             val formal = param[0].text()
             if (formal.startsWith('$')) {
-                state.todo.addLast { it.env = it.env + (formal to it.stack.last()) }
+                state.todo.addLast { it.env = it.env.bind(formal, it.stack.last()) }
             }
             if (param[1].isJsonNull) state.todo.addLast { it.stack.addLast(diagrams.constant(null)) }
             else state.todo.addLast(eval(param[1]))

@@ -45,6 +45,9 @@ internal fun validateMachineIr(program: JsonObject) {
         require(!choices.isEmpty) { "inputs.$key: empty domain" }
         choices.forEach { literal(it, "inputs.$key") }
     }
+    program["shareBindings"]?.let {
+        require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "shareBindings: expected a Boolean" }
+    }
     program["hybridGeometry"]?.let {
         require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean && it.asBoolean &&
             !program.has("continuousInputs") && !program.has("observation")) {
