@@ -2265,14 +2265,25 @@ class SourceCompiler(Compiler):
             files = [i for i, (label, _) in enumerate(args) if label == "file" or (label is None and i == 0)]
             optional = ({"center", "invert", "convexity"} if name == "surface" else
                         {"layer", "origin", "scale", "convexity", "width", "height", "dpi", *self.FRAGMENT_VARIABLES})
-            if modern_standard() and name == "import":
-                optional.update(("id", "center"))
-            if len(files) != 1 or any(i not in files and label not in optional for i, (label, _) in enumerate(args)):
+            if len(files) != 1:
                 return self.fail(n, "Expected a constant asset and supported named arguments")
             i, = files
             value = args[i][1]
             if value[0] != "lit" or not isinstance(value[1], str):
                 return self.fail(n, "Symbolic geometry requires a constant filename")
+            if modern_standard() and name == "import":
+                optional.update(("id", "center"))
+            elif name == "import" and Path(value[1]).suffix.lower() == ".svg":
+                # OpenSCAD 2021.01 centers the imported paths by their bounds.
+                # builtin_arguments collapses duplicate legacy names. Replaying
+                # that call would silently lose the diagnostic on the source.
+                labels = [a.name.name for a in n.arguments if hasattr(a, "name")]
+                positional = len(n.arguments) - len(labels)
+                if "center" in labels and (len(set(labels)) != len(labels) or positional != int(args[i][0] is None)):
+                    return self.fail(n, "Ambiguous SVG import arguments")
+                optional.add("center")
+            if any(j != i and label not in optional for j, (label, _) in enumerate(args)):
+                return self.fail(n, "Expected a constant asset and supported named arguments")
             if n.name.name.startswith("import_") and Path(value[1]).suffix.lower() != "." + n.name.name[7:]:
                 return self.fail(n, "File extension does not match legacy import format")
             try:

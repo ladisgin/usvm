@@ -650,6 +650,34 @@ cube(4);
         self.analyze(3, "budget_exhausted", query, "--inputs", '{"d":[1,2]}',
                      "--geometry-engine", "native", "--max-steps", "1")
 
+    def test_svg_import_center_uses_path_bounds(self):
+        (self.work / "shift.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="30mm" viewBox="0 0 40 30">'
+            '<rect x="3" y="4" width="12" height="6"/></svg>')
+        centered = {"kind": "bounds", "min": [-6,-3,0], "max": [6,3,1], "tolerance": 0.001}
+        default = dict(centered, min=[3,20,0], max=[15,26,1])
+        self.model.write_text('linear_extrude(height=1) import("shift.svg");')
+        self.analyze(0, "no_violation", default, "--inputs", "{}")
+        self.model.write_text('linear_extrude(height=1) import("shift.svg", center=true);')
+        self.analyze(0, "no_violation", centered, "--inputs", "{}")
+        self.model.write_text('c=true; linear_extrude(height=1) import(file="shift.svg", center=c);')
+        for engine in ("symbolic", "native"):
+            options = ("--geometry-engine", engine, "--inputs")
+            self.analyze(0, "no_violation", centered, *options, '{"c":[true]}')
+            report = self.analyze(1, "confirmed", centered, *options, '{"c":[true,false]}')
+            self.assertEqual({"c": False}, report.get("analysis", report)["inputs"])
+            observation = report.get("replay", report)["observation"]
+            for side in ("min", "max"):
+                self.assertEqual(default[side], observation[side])
+        self.model.write_text('import("shift.svg",center=false,center=true);')
+        report = self.analyze(3, "unsupported", centered, "--inputs", "{}")
+        self.assertIn("Ambiguous SVG import arguments", report["analysis"]["reason"])
+        for source in ('import("shift.svg", id="unavailable");', 'import("missing.stl", center=true);',
+                       'import_dxf("missing.dxf", center=true);'):
+            self.model.write_text(source)
+            report = self.analyze(3, "unsupported", centered, "--inputs", "{}")
+            self.assertIn("supported named arguments", report["analysis"]["reason"])
+
     def test_native_import_keeps_model_directory(self):
         (self.work / "footprint.svg").write_text(
             '<svg xmlns="http://www.w3.org/2000/svg" width="6mm" height="4mm" viewBox="0 0 6 4">'
