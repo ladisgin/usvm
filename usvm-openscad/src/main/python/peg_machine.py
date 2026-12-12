@@ -1278,12 +1278,24 @@ class SourceMachine:
             if default is not None and supplied.get(name) == ["dynamic", name]:
                 retained = [(key, default if value == ["dynamic", name] else value)
                             for key, value in retained]
+            # For a computed default a 2021 self-binding reads the value
+            # already installed by the callee. Keep it without evaluating the
+            # expression twice. Other actuals must be independent of the frame.
+            elif (specials[0].default is not None and name != "$children"
+                  and supplied.get(name) == ["dynamic", name]
+                  and all(key == name or (not key.startswith("$") and pure_value(value))
+                          for key, value in retained)):
+                retained = [(key, value) for key, value in retained if key != name]
         if specials and not all(pure_value(value) for _, value in retained):
             return [[name, ["unsupported", "Computed argument with a special formal"]]
                     for name, _ in retained], extras
-        return self.binding_arguments(retained, other_bindings=self.binding_effects(params)), extras
+        effects = self.binding_effects(params)
+        # Same-scope definitions without special formals cannot introduce
+        # a new special default before argument evaluation.
+        guarded = caller is target and not specials and "$children" not in supplied
+        return self.binding_arguments(retained, other_bindings=effects, guarded=guarded), extras
 
-    def binding_arguments(self, args, *, other_bindings=False):
+    def binding_arguments(self, args, *, other_bindings=False, guarded=False):
         if modern_standard():
             return args
         # Native user calls evaluate defaults before actuals, then bind supplied
@@ -1291,6 +1303,18 @@ class SourceMachine:
         specials = [(i, name, expr) for i, (name, expr) in enumerate(args) if name and name.startswith("$")]
         if specials and len(args) > 1 and not all(pure_value(v) for _, v in args):
             if len(args) != 2 or len(specials) != 1 or specials[0][2][0] != "lit":
+                if guarded:
+                    names = [name for _, name, _ in specials]
+                    # Guard actuals only while evaluating their expressions,
+                    # even if they call other functions or fork a path.
+                    result = []
+                    for label, value in self.guard_order(args, other_bindings):
+                        if not pure_value(value):
+                            blocked = [name for name in names if name != label]
+                            if blocked:
+                                value = ["binding_guard", blocked, value]
+                        result.append([label, value])
+                    return result
                 return [[label, ["unsupported", "Dynamic argument binding order"]]
                         for label, _ in args]
             # In a two-element binding map the second actual is evaluated first.
@@ -2140,7 +2164,12 @@ class SourceCompiler(Compiler):
             return bound
         # A labelled actual can replace a positional binding of the same formal.
         mixed = positional > 0 and any(not label.startswith("$") for label in positions)
-        return self.machine.binding_arguments(bound, other_bindings=mixed)
+        # A computed primitive dimension may call a helper that reads a
+        # sibling fragment parameter. Reject the path only on an actual
+        # read. Keep asset staging and mixed positional overrides separate.
+        guarded = (not mixed and module in self.PRIMITIVES - {"import", "surface"}
+                   and all(key in self.FRAGMENT_VARIABLES for key in positions if key.startswith("$")))
+        return self.machine.binding_arguments(bound, other_bindings=mixed, guarded=guarded)
 
     def builtin_children(self, n, env, special, bindings):
         block_bindings, children, local = self.block_contents(n.children, env)

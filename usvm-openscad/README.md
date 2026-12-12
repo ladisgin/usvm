@@ -159,6 +159,20 @@ location, and quiet replay must reproduce the assertion. This establishes
 co-occurrence, not which declarations the missing file should contain.
 A missing main-unit dependency or missing `include` remains fatal.
 
+### Special arguments in OpenSCAD 2021.01
+
+For same-scope named modules and functions without special formal parameters,
+a computed group such as `m($a=$a+1, $b=2, $c=f())` can read the caller's
+`$a`. A read of `$b` inside `f` can depend on binding order. Such paths
+return `unsupported`. The check follows executed branches and nested calls.
+It conservatively includes shadowed reads. The existing two-argument rule
+for a single literal special value is unchanged.
+
+The same path check applies to fragment variables on primitives without
+asset loading or mixed positional and named dimensions. A single computed
+special default can be forwarded to its own parameter (`$fn=$fn`) when the
+other arguments are independent of it. The default is evaluated once.
+
 ### Tail calls through identifiers
 
 For OpenSCAD 2021.01 a tail call through the identifier used to enter a
@@ -269,6 +283,17 @@ The interval evaluator preserves strict binary64 remainder bounds and tracks a f
 Continuous vectors support negation, dot products and rectangular matrix products. The interval evaluator allows both fused and separate multiply-add rounding. For concrete products and norms, the machine checks the rounding mode of the installed OpenSCAD when the two results first differ. A fixed nonzero `ceil` or `floor` result can determine a loop bound over an entire parameter interval. A varying range operand requests subdivision.
 
 Continuous scalar inputs retain their identities through addition, subtraction and multiplication by a constant. The interpreter keeps exact coefficients and an allowance for binary64 rounding at each arithmetic operation. Thus a contract such as `let(outer=hole+2) outer-hole > 1.99` can pass on the initial box for `hole` from 1 to 100. Comparisons of two input variables, or one input and a constant, can fork the current state with an order assumption. Later comparisons and dimension bounds on that path can reuse it. Other expressions, including products of two unknowns, use interval bounds and may require subdivision. The same rules apply with either continuous trig backend.
+
+#### Searching several columns
+
+When the column parameter of `search` spans multiple indices, the interval
+and Taylor modes check up to eight possible columns, including interior
+indices. A common result requires identical ordered lists for every column.
+Larger scans (over 8192 needle, row and column combinations) or changing
+results require refinement. With a string needle, 2021.01 checks the first
+character of a cell's printed value. Legacy builds disagree on long cells,
+so the check accepts at most 15 UTF-8 bytes and limits aggregate cells to
+short lists of small integers. The two 2026 profiles skip nonstrings.
 
 #### Taylor series bounds
 

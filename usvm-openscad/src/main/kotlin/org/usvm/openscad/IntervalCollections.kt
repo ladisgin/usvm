@@ -23,6 +23,54 @@ internal class IntervalCollections(private val facts: OrderFacts) {
         return first
     }
 
+    /** A varying column can still select the same row indices. Check the
+     * entire image of the unsigned conversion, including interior columns.
+     * Each comparison must hold on the whole box, even for correlated data. */
+    fun search(args: List<Any?>, equal: (Any?, Any?) -> Boolean): List<Any?>? {
+        val parameters = args.toMutableList()
+        var columns: IntRange? = null
+        for (i in 2 until args.size) {
+            val value = args[i]
+            if (intervalBoundsOrNull(value) == null) continue
+            val span = bounds(value)
+            val low = ValueOperations.searchIndex(span.lower)
+            val high = ValueOperations.searchIndex(span.upper)
+            if (low != high) {
+                if (i != 3 || !canScan(args, high.toLong() - low + 1)) refine(value, span, low)
+                columns = low..high
+            }
+            parameters[i] = low
+        }
+        val result = ValueOperations.search(parameters, equal)
+        // Results contain only nonnegative row indices and lists thereof.
+        if (columns == null) return result
+        for (column in (columns.first + 1)..columns.last) {
+            parameters[3] = column
+            if (ValueOperations.search(parameters, equal) != result) {
+                refine(args[3], bounds(args[3]), columns.first)
+            }
+        }
+        return result
+    }
+
+    private fun refine(value: Any?, span: RealInterval, low: Int): Nothing {
+        val axis = (value as? AffineValue)?.input
+        val cut = Math.nextDown(low + 1.0)
+        val hint = if (axis != null && cut >= span.lower && cut < span.upper)
+            IntervalSplitHint(axis.name, cut) else null
+        throw IntervalRefinement("Unsigned search parameter varies on the interval", hint)
+    }
+
+    private fun canScan(args: List<Any?>, count: Long): Boolean {
+        fun size(v: Any?) = when (v) {
+            is String -> v.length
+            is List<*> -> v.size
+            else -> 1
+        }
+        // Bound the number of extra searches and row visits in a single instruction.
+        return count <= 8 && maxOf(1, size(args[0])).toLong() * maxOf(1, size(args[1])) <= 8192L / count
+    }
+
     fun index(value: Any?, key: Any?): Any? {
         // A string key may be applied to an object containing real fields.
         if (!containsInterval(key)) return ValueOperations.apply("index", listOf(value, key))

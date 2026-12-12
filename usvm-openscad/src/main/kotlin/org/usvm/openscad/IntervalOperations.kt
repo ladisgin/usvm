@@ -406,20 +406,10 @@ private fun intervalOperation(
             "chr" -> ValueOperations.apply(op, args.map(IntervalCollections(facts)::character))
             "str" -> ValueOperations.apply(op, args.map(IntervalCollections(facts)::printable))
             "~", "&", "|", "<<", ">>" -> ValueOperations.apply(op, args.map(IntervalCollections(facts)::integer))
-            "search" -> {
-                val collections = IntervalCollections(facts)
-                val parameters = args.mapIndexed { i, value ->
-                    if (i < 2 || intervalBoundsOrNull(value) == null) value else {
-                        val span = intervalNumber(value, facts)
-                        val low = ValueOperations.searchIndex(span.lower)
-                        if (low == ValueOperations.searchIndex(span.upper)) low else collections.integer(value)
-                    }
-                }
-                ValueOperations.search(parameters) { left, right ->
-                    val values = listOf(left, right)
-                    if (values.any(::containsInterval)) intervalOperation("==", values, backend, facts) == true
-                    else ValueOperations.apply("==", values) == true
-                }
+            "search" -> IntervalCollections(facts).search(args) { left, right ->
+                val values = listOf(left, right)
+                if (values.any(::containsInterval)) intervalOperation("==", values, backend, facts) == true
+                else ValueOperations.apply("==", values) == true
             }
             "sqrt" -> a().sqrt()
             "norm" -> {

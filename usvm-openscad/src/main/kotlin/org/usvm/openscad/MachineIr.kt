@@ -195,6 +195,13 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
                 }
             }
             "at" -> { arity(2); child(2) }
+            "binding_guard" -> {
+                arity(2)
+                for (key in array(node[1], path)) {
+                    require(name(key, path).startsWith('$')) { "$path: expected special variable" }
+                }
+                child(2)
+            }
             "unsupported" -> { arity(1, 2); name(node[1], path) }
             "cfor" -> {
                 arity(3)

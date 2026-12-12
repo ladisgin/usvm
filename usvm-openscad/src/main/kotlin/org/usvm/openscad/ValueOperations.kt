@@ -602,6 +602,32 @@ object ValueOperations {
         return value.toInt().coerceAtLeast(0)
     }
 
+    private val stringifySearchCells = (System.getenv("USVM_OPENSCAD_STANDARD") ?: "2021.01") == "2021.01"
+
+    // Legacy string searches compare the first character of the printed
+    // cell. Modern versions skip cells whose value is not a string.
+    private fun searchText(value: Any?): String? {
+        if (!stringifySearchCells) return value as? String
+        // Legacy builds can miss the first character of longer UTF-8 cells.
+        // Restrict evaluation to short, predictable native representations.
+        val span = intervalBoundsOrNull(value)
+        val text = when {
+            span != null -> render(span.lower).also {
+                if (it != render(span.upper)) throw IntervalRefinement("Search cell formatting varies on the interval")
+            }
+            value is String -> value
+            value == null || value is Boolean || value is Number -> render(value)
+            value is List<*> && value.size <= 5 && value.all {
+                it is Number && it.toDouble() in -999.0..999.0 && it.toDouble() == Math.rint(it.toDouble())
+            } -> render(value)
+            else -> throw UnsupportedOperationException("Unverified legacy search cell representation")
+        }
+        if (text.length > 15 || text.toByteArray(Charsets.UTF_8).size > 15) {
+            throw UnsupportedOperationException("Long legacy search cell")
+        }
+        return text
+    }
+
     internal fun search(args: List<Any?>, equal: (Any?, Any?) -> Boolean = ::equal): List<Any?>? {
         val needle = args.getOrNull(0)
         if (needle !is String && needle !is Number && needle !is List<*> && intervalBoundsOrNull(needle) == null) return null
@@ -627,7 +653,7 @@ object ValueOperations {
                     needle is String && haystack is List<*> -> {
                         val row = entry as? List<*> ?: return emptyList()
                         if (column !in row.indices) return emptyList()
-                        val text = row[column] as? String
+                        val text = searchText(row[column])
                         text != null && text.isNotEmpty() && key == index(text, 0)
                     }
                     column == 0 && equal(key, entry) -> true

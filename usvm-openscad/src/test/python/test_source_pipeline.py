@@ -527,14 +527,47 @@ module part(d, cone, facets) {
                     self.assertIs(report.get("analysis", report)["inputs"]["cone"], True)
                     self.assertEqual(12, report.get("replay", report)["observation"]["max"][0])
 
-    def test_conditional_binding_checks_condition_and_both_branches(self):
-        for expr in ("$fn == 12 ? 1 : 2", "true ? $fn : 2", "true ? 1 : $fn",
-                     "false ? 1 : assert(false) 2", "false ? echo(1) 1 : 2"):
-            source = self.write("binding.scad", f"$fn=12; cylinder(h=4, d=({expr}), $fn=24);")
+    def test_conditional_binding_checks_only_observed_dependencies(self):
+        for expr, blocked in (("$fn == 12 ? 1 : 2", True), ("true ? $fn : 2", True),
+                              ("true ? 1 : $fn", False), ("false ? 1 : assert(false) 2", False),
+                              ("false ? echo(1) 1 : 2", False)):
+            source = self.write("binding.scad", f"$fn=12; cylinder(h=4, d=({expr}), $fn=24);\nassert(true);")
             for flags in ([], ["--observe-echo"]):
                 with self.subTest(expr=expr, flags=flags):
-                    report = self.run_cli(3, "unsupported", "analyze", source, *flags)
-                    self.assertIn("binding order", report["analysis"]["reason"])
+                    if blocked:
+                        report = self.run_cli(3, "unsupported", "analyze", source, *flags)
+                        self.assertIn("binding order", report["analysis"]["reason"])
+                    elif "assert(false)" in expr:
+                        self.run_cli(1, "confirmed", "analyze", source, *flags)
+                    else:
+                        self.run_cli(0, "no_violation", "analyze", source, *flags)
+
+    def test_computed_primitive_radius_with_fragment_binding(self):
+        source = self.write("facets.scad", """
+            p=1; $fn=12;
+            function corrected(r, n) = r / cos(180/n);
+            function radius(r) = r>0 ? corrected(r, 8) : $fn;
+            cylinder(h=4, r=radius(p), $fn=8, center=true);
+            assert($fn==12);
+        """)
+        query = {"kind": "bounds", "min": [None, None, -2], "max": [1.0823922, None, 2], "tolerance": 0.001}
+        for flags in ([], ["--observe-echo"], ["--geometry", json.dumps(query)]):
+            args = ("analyze", source, *flags, "--inputs")
+            self.run_cli(0, "no_violation", *args, '{"p":[1]}')
+            self.run_cli(3, "unsupported", *args, '{"p":[1,0]}')
+        report = self.run_cli(1, "confirmed", "analyze", source, "--geometry", json.dumps(query),
+                              "--inputs", '{"p":[1,2]}')
+        self.assertEqual({"p": 2}, report["analysis"]["inputs"])
+
+    def test_primitive_skips_excess_and_overwritten_actuals(self):
+        source = self.write("discard.scad", """
+            function radius()=2;
+            cylinder(h=4, r=assert(false) 1, r=radius(), $fn=8);
+            cube(1, false, assert(false) $fn, $fn=8);
+            assert(true);
+        """)
+        for flags in ([], ["--observe-echo"]):
+            self.run_cli(0, "no_violation", "analyze", source, *flags)
 
     def test_ambiguous_dynamic_binding_preserves_incompleteness(self):
         source = self.write("ambiguous.scad", """

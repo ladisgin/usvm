@@ -172,6 +172,20 @@ private data class TailFrame(
     val repetitions: Int = 0,
 )
 
+/** Active only during evaluation of one actual, including transitive calls.
+ * Reading the previous value of this argument's own name is unambiguous.
+ * Nested calls must also respect the suspended caller's restrictions. */
+private class BindingGuard(val names: Set<String>, val parent: BindingGuard?) {
+    fun blocks(name: String): Boolean {
+        var guard: BindingGuard? = this
+        while (guard != null) {
+            if (name in guard.names) return true
+            guard = guard.parent
+        }
+        return false
+    }
+}
+
 /** Values and pending actions are immutable across forks. Each fork owns its stacks and refers to a distinct symbolic path condition. */
 private class MachineState(
     var path: Int,
@@ -183,10 +197,11 @@ private class MachineState(
     var orderFacts: OrderFacts = OrderFacts(),
     val fileValues: MutableMap<Int, SymbolicValue> = mutableMapOf(),
     var tailDefaults: Map<String, List<SymbolicValue>>? = null,
+    var bindingGuard: BindingGuard? = null,
 ) {
     fun fork(mask: Int) = MachineState(
         mask, env, ArrayDeque(todo), ArrayDeque(stack), depth, source, orderFacts, fileValues.toMutableMap(),
-        tailDefaults,
+        tailDefaults, bindingGuard,
     )
     fun pop(): SymbolicValue = stack.removeLast()
     fun pop(count: Int): List<SymbolicValue> = List(count) { pop() }.asReversed()
@@ -585,11 +600,15 @@ private class Executor(
         when (val tag = node[0].text()) {
             "expr_ref" -> state.todo.addLast(eval(expressions[node[1].asInt], terminal, tailFrame))
             "lit" -> state.stack.addLast(diagrams.constant(literal(node[1])))
-            "dynamic" -> state.stack.addLast(state.env[node[1].text()] ?: diagrams.constant(null))
-            "var" -> {
+            "dynamic", "var" -> {
                 val name = node[1].text()
                 val value = state.env[name]
-                if (value == null) stop(state, "Unresolved variable: $name") else state.stack.addLast(state.fileValues[value] ?: value)
+                when {
+                    state.bindingGuard?.blocks(name) == true -> stop(state, "Dynamic argument binding order: $name")
+                    tag == "dynamic" -> state.stack.addLast(value ?: diagrams.constant(null))
+                    value == null -> stop(state, "Unresolved variable: $name")
+                    else -> state.stack.addLast(state.fileValues[value] ?: value)
+                }
             }
             "at" -> {
                 val old = state.source
@@ -697,8 +716,16 @@ private class Executor(
             }
             "call" -> {
                 val args = node[2].asJsonArray.map { it.asJsonArray }
-                state.todo.addLast { call(it, node[1].text(), args.map { a -> if (a[0].isJsonNull) null else a[0].text() }, tailFrame = tailFrame?.mark) }
+                val labels = args.map { if (it[0].isJsonNull) null else it[0].text() }
+                state.todo.addLast { call(it, node[1].text(), labels, tailFrame = tailFrame?.mark) }
                 for (arg in args.asReversed()) state.todo.addLast(eval(arg[1]))
+            }
+            "binding_guard" -> {
+                val outer = state.bindingGuard
+                val names = node[1].asJsonArray.map { it.text() }.toSet()
+                state.bindingGuard = BindingGuard(names, outer)
+                state.todo.addLast { it.bindingGuard = outer }
+                state.todo.addLast(eval(node[2]))
             }
             "cfor" -> {
                 val outer = state.env
