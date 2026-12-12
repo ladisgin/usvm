@@ -55,8 +55,8 @@ internal class GeometryExecution(
     )
     private val profileId = System.getenv("USVM_OPENSCAD_PROFILE_ID")
     private val manifold = System.getenv("USVM_OPENSCAD_BACKEND") == "Manifold"
-    private val legacyHybrid = hybrid && !manifold &&
-        (System.getenv("USVM_OPENSCAD_STANDARD") ?: "2021.01") == "2021.01"
+    private val legacyCgal = !manifold && (System.getenv("USVM_OPENSCAD_STANDARD") ?: "2021.01") == "2021.01"
+    private val legacyHybrid = hybrid && legacyCgal
     private data class Query(val contract: String, val roots: List<Shape>, val profileId: String?)
     private data class Section(val options: String, val children: List<Shape>)
     private data class SectionProbe(val section: Section, val xy: List<RealInterval>)
@@ -385,12 +385,34 @@ internal class GeometryExecution(
             val roots by lazy { boundsTrees(query.roots) { ++visits } }
             val contact by lazy { roots.any(::possibleBoreContact) }
             val clear: () -> Boolean = { !contact }
-            fun classify(shape: Shape, box: GeometryBox, depth: Int, cut: Boolean = false): BoxRelation {
+            var hasDifference = false
+            var hasExtrusion = false
+            fun classify(shape: Shape, box: GeometryBox, depth: Int, cut: Boolean = false,
+                         capZ: RealInterval? = null): BoxRelation {
                 if (++visits > maxNodes || depth > 128) throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
                 val node = nodes[shape.handle]
-                if ((hybrid || pointProbe) && node.children.isEmpty() && node.operator !in setOf("cube", "cylinder", "sphere"))
+                // A parameterless union over an empty loop emits no material in 2021.01.
+                val emptyUnion = legacyCgal && pointProbe && node.operator == "union" && node.labels.isEmpty()
+                if ((hybrid || pointProbe) && !emptyUnion && node.children.isEmpty() &&
+                    node.operator !in setOf("cube", "cylinder", "sphere"))
                     unsupportedGeometry("Unresolved finite CSG leaf")
+                // Other pairs (including two cubes) keep their existing envelope traversal budget.
+                if (legacyCgal && node.operator == "minkowski" && node.children.size == 2 &&
+                    node.children.map { nodes[it.handle].operator }.toSet() == setOf("cube", "cylinder")
+                ) {
+                    visits += 2
+                    if (visits > maxNodes || depth >= 128)
+                        throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
+                    val pair = node.children.map {
+                        val leaf = nodes[it.handle]
+                        if (leaf.children.isNotEmpty()) unsupportedGeometry("Expected direct Minkowski operands")
+                        BoundsNode(leaf.operator, leaf.labels, leaf.values, emptyList())
+                    }
+                    return minkowskiPrismRelation(BoundsNode(node.operator, node.labels, node.values, pair), box)
+                }
+                if (node.operator == "difference") hasDifference = true
                 if (node.operator == "linear_extrude") {
+                    hasExtrusion = true
                     val child = node.children.singleOrNull()?.let { nodes[it.handle] }
                     // Two direct squares form an implicit union. Charge the extra
                     // operator only when the source actually supplies one.
@@ -436,8 +458,16 @@ internal class GeometryExecution(
                 // Only consult the additional contact guard when the original
                 // facet-size check would have declined the cylinder.
                 val compact = clear.takeIf { holes && (cut || node.operator != "cylinder") }
-                return classifyGeometry(node.operator, node.labels, node.values, node.children.size, box, compact) { index, probe ->
-                    classify(node.children[index], probe, depth + 1, cut || node.operator == "difference")
+                return classifyGeometry(node.operator, node.labels, node.values, node.children.size, box, compact,
+                    allowEmptyCylinder = legacyCgal, capZ = capZ) { index, probe ->
+                    // Only translations and Booleans preserve a short, unrotated cap path.
+                    // The normal classifier has already validated the translation vector.
+                    val nextZ = if (capZ == null || depth > 16) null else when (node.operator) {
+                        "union", "difference", "intersection" -> capZ
+                        "translate" -> translatedCapProbe(capZ, node.values.single())
+                        else -> null
+                    }
+                    classify(node.children[index], probe, depth + 1, cut || node.operator == "difference", nextZ)
                 }
             }
             val retainedFaces by lazy { if (legacyHybrid) retainedCubeFaces(roots) else null }
@@ -460,7 +490,10 @@ internal class GeometryExecution(
                                 }
                         })
                         is IntervalGeometryCheck.Probe -> {
-                            fun relationAt(box: GeometryBox) = unionRelations(query.roots.map { classify(it, box, 1) })
+                            val compactCaps = hasIntervals && legacyCgal
+                            fun relationAt(box: GeometryBox) = unionRelations(query.roots.map {
+                                classify(it, box, 1, capZ = box.axes[2].takeIf { compactCaps })
+                            })
                             val before = visits
                             val relation = try {
                                 relationAt(check.box)
@@ -474,6 +507,11 @@ internal class GeometryExecution(
                                 BoxRelation.OUTSIDE
                             }
                             val cost = visits - before
+                            if (compactCaps && check.required == BoxRelation.OUTSIDE && relation == BoxRelation.UNKNOWN &&
+                                // Avoid additional kernel calls for extrusion sections.
+                                cost > 0 && hasDifference && !hasExtrusion &&
+                                outsideBySlabs(check.box, (maxNodes - visits) / cost - remainingChecks, ::relationAt)
+                            ) return@all true
                             if (!pointProbe && check.required == BoxRelation.INSIDE && relation == BoxRelation.UNKNOWN &&
                                 isCubePair(query.roots) &&
                                 // Leave one full traversal per remaining clause. Optional
@@ -529,6 +567,27 @@ internal class GeometryExecution(
         val passed = observe(source, contract)
         results[query] = passed
         return passed
+    }
+
+    // A channel probe may extend beyond both ends of a cutter. Cover the entire closed Z interval
+    // by adjacent sub-boxes. Each must be outside the body or inside a cut for every input.
+    private fun outsideBySlabs(box: GeometryBox, remaining: Int, relation: (GeometryBox) -> BoxRelation): Boolean {
+        var budget = minOf(remaining, 32)
+        fun outside(lo: Double, hi: Double): Boolean {
+            if (budget-- <= 0) return false
+            val slice = box.copy(axes = box.axes.take(2) + RealInterval(lo, hi))
+            return when (relation(slice)) {
+                BoxRelation.OUTSIDE -> true
+                BoxRelation.INSIDE -> false
+                BoxRelation.UNKNOWN -> {
+                    val mid = lo + (hi - lo) / 2
+                    lo < mid && mid < hi && outside(lo, mid) && outside(mid, hi)
+                }
+            }
+        }
+        val z = box.axes[2]
+        val mid = z.lower + (z.upper - z.lower) / 2
+        return z.lower < mid && mid < z.upper && outside(z.lower, mid) && outside(mid, z.upper)
     }
 
     private fun isCubePair(roots: List<Shape>): Boolean {

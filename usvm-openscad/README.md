@@ -408,6 +408,27 @@ using the extreme vertices of the two end rings. For example, a triangle
 with radius 10 reaches Y = 5√3, so a wide probe starting at Y = 9 can
 be excluded even when no single facet separates it from the triangle.
 
+For 2021.01 with CGAL the probe classifier also handles a `minkowski`
+sum of a direct cube and a direct faceted cylinder, in either order.
+It adds the Z spans and tests the supporting lines of the rectangle and
+the regular polygon. For a taper, the smaller and larger end radii give
+inner and outer prisms. The compact path requires a fixed integer `$fn`
+from 3 to 256, positive dimensions, sufficient facet length, unit
+distortion and a combined coordinate budget of 256 model units. A guard
+of 5/128 model units leaves uncertain contacts open.
+
+In the same profile, probe checks recognize an empty cylinder with
+nonpositive height and positive radii, or positive height and a single
+exactly zero `r` or `d`. This does not apply to a Minkowski operand.
+The interval classifier tightens cap guards on compact cubes and cylinders
+within 64 model units under up to 16 translations and Boolean operations.
+It allows 0.0005 units per translation and per cap. Other transforms
+discard this tighter enclosure. For a `disjoint_box` query on a tree with
+subtraction and no extrusion, up to 32 additional traversals can cover
+the probe with adjacent closed Z intervals, subject to the node budget.
+Every interval has to be outside for every parameter value. An unresolved
+slice leaves the proof incomplete.
+
 For `contains_box` on a union of two cubes, each optionally translated
 once, the interpreter can split the probe inside their overlap. It tries
 up to eight cuts per axis within the remaining traversal budget. Both

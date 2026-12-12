@@ -74,9 +74,11 @@ private fun Map<String, Any?>.centered(): Boolean =
 private fun span(size: RealInterval, centered: Boolean): Pair<RealInterval, RealInterval> =
     if (centered) (-(size / two) to size / two) else (zero to size)
 
-internal fun slab(probe: RealInterval, lo: RealInterval, hi: RealInterval): BoxRelation = when {
-    probe.lower > lo.upper + vertexSlack && probe.upper < hi.lower - vertexSlack -> BoxRelation.INSIDE
-    probe.upper < lo.lower - vertexSlack || probe.lower > hi.upper + vertexSlack -> BoxRelation.OUTSIDE
+internal fun slab(
+    probe: RealInterval, lo: RealInterval, hi: RealInterval, slack: Double = vertexSlack,
+): BoxRelation = when {
+    probe.lower > lo.upper + slack && probe.upper < hi.lower - slack -> BoxRelation.INSIDE
+    probe.upper < lo.lower - slack || probe.lower > hi.upper + slack -> BoxRelation.OUTSIDE
     else -> BoxRelation.UNKNOWN
 }
 
@@ -86,23 +88,36 @@ internal fun intersectRelations(parts: List<BoxRelation>): BoxRelation = when {
     else -> BoxRelation.UNKNOWN
 }
 
-private fun cubeRelation(args: Map<String, Any?>, probe: GeometryBox): BoxRelation {
+private fun cubeSpans(args: Map<String, Any?>): List<Pair<RealInterval, RealInterval>> {
     val size = args.getOrDefault("size", 1)
     val axes = if (size is List<*>) vector(size) else List(3) { real(size) }
     if (axes.any { it.lower <= 4 * vertexSlack }) unsupported("cube dimension is nonpositive or too small for the vertex guard")
     val centered = args.centered()
-    return intersectRelations(axes.mapIndexed { i, s ->
-        val (lo, hi) = span(s, centered)
-        slab(probe.axes[i], lo, hi)
+    return axes.map { span(it, centered) }
+}
+
+// As in SolidZBounds, cap coordinates within 64 units need less than 0.0005
+// padding. Charge it again at every translation. Never tighten XY or transformed axes.
+private const val capSlack = 0.0005
+
+internal fun translatedCapProbe(z: RealInterval, offset: Any?): RealInterval =
+    (z - vector(offset)[2]) + RealInterval(-capSlack, capSlack)
+
+private fun cubeRelation(args: Map<String, Any?>, probe: GeometryBox, capZ: RealInterval?): BoxRelation {
+    val spans = cubeSpans(args)
+    val small = spans.all { (lo, hi) -> probe.translationMagnitude + maxOf(magnitude(lo), magnitude(hi)) <= 64.0 }
+    return intersectRelations(spans.mapIndexed { i, (lo, hi) ->
+        if (i == 2 && small && capZ != null) slab(capZ, lo, hi, capSlack) else slab(probe.axes[i], lo, hi)
     })
 }
 
 private data class CylinderDimensions(
     val h: RealInterval, val fn: Double, val bottom: RealInterval, val top: RealInterval, val radius: RealInterval,
+    val empty: Boolean = false,
 )
 
 private fun cylinderDimensions(
-    args: Map<String, Any?>, travel: Double?, clear: () -> Boolean = { true },
+    args: Map<String, Any?>, travel: Double?, clear: () -> Boolean = { true }, allowEmpty: Boolean = false,
 ): CylinderDimensions {
     val h = real(args.getOrDefault("h", 1))
     val fn = (args["\$fn"] as? Number)?.toDouble()
@@ -122,6 +137,14 @@ private fun cylinderDimensions(
         else -> unsupported("ambiguous or incomplete radius arguments")
     }
     val radius = RealInterval(minOf(bottom.lower, top.lower), maxOf(bottom.upper, top.upper))
+    // OpenSCAD 2021.01 emits an empty cylinder for these inputs. Test d before outward
+    // division by two. Never infer emptiness from only one zero end or a sign change.
+    // In a Minkowski sum an empty operand may be dropped: this rule is for probes only.
+    if (allowEmpty && (h.upper <= 0 && radius.lower > 0 ||
+            h.lower > 0 && keys.size == 1 && keys.single() in setOf("r", "d") &&
+                real(args[keys.single()]).let { it.lower == 0.0 && it.upper == 0.0 })) {
+        return CylinderDimensions(h, fn, bottom, top, radius, empty = true)
+    }
     // Keep each end edge 2*r*sin(pi/n) longer than 16 vertex guards.
     // Concavity on [0, pi/4] gives sin(pi/n) >= 2*sqrt(2)/n for n >= 4.
     // For triangles use the weaker bound 2/n on [0, pi/2].
@@ -149,11 +172,18 @@ internal fun cylinderEnvelope(labels: List<*>, values: List<*>, compact: Boolean
     return listOf(RealInterval(-radial, radial), RealInterval(-radial, radial), RealInterval(lo.lower, hi.upper))
 }
 
-private fun cylinderRelation(args: Map<String, Any?>, probe: GeometryBox, compact: (() -> Boolean)?): BoxRelation {
+private fun cylinderRelation(
+    args: Map<String, Any?>, probe: GeometryBox, compact: (() -> Boolean)?, allowEmpty: Boolean,
+    capZ: RealInterval?,
+): BoxRelation {
     val travel = probe.translationMagnitude.takeIf { compact != null && probe.distortion == 1.0 }
-    val (h, fn, bottom, top, radius) = cylinderDimensions(args, travel, compact ?: { false })
-    val (lo, hi) = span(h, args.centered())
-    val z = slab(probe.axes[2], lo, hi)
+    val centered = args.centered()
+    val dimensions = cylinderDimensions(args, travel, compact ?: { false }, allowEmpty)
+    if (dimensions.empty) return BoxRelation.OUTSIDE
+    val (h, fn, bottom, top, radius) = dimensions
+    val (lo, hi) = span(h, centered)
+    val small = probe.translationMagnitude + maxOf(h.upper, radius.upper) <= 64.0 && radius.lower > fn * 0.03125
+    val z = if (small && capZ != null) slab(capZ, lo, hi, capSlack) else slab(probe.axes[2], lo, hi)
     // Every regular n-gon contains the disk r*cos(pi/n). Rational lower bounds avoid depending
     // on the phase or on transcendental rounding. Its outer square contains every vertex.
     val innerFactor = when {
@@ -196,6 +226,52 @@ private fun cylinderRelation(args: Map<String, Any?>, probe: GeometryBox, compac
         z == BoxRelation.INSIDE && maxSupport < apothem * minOf(first.lower, last.lower) - guard -> BoxRelation.INSIDE
         else -> BoxRelation.UNKNOWN
     }
+}
+
+/** A box plus a polygonal prism is the product of a planar polygon sum and the sum of Z spans.
+ * Its side normals are the union of the two sets of edge normals. A tapered cylinder is sandwiched
+ * between two such prisms with the smaller and larger end radii, even for uncertain dimensions. */
+internal fun minkowskiPrismRelation(node: BoundsNode, probe: GeometryBox): BoxRelation {
+    val convexity = geometryArguments(node.labels, node.values, listOf("convexity")).getOrDefault("convexity", 1)
+    val cv = (convexity as? Number)?.toDouble() ?: unsupported("invalid Minkowski convexity")
+    if (cv !in 1.0..128.0 || cv != Math.rint(cv)) unsupported("invalid Minkowski convexity")
+    if (node.children.size != 2 || node.children.any { it.children.isNotEmpty() } || probe.distortion != 1.0)
+        unsupported("Minkowski probe requires two direct solids without scaling")
+    val cube = node.children.singleOrNull { it.operator == "cube" } ?: unsupported("expected a Minkowski cube")
+    val cylinder = node.children.singleOrNull { it.operator == "cylinder" } ?: unsupported("expected a Minkowski cylinder")
+    val box = cubeSpans(geometryArguments(cube.labels, cube.values, listOf("size", "center")))
+    val args = cylinderArguments(cylinder.labels, cylinder.values)
+    // Account for both summands and all outer translations before applying the compact facet guard.
+    val travel = probe.translationMagnitude + box.maxOf { (lo, hi) -> maxOf(magnitude(lo), magnitude(hi)) }
+    val (height, facets, _, _, radius) = cylinderDimensions(args, travel)
+    if (travel + maxOf(height.upper, radius.upper) > 256.0) unsupported("Minkowski sum exceeds compact coordinate range")
+    val (bottom, top) = span(height, args.centered())
+    // Each support adds two operands, followed by the aggregate operation and export.
+    // Five coordinate guards cover the projected error as well as fixed-angle rounding.
+    val guard = 5 * vertexSlack
+    val z = slab(probe.axes[2] + RealInterval(-4 * vertexSlack, 4 * vertexSlack),
+        box[2].first + bottom, box[2].second + top)
+    if (z == BoxRelation.OUTSIDE) return z
+
+    var inside = z == BoxRelation.INSIDE
+    fun separates(nx: Double, ny: Double, cylinderSupport: RealInterval): Boolean {
+        val x = if (nx < 0) box[0].first else box[0].second
+        val y = if (ny < 0) box[1].first else box[1].second
+        val minSupport = low(nx, x) + low(ny, y) + cylinderSupport.lower
+        val maxSupport = high(nx, x) + high(ny, y) + cylinderSupport.upper
+        if (high(nx, probe.axes[0]) + high(ny, probe.axes[1]) >= minSupport - guard) inside = false
+        return low(nx, probe.axes[0]) + low(ny, probe.axes[1]) > maxSupport + guard
+    }
+    val (west, north) = radialExtrema(radius, facets.toInt())
+    if (separates(1.0, 0.0, radius) || separates(-1.0, 0.0, -west) ||
+        separates(0.0, 1.0, north) || separates(0.0, -1.0, north)) return BoxRelation.OUTSIDE
+    val apothem = StrictMath.cos(Math.PI / facets)
+    val support = radius * RealInterval(apothem, apothem)
+    for (i in 0 until facets.toInt()) {
+        val angle = (2 * i + 1) * Math.PI / facets
+        if (separates(StrictMath.cos(angle), StrictMath.sin(angle), support)) return BoxRelation.OUTSIDE
+    }
+    return if (inside) BoxRelation.INSIDE else BoxRelation.UNKNOWN
 }
 
 private fun low(k: Double, axis: RealInterval) = k * if (k < 0) axis.upper else axis.lower
@@ -313,7 +389,8 @@ private fun inverseRotation(labels: List<*>, values: List<*>, probe: GeometryBox
 /** Interpret a CSG node with the same ordered children as the native renderer. */
 internal fun classifyGeometry(
     name: String, labels: List<*>, values: List<*>, children: Int, probe: GeometryBox,
-    compact: (() -> Boolean)? = null, classifyChild: (Int, GeometryBox) -> BoxRelation,
+    compact: (() -> Boolean)? = null, allowEmptyCylinder: Boolean = false, capZ: RealInterval? = null,
+    classifyChild: (Int, GeometryBox) -> BoxRelation,
 ): BoxRelation {
     if (name == "sphere") {
         if (children != 0) unsupported("unexpected sphere children")
@@ -323,8 +400,8 @@ internal fun classifyGeometry(
     }
     if (name == "cube" || name == "cylinder") {
         if (children != 0) unsupported("unexpected primitive children")
-        return if (name == "cube") cubeRelation(geometryArguments(labels, values, listOf("size", "center")), probe)
-        else cylinderRelation(cylinderArguments(labels, values), probe, compact)
+        return if (name == "cube") cubeRelation(geometryArguments(labels, values, listOf("size", "center")), probe, capZ)
+        else cylinderRelation(cylinderArguments(labels, values), probe, compact, allowEmptyCylinder, capZ)
     }
     val local = when (name) {
         "rotate" -> inverseRotation(labels, values, probe)
