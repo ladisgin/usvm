@@ -1512,9 +1512,16 @@ class SourceCompiler(Compiler):
             # special arguments to the end would change the native result.
             if args[0][0] is not None and any(label is None for label, _ in args):
                 return self.fail(n, "Ambiguous positional height after named linear_extrude argument")
-            if (args[0][0] is None and type(n.arguments[0].expr).__name__ != "NumberLiteral" and
-                    any(type(child).__name__ in ("Assignment", "FunctionDeclaration") for child in n.children)):
-                return self.fail(n, "Positional linear_extrude height may change in child scope")
+            if args[0][0] is None:
+                height = n.arguments[0].expr
+                local = {child.name.name for child in n.children
+                         if type(child).__name__ in ("Assignment", "FunctionDeclaration")}
+                # A single lexical lookup is invariant under unrelated child
+                # bindings. Keep rejecting computed and dynamically scoped reads.
+                stable = (type(height).__name__ == "Identifier" and not height.name.startswith("$")
+                          and height.name not in local and len(n.arguments) == 1)
+                if local and type(height).__name__ != "NumberLiteral" and not stable:
+                    return self.fail(n, "Positional linear_extrude height may change in child scope")
         if name == "import":
             # Only a statically selected file can be captured in the portable IR.
             files = [i for i, (label, _) in enumerate(args) if label == "file" or (label is None and i == 0)]

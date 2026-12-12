@@ -175,6 +175,20 @@ polyhedron(points=[[{sign * 1.015625},0,0],[{sign * 1.01563},0,0],[0,1,0],[0,0,1
         self.model.write_text("h=2; linear_extrude(height=h){h=3; square(4);}")
         self.analyze(0, "no_violation", query, "--geometry-engine", "hybrid")
 
+    def test_extrusion_height_with_unrelated_child_bindings(self):
+        query = {"kind": "bounds", "min": [0, 0, 0], "max": [4, 4, 2], "tolerance": 0.001}
+        self.model.write_text("""
+module mesh(thickness) {
+    linear_extrude(thickness) { R=3; t=1; square(R+t); }
+}
+mesh(2);
+""")
+        for engine in ("hybrid", "symbolic", "native"):
+            self.analyze(0, "no_violation", query, "--geometry-engine", engine)
+        for expr in ("h+1", "$h"):
+            self.model.write_text("h=1; $h=2; linear_extrude(" + expr + "){t=4; square(t);}")
+            self.analyze(3, "unsupported", query, "--geometry-engine", "hybrid")
+
     def test_hybrid_native_coordinate_range(self):
         self.model.write_text("cube(1);")
         query = {"kind": "disjoint_box", "min": [5000,0,0], "max": [5001,1,1]}
