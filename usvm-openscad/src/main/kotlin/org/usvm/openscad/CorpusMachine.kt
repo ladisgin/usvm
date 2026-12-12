@@ -733,12 +733,7 @@ private class Executor(
                 live.todo.addLast { afterBody ->
                     val next = lift(afterBody, listOf(acc, afterBody.pop())) { Item(it[0] as Item?, it[1]) }
                     afterBody.todo.addLast(conditionalLoop(node, next))
-                    // Native OpenSCAD binds each increment before evaluating the next.
-                    for (binding in node[3].asJsonArray.asList().asReversed()) {
-                        val pair = binding.asJsonArray
-                        afterBody.todo.addLast { it.env = it.env.bind(pair[0].text(), it.pop()) }
-                        afterBody.todo.addLast(eval(pair[1]))
-                    }
+                    increment(afterBody, node[3].asJsonArray)
                 }
                 live.todo.addLast(eval(node[2]))
             }, { done ->
@@ -746,6 +741,48 @@ private class Executor(
             })
         }
         state.todo.addLast(eval(node[1]))
+    }
+
+    private fun increment(state: MachineState, updates: JsonArray) {
+        // Increments are sequential in a fresh lexical scope. A closure from
+        // the body still sees the previous iteration until *all* updates
+        // finish. A closure created here retains this update's own cells.
+        val outer = state.env
+        var cells: MutableMap<String, SymbolicValue>? = null
+        for (update in updates) {
+            val name = update.asJsonArray[0].text()
+            if (!name.startsWith("$#local:") || cells?.containsKey(name) == true) continue
+            val cell = outer[name] ?: continue
+            val old = state.fileValues[cell] ?: continue
+            val slot = diagrams.constant(FileCell())
+            if (cells == null) cells = mutableMapOf()
+            cells[name] = slot
+            state.fileValues[slot] = old
+        }
+        cells?.let { captured ->
+            state.env = outer.extend { putAll(captured) }
+            // 2026 keeps the new iteration's frame. Only 2021.01 copies
+            // finished updates into the mutable frame captured by the body.
+            if ((System.getenv("USVM_OPENSCAD_STANDARD") ?: "2021.01") != "2021.01") return@let
+            state.todo.addLast { done ->
+                done.env = done.env.extend {
+                    for ((name, slot) in captured) {
+                        val cell = outer.getValue(name)
+                        done.fileValues[cell] = done.fileValues.getValue(slot)
+                        put(name, cell)
+                    }
+                }
+            }
+        }
+        for (binding in updates.asList().asReversed()) {
+            val pair = binding.asJsonArray
+            val name = pair[0].text()
+            val slot = cells?.get(name)
+            state.todo.addLast {
+                if (slot == null) it.env = it.env.bind(name, it.pop()) else it.fileValues[slot] = it.pop()
+            }
+            state.todo.addLast(eval(pair[1]))
+        }
     }
 
     private fun iteration(

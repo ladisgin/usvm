@@ -54,6 +54,10 @@ class DialectFeatures(unittest.TestCase):
 
     def test_legacy(self):
         self.duplicates()
+        self.check("x=1; linear_extrude(height=2,$fn=8){ $fn=3; f=function() x+$fn; x=2; assert(f()==5); square(1); }",
+                   "confirmed")
+        self.check("x=1; linear_extrude(height=2){ $fn=3; f=function() x+$fn; x=2; assert(f()==5); square(1); }")
+        self.check("translate([0,0,0],$fn=4){ $fn=5; f=function()1; assert($fn==4); }")
         self.check("x=1; // [0:2:4]\nassert(x!=1);", "confirmed", "--customizer")
         self.check('assert(is_undef(log("a",assert(false)1)));')
         self.check("""
@@ -109,6 +113,15 @@ class DialectFeatures(unittest.TestCase):
         self.exe = os.environ[key]
         self.options = ["--standard", standard, "--openscad", self.exe]
         self.duplicates()
+        self.check("""
+            fs=[for(i=0;i<3;i=i+1) function()i];
+            gs=[for(i=0,f=function()i;i<3;f=function()i,i=i+1) f];
+            assert([for(f=fs) f()]==[0,1,2]);
+            assert([for(g=gs) g()]==[0,1,2]);
+            assert([for(i=0,f=function()i;i<3;i=i+1) f()]==[0,0,0]);
+            assert([for(f=function()x,x=2,i=0;i<3;i=i+1,x=i) f()]==[2,2,2]);
+            translate([0,0,0],$fn=4){ $fn=5; f=function()1; assert($fn==5); }
+        """)
         (self.root / "a.json").write_text('{"x":[1,true,null],"n":{"a":2},"num":-0,"val":-0.0}')
         self.check(r'''
             function dup(x=1,x=assert(false)2)=x;

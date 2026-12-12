@@ -727,12 +727,22 @@ class Compiler:
             local = env.copy()
             slots = {}
             initial = []
+            # A lambda created anywhere in a C-style loop can read a name
+            # written later, including after the last iteration has finished.
+            captured = set(closure_identifiers(n))
+            cells = {}
+            for assignment in [*n.inits, *n.incrs]:
+                name = assignment.name.name
+                if name in captured and name not in cells and not name.startswith("$"):
+                    key = cells[name] = "$#local:" + self.fresh(name)
+                    initial.append([key, self.expr(assignment.name, env)])
+                    local[name] = ["var", key]
             for assignment in n.inits:
                 name = assignment.name.name
                 if name in slots:
                     initial.append([self.fresh("discard"), self.expr(assignment.expr, local)])
                     continue
-                slots[name] = self.loop_key(name)
+                slots[name] = cells.get(name) or self.loop_key(name)
                 initial.append([slots[name], self.expr(assignment.expr, local)])
                 local[name] = ["var", slots[name]]
             introduced = {}
@@ -743,6 +753,9 @@ class Compiler:
                         return self.fail(n, "Uninitialized special C-style loop variable")
                     continue
                 if name not in slots:
+                    if name in cells:
+                        slots[name] = cells[name]
+                        continue
                     slots[name] = self.fresh(name)
                     seen = introduced[name] = self.fresh("assigned")
                     initial.append([seen, lit(False)])
@@ -1647,7 +1660,10 @@ class SourceCompiler(Compiler):
             return type(node).__name__ == "FunctionLiteral" or any(
                 captures_block(v) for k, v in vars(node).items() if k != "position")
 
-        cells = any(captures_block(a.expr) for a in assignments.values())
+        # A nested function can also return a lambda during initialization.
+        # Its body and defaults capture the same cells as a literal in the RHS.
+        cells = any(captures_block(a.expr) for a in assignments.values()) or any(
+            captures_block(node) for (kind, _), node in declarations.items() if kind == "function")
         if declarations or cells:
             return self.declaration_block(assignments, declarations, statements, env, cells)
         bindings, local = self.bind(assignments.values(), env)
@@ -1678,7 +1694,7 @@ class SourceCompiler(Compiler):
             initial = env[name] if name in env else self.expr(assignments[name].name, env)
             # A captured cell initially holds the visible outer value. The
             # assignment below updates the same cell even across closure calls.
-            slot = ("$#global:" if cells and name in assignments else "$") + self.fresh(name)
+            slot = ("$#local:" if cells and name in assignments else "$") + self.fresh(name)
             bindings.append([slot, initial])
             closure[name] = ["var", slot]
 
@@ -1693,8 +1709,8 @@ class SourceCompiler(Compiler):
             if name.startswith("$"):
                 closure[name] = ["var", name]
         body = ["op", "concat", *[compiler.module(child, closure) for child in statements]]
-        if cells:
-            return [], ["file", bindings, body]
+        # Keep the bindings visible to builtin_children so the caller's special
+        # arguments retain their dialect-specific precedence.
         return bindings, body
 
     def loop_key(self, name):

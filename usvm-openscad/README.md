@@ -98,6 +98,16 @@ An input JSON object maps names to nonempty arrays of choices (including vectors
 
 The source pipeline checks assertions and Boolean functions over the machine’s finite value/operation profile. Supply a geometry property to check the rendered part. Set `--max-steps`, `--max-nodes`, `--max-call-depth` and `--timeout` to bound search and replay. Run `./gradlew :usvm-openscad:test :usvm-openscad:sourceTest` for machine, frontend and source-to-native integration tests.
 
+### Capturing later assignments
+
+A local lambda can read a variable before and after its assignment in the
+same block or `let`. In `x=1; module m(){ f=function() x; a=f(); x=2; echo(a,f()); } m();`
+the calls read 1 and 2. Each activation keeps its own captured values.
+In OpenSCAD 2021.01 a lambda from the body of a C-style comprehension
+can observe later updates to the loop variables. The 2026 profiles
+preserve each iteration's bindings. In all three profiles an update
+expression has its own scope.
+
 ### Diagnosing rejected libraries
 
 Use `analyze model.scad --diagnose-use-errors` to investigate a finite model assertion after a syntax error in a library loaded through `use`. The report lists parser locations and calls to functions lost with the rejected translation unit. An unresolved call to one of these functions returns `undef` and skips its arguments. A syntax error reached through the main file’s own `include` chain remains fatal.
