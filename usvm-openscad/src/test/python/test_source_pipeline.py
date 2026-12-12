@@ -754,6 +754,21 @@ function check(s) = let(x=rands(0,1,2,seed_value=s))
         self.assertTrue(0 < x < 3 and not float(x).is_integer())
         self.assertEqual("postcondition", report["replay"]["reason"])
 
+    def test_interval_contact_is_confirmed_before_subdivision(self):
+        source = self.write("contact.scad", "function assembly(hole,outer) = hole < outer;")
+        # Adjacent thresholds have opposite low mantissa bits.
+        for mode in ("interval", "taylor"):
+            for h in (2.1, 2.1000000000000005):
+                with self.subTest(mode=mode, h=h):
+                    inputs = {"hole": {"real": [1, h]}, "outer": {"real": [h, 3]}}
+                    report = self.run_cli(1, "confirmed", "analyze", source, "--contract", "assembly",
+                                          "--trig-mode", mode, "--interval-max-boxes", "1",
+                                          "--inputs", json.dumps(inputs))
+                    self.assertEqual({"hole": h, "outer": h}, report["analysis"]["inputs"])
+                    metrics = report["analysis"]["metrics"]
+                    self.assertEqual(1, metrics["boxesChecked"])
+                    self.assertIn(metrics["pointsChecked"], (4, 5))
+
     def test_square_root_of_a_continuous_input(self):
         source = self.write("sqrt.scad", "function check(x) = sqrt(x)>=0 && sqrt(x)<=2;")
         args = ("analyze", source, "--contract", "check", "--interval-max-boxes", "1")
@@ -786,6 +801,55 @@ function check(s) = let(x=rands(0,1,2,seed_value=s))
                                "--interval-trace", "1")
         self.assertEqual("refine", witness["analysis"]["intervalTrace"][0]["status"])
         self.assertGreaterEqual(witness["analysis"]["inputs"]["x"], 3)
+
+    def test_transitive_interval_order_proves_chains_and_replays_equal_endpoints(self):
+        source = self.write("order.scad", """
+function chain(a,b,c) = a <= b && b <= c ? a <= c : true;
+function strict(a,b,c) = a <= b && b <= c ? a < c : true;
+function reverse(a,b,c) = a >= b || b > c ? true : c > a;
+""")
+        for mode in ("interval", "taylor"):
+            args = ("analyze", source, "--inputs", json.dumps(dict.fromkeys("abc", {"real": [1, 3]})),
+                    "--trig-mode", mode, "--interval-max-boxes", "1", "--contract")
+            for name in ("chain", "reverse"):
+                with self.subTest(mode=mode, name=name):
+                    metrics = self.run_cli(0, "no_violation", *args, name)["analysis"]["metrics"]
+                    self.assertEqual((1, 0), (metrics["boxesChecked"], metrics["pointsChecked"]))
+            report = self.run_cli(1, "confirmed", *args, "strict")
+            self.assertEqual(dict.fromkeys("abc", 2), report["analysis"]["inputs"])
+
+    def test_transitive_order_propagates_tighter_endpoint_bounds(self):
+        source = self.write("narrow.scad", """
+function upper(a,b,c) = a<=b && b<=c && a<=c ? a+1<=5 : true;
+function lower(a,b,c) = a>=b && b>=c && a>=c ? a-1>=5 : true;
+""")
+        for name, ends in (("upper", [1, 3]), ("lower", [7, 10])):
+            with self.subTest(name=name):
+                inputs = {"a": {"real": [1, 10]}, "b": {"real": [1, 10]}, "c": {"real": ends}}
+                report = self.run_cli(0, "no_violation", "analyze", source, "--contract", name,
+                                      "--trig-mode", "interval", "--interval-max-boxes", "1",
+                                      "--inputs", json.dumps(inputs))
+                self.assertEqual(0, report["analysis"]["metrics"]["pointsChecked"])
+
+    def test_interval_order_carries_strictness_through_equality(self):
+        source = self.write("long.scad", "function check(a,b,c,d) = a<b && b==c && c<=d ? a<d : true;")
+        result = self.run_cli(0, "no_violation", "analyze", source, "--contract", "check",
+                              "--trig-mode", "interval", "--interval-max-boxes", "1",
+                              "--inputs", json.dumps(dict.fromkeys("abcd", {"real": [1, 3]})))
+        self.assertEqual(0, result["analysis"]["metrics"]["pointsChecked"])
+
+    def test_interval_order_does_not_chain_two_upper_bounds_or_two_disequalities(self):
+        source = self.write("unordered.scad", """
+function common(a,b,c) = a <= b && c <= b ? a <= c : true;
+function distinct(a,b,c) = a != b && b != c ? a != c : true;
+""")
+        for name, high in (("common", 2), ("distinct", 3)):
+            with self.subTest(name=name):
+                inputs = {"a": {"real": [1, 3]}, "b": {"real": [1, 5]}, "c": {"real": [1, high]}}
+                result = self.run_cli(1, "confirmed", "analyze", source, "--contract", name,
+                                      "--trig-mode", "interval", "--interval-max-boxes", "1",
+                                      "--inputs", json.dumps(inputs))
+                self.assertEqual({"a": 2, "b": 3, "c": (1 + high) / 2}, result["analysis"]["inputs"])
 
     def test_interval_proof_and_box_budget(self):
         source = self.write("check.scad", "function check(a) = sin(a)+cos(a) < 1.5;")

@@ -30,6 +30,62 @@ class IntervalSearchTest {
         assertEquals(expected, certified)
         assertEquals(IntervalSearchStatus.SATISFIED, result.status)
         assertEquals(7, result.boxesChecked)
+        assertEquals(7L, result.pointsChecked) // Five root probes and two child centers.
+    }
+
+    @Test
+    fun `both mixed corners are checked before subdivision even with a fixed axis`() {
+        val domain = mapOf(
+            "x" to RealInterval(1.0, 3.0),
+            "fixed" to RealInterval(7.0, 7.0),
+            "y" to RealInterval(3.0, 5.0),
+        )
+        fun point(x: Double, y: Double) = mapOf("x" to x, "fixed" to 7.0, "y" to y)
+        val expected = listOf(point(2.0, 4.0), point(1.0, 3.0), point(3.0, 5.0), point(3.0, 3.0), point(1.0, 5.0))
+        for (target in expected.takeLast(2)) {
+            val checked = mutableListOf<Map<String, Double>>()
+            val result = IntervalSearch.search(domain, 1, { IntervalDecision.REFINE }, { probe ->
+                checked += probe
+                probe.takeIf { it == target }
+            })
+            assertEquals(IntervalSearchStatus.WITNESS, result.status)
+            assertEquals(target, result.witness)
+            assertEquals(expected.take(expected.indexOf(target) + 1), checked)
+            assertEquals(checked.size.toLong(), result.pointsChecked)
+        }
+    }
+
+    @Test
+    fun `mixed probes are unique and cannot certify an indivisible rectangle`() {
+        val adjacent = RealInterval(1.0, Math.nextUp(1.0))
+        val checked = mutableSetOf<Map<String, Double>>()
+        val result = IntervalSearch.search<Unit>(
+            mapOf("x" to adjacent, "y" to adjacent), 1,
+            assess = { IntervalDecision.REFINE },
+            witnessAt = { checked.add(it); null },
+        )
+        assertEquals(IntervalSearchStatus.INCONCLUSIVE, result.status)
+        assertEquals(4, checked.size)
+        assertEquals(4L, result.pointsChecked)
+    }
+
+    @Test
+    fun `a negative zero singleton produces one signed probe`() {
+        val result = IntervalSearch.search<Unit>(
+            mapOf("x" to RealInterval(-0.0, -0.0)), 1,
+            assess = { IntervalDecision.REFINE },
+            witnessAt = { assertEquals((-0.0).toRawBits(), it.getValue("x").toRawBits()); null },
+        )
+        assertEquals(1L, result.pointsChecked)
+        assertEquals(IntervalSearchStatus.INCONCLUSIVE, result.status)
+    }
+
+    @Test
+    fun `higher dimensions retain the center and diagonal probe budget`() {
+        val domain = listOf("a", "b", "c").associateWith { RealInterval(1.0, 3.0) }
+        val result = IntervalSearch.search<Unit>(domain, 1, { IntervalDecision.REFINE }, { null })
+        assertEquals(IntervalSearchStatus.BUDGET_EXHAUSTED, result.status)
+        assertEquals(3L, result.pointsChecked)
     }
 
     @Test

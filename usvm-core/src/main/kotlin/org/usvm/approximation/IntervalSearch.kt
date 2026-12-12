@@ -53,7 +53,16 @@ object IntervalSearch {
 
             val center = bounds.mapValues { (_, interval) -> midpoint(interval) }
             val probes = if (boxesChecked == 1) {
-                listOf(center, bounds.mapValues { it.value.lower }, bounds.mapValues { it.value.upper }).distinct()
+                val lower = bounds.mapValues { it.value.lower }
+                val upper = bounds.mapValues { it.value.upper }
+                val rootProbes = mutableListOf(center, lower, upper)
+                // Preserve the original probe order. With exactly two varying axes
+                // the other two corners complete the rectangle at constant probe cost.
+                val varying = bounds.filterValues { it.lower < it.upper }
+                if (varying.size == 2) {
+                    for ((name, interval) in varying) rootProbes += lower + (name to interval.upper)
+                }
+                rootProbes.distinct()
             } else {
                 listOf(center)
             }
@@ -90,6 +99,8 @@ object IntervalSearch {
     private fun midpoint(interval: RealInterval): Double {
         val lo = interval.lower
         val hi = interval.upper
+        // Adding +0 to a fixed negative zero would create a duplicate probe with the wrong sign.
+        if (lo.toRawBits() == hi.toRawBits()) return lo
         val span = hi - lo
         return if (span.isFinite()) lo + span / 2 else lo / 2 + hi / 2
     }

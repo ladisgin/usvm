@@ -9,10 +9,19 @@ private const val GREATER = 4
 private const val ALL = LESS or EQUAL or GREATER
 private fun reverse(mask: Int) = ((mask and LESS) shl 2) or (mask and EQUAL) or ((mask and GREATER) shr 2)
 
+// Compose x:y and y:z. Opposite directions allow any order of the endpoints.
+// Along a monotone chain, equality survives only if both links permit it.
+private fun compose(first: Int, second: Int): Int {
+    if (first == EQUAL) return second
+    if (second == EQUAL) return first
+    val directions = (first or second) and (LESS or GREATER)
+    return if (directions == (LESS or GREATER)) ALL else directions or (first and second and EQUAL)
+}
+
 internal class OrderSplit(val left: Any, val right: Any, val mask: Int) : RuntimeException(null, null, false, false)
 
 internal class OrderFacts(
-    private val orders: Map<Pair<Any, Any>, Int> = emptyMap(),
+    private val orders: Map<Any, Map<Any, Int>> = emptyMap(),
     private val domains: Map<RealInput, RealInterval> = emptyMap(),
 ) {
     fun domain(input: RealInput) = domains[input] ?: input.domain
@@ -34,35 +43,74 @@ internal class OrderFacts(
             "!=" -> LESS or GREATER
             else -> return null
         }
-        val known = if (left == right) EQUAL else orders[left to right] ?: ALL
-        return when {
+        fun decide(known: Int): Boolean? = when {
             known and mask == 0 -> false
             known and mask == known -> true
-            else -> throw OrderSplit(left, right, mask)
+            else -> null
         }
+        val direct = if (left == right) EQUAL else orders[left]?.get(right) ?: ALL
+        return decide(direct) ?: decide(implied(left, right)) ?: throw OrderSplit(left, right, mask)
+    }
+
+    // Compute just the requested row of the closure before forking. Intersect
+    // all paths from left. Each vertex can lose at most three bits.
+    private fun implied(left: Any, right: Any): Int {
+        if (left !in orders || right !in orders) return ALL
+        val known = mutableMapOf(left to EQUAL)
+        val pending = ArrayDeque<Any>()
+        pending.addLast(left)
+        while (pending.isNotEmpty()) {
+            val via = pending.removeFirst()
+            val first = known.getValue(via)
+            for ((end, second) in orders.getValue(via)) {
+                val before = known[end] ?: ALL
+                val after = before and compose(first, second)
+                if (after == 0) return ALL // Inconsistent assumptions. Leave the decision to the existing split.
+                if (after == before) continue
+                known[end] = after
+                pending.addLast(end)
+            }
+        }
+        return known[right] ?: ALL
     }
 
     fun assume(split: OrderSplit, truth: Boolean): OrderFacts {
         val (left, right) = split.left to split.right
-        val old = orders[left to right] ?: ALL
+        val old = orders[left]?.get(right) ?: ALL
         val mask = old and if (truth) split.mask else (ALL xor split.mask)
-        val nextOrders = orders + ((left to right) to mask) + ((right to left) to reverse(mask))
-        var nextDomains = domains
+        val nextOrders = orders.toMutableMap()
+        nextOrders[left] = orders[left].orEmpty() + (right to mask)
+        nextOrders[right] = orders[right].orEmpty() + (left to reverse(mask))
+        val nextDomains = domains.toMutableMap()
+        val changed = ArrayDeque<RealInput>()
+        fun currentDomain(input: RealInput) = nextDomains[input] ?: input.domain
         fun narrow(input: Any, other: Any, allowed: Int) {
             if (input !is RealInput) return
             val range = when (other) {
-                is RealInput -> domain(other)
+                is RealInput -> currentDomain(other)
                 is Double -> RealInterval(other, other)
                 else -> return
             }
-            val current = domain(input)
+            val current = currentDomain(input)
             // Keep strict endpoints closed; their strictness is retained by the order mask.
             val lo = if (allowed and LESS == 0) maxOf(current.lower, range.lower) else current.lower
             val hi = if (allowed and GREATER == 0) minOf(current.upper, range.upper) else current.upper
-            nextDomains = nextDomains + (input to RealInterval(lo, hi))
+            // A contradictory path cannot exclude any concrete input. Keep
+            // the prior enclosure instead of constructing an empty interval.
+            if (lo > hi || (lo == current.lower && hi == current.upper)) return
+            nextDomains[input] = RealInterval(lo, hi)
+            changed.addLast(input)
         }
         narrow(left, right, mask)
         narrow(right, left, reverse(mask))
+        // A comparison discharged by transitivity no longer calls assume.
+        // Propagate each tightened bound to its neighbours here instead.
+        while (changed.isNotEmpty()) {
+            val via = changed.removeFirst()
+            for ((neighbour, relation) in nextOrders.getValue(via)) {
+                narrow(neighbour, via, reverse(relation))
+            }
+        }
         return OrderFacts(nextOrders, nextDomains)
     }
 }
