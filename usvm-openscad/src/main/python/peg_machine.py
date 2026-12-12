@@ -93,7 +93,9 @@ def pure_value(expr):
     """The unused result of these operations cannot conceal a call or a check."""
     if expr[0] in ("lit", "var"):
         return True
-    return expr[0] in ("op", "vec") and all(
+    # A conditional is independent of special bindings only when its
+    # condition and BOTH branches are safe, including the untaken one.
+    return expr[0] in ("op", "vec", "if") and all(
         pure_value(arg) for arg in expr[2 if expr[0] == "op" else 1 :]
     )
 

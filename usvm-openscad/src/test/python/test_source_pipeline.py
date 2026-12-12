@@ -406,6 +406,31 @@ echo([for(a=[1:8],b=[1:8],p=[1:6]) (lookup(p,[[0,a],[7,b]])-(a*(7-p)+b*p)/7)*2^5
                     if engine == "hybrid":
                         self.assertEqual(0, report["analysis"]["metrics"]["geometryEvaluations"])
 
+    def test_conditional_diameter_independent_of_fragment_binding(self):
+        source = self.write("diameter.scad", """
+module part(d, cone, facets) {
+    cylinder(h=5, d1=d, d2=d*(cone ? 2 : 1), center=true, $fn=facets);
+}
+""")
+        query = {"kind": "bounds", "min": [None, None, -2.5], "max": [6, None, 2.5], "tolerance": 0.001}
+        args = ("analyze", source, "--module", "part", "--geometry", json.dumps(query))
+        for flags in ([], ["--observe-echo"], ["--geometry-engine", "native"]):
+            for cone, code, status in (([False], 0, "no_violation"), ([False, True], 1, "confirmed")):
+                domain = {"d": [12], "cone": cone, "facets": [24]}
+                report = self.run_cli(code, status, *args, *flags, "--inputs", json.dumps(domain))
+                if code:
+                    self.assertIs(report.get("analysis", report)["inputs"]["cone"], True)
+                    self.assertEqual(12, report.get("replay", report)["observation"]["max"][0])
+
+    def test_conditional_binding_checks_condition_and_both_branches(self):
+        for expr in ("$fn == 12 ? 1 : 2", "true ? $fn : 2", "true ? 1 : $fn",
+                     "false ? 1 : assert(false) 2", "false ? echo(1) 1 : 2"):
+            source = self.write("binding.scad", f"$fn=12; cylinder(h=4, d=({expr}), $fn=24);")
+            for flags in ([], ["--observe-echo"]):
+                with self.subTest(expr=expr, flags=flags):
+                    report = self.run_cli(3, "unsupported", "analyze", source, *flags)
+                    self.assertIn("binding order", report["analysis"]["reason"])
+
     def test_ambiguous_dynamic_binding_preserves_incompleteness(self):
         source = self.write("ambiguous.scad", """
 $fn=12;
