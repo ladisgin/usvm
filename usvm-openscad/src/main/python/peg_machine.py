@@ -1499,9 +1499,6 @@ class SourceCompiler(Compiler):
     def geometry_builtin(self, n, env, name):
         if name == "surface":
             return self.fail(n, "External geometry file in " + name)
-        if name in ("union", "difference", "intersection"):
-            # Native Boolean nodes ignore all actuals without evaluating them.
-            return self.group(self.block(n.children, env), name)
         if name in self.PRIMITIVES and any(type(child).__name__ not in ("CommentLine", "CommentSpan")
                                            for child in n.children):
             return self.fail(n, "Primitive " + name + " does not support child modules")
@@ -1614,10 +1611,11 @@ class SourceCompiler(Compiler):
                 return self.machine.call(self.scope, target, "module", name, self.arguments(n.arguments, env))
             if name == "children":
                 return self.selected_children(n, env)
+            if name in ("union", "difference", "intersection"):
+                # OpenSCAD 2021.01 evaluates only the children of built-in Boolean modules.
+                return self.group(self.block(n.children, env), name)
             if self.machine.geometry and (name in self.PRIMITIVES or name in self.GROUPS):
                 return self.geometry_builtin(n, env, name)
-            if self.machine.observe_echo and name in ("union", "difference", "intersection"):
-                return self.block(n.children, env)
             if name in self.PRIMITIVES or name in self.GROUPS:
                 specials = [arg.name.name for arg in n.arguments
                             if hasattr(arg, "name") and arg.name.name.startswith("$")]

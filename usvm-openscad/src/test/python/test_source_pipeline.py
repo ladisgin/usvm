@@ -196,6 +196,31 @@ union(echo("unused union operand") 1) echo("union child");
         lines = [line.removeprefix("ECHO: ") for line in native.read_text().splitlines() if line.startswith("ECHO: ")]
         self.assertEqual(values, [json.loads(line) for line in lines])
 
+    def test_boolean_modules_ignore_arguments_but_reach_child_assertions(self):
+        for name in ("union", "difference", "intersection"):
+            for condition in ("true", "false"):
+                with self.subTest(module=name, condition=condition):
+                    source = self.write("ignored.scad", f"{name}(assert({condition}) 0) cube();")
+                    report = self.run_cli(3, "no_assertions_reached", "analyze", source)
+                    self.assertEqual(0, report["analysis"]["metrics"]["assertionChecks"])
+            with self.subTest(module=name):
+                source = self.write("child.scad", f"{name}() assert(false) cube();")
+                report = self.run_cli(1, "confirmed", "analyze", source)
+                self.assertEqual(1, report["analysis"]["metrics"]["assertionChecks"])
+
+    def test_boolean_modules_preserve_echo_and_geometry_of_children(self):
+        query = {"kind": "bounds", "min": [0, 0, 0], "max": [1, 1, 1], "tolerance": 0.001}
+        for name in ("union", "difference", "intersection"):
+            with self.subTest(module=name):
+                source = self.write("children.scad", f'{name}(assert(false) 0) echo("child") cube();')
+                report = self.run_cli(0, "observed", "analyze", source, "--observe-echo")
+                self.assertEqual(["child"], [e["arguments"][0]["value"] for e in report["analysis"]["echoEvents"]])
+                self.run_cli(0, "no_violation", "analyze", source, "--geometry", json.dumps(query))
+
+    def test_user_defined_union_still_binds_its_argument(self):
+        source = self.write("override.scad", "module union(x) { assert(x > 0); children(); }\nunion(-1) cube();")
+        self.run_cli(1, "confirmed", "analyze", source)
+
     def test_offset_fragment_argument_scope_matches_openscad(self):
         source = self.write("offset.scad", """
 $fa=12;
