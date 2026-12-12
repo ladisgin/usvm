@@ -72,14 +72,14 @@ object CorpusMachine {
     }
 
     private fun analyzeWithBackend(program: JsonObject, backend: RealTheoryBackend): JsonObject {
-        validateMachineIr(program)
+        val axisOrder = validateMachineIr(program)
         require(!program.has("intervalMaxBoxes") || program.has("continuousInputs")) {
             "intervalMaxBoxes requires continuousInputs"
         }
         require(!program.has("intervalTraceLimit") || program.has("continuousInputs")) {
             "intervalTraceLimit requires continuousInputs"
         }
-        if (!program.has("continuousInputs")) return Executor(program).run()
+        if (!program.has("continuousInputs")) return Executor(program, axisOrder = axisOrder).run()
         return analyzeIntervals(program) { values, intervalEvaluation, steps, geometry ->
             Executor(program, values, if (intervalEvaluation) backend else null, steps, geometry).run()
         }
@@ -157,6 +157,7 @@ private class Executor(
     private val intervalBackend: RealTheoryBackend? = null,
     stepBudget: Int? = null,
     sharedGeometry: GeometryExecution? = null,
+    private val axisOrder: IntArray? = null,
 ) : UInterpreter<MachineState>() {
     private val limits = program.getAsJsonObject("limits") ?: JsonObject()
     private fun limit(key: String, default: Int): Int {
@@ -200,7 +201,7 @@ private class Executor(
     private var refinementSource: JsonElement? = null
 
     fun run(): JsonObject = try {
-        diagrams = DecisionDiagrams(axes.map { it.choices.size() }, maxNodes)
+        diagrams = DecisionDiagrams(axes.map { it.choices.size() }, maxNodes, axisOrder)
         explore()
     } catch (e: IntervalRefinement) {
         report(Outcome("refine", e.message ?: "Undecided interval condition", refinementSource, null)).apply {

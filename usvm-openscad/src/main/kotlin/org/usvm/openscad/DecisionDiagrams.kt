@@ -11,8 +11,16 @@ internal class DiagramBudgetExceeded(message: String) : RuntimeException(message
  * Identical subgraphs have one handle and a branch with identical children disappears.
  * Terminals may hold any immutable machine value. Path predicates have Boolean leaves.
  */
-internal class DecisionDiagrams(domainSizes: List<Int>, private val maxNodes: Int) {
-    private val sizes = domainSizes.toList()
+internal class DecisionDiagrams(
+    domainSizes: List<Int>,
+    private val maxNodes: Int,
+    private val axisOrder: IntArray? = null,
+) {
+    // Levels are internal. Variables and returned choice indices always use input order.
+    private val sizes = axisOrder?.map { domainSizes[it] } ?: domainSizes.toList()
+    private val levels = axisOrder?.let { order ->
+        IntArray(order.size).also { inverse -> order.forEachIndexed { level, input -> inverse[input] = level } }
+    }
     private sealed interface Node
     private data class Leaf(val value: Any?) : Node
     private data class Branch(val axis: Int, val children: List<Int>) : Node
@@ -85,8 +93,9 @@ internal class DecisionDiagrams(domainSizes: List<Int>, private val maxNodes: In
     }
 
     fun variable(axis: Int, choices: List<Any?>): Int {
-        require(axis in sizes.indices && choices.size == sizes[axis]) { "Wrong choices for axis $axis" }
-        return branch(axis, choices.map(::constant))
+        val level = levels?.get(axis) ?: axis
+        require(level in sizes.indices && choices.size == sizes[level]) { "Wrong choices for axis $axis" }
+        return branch(level, choices.map(::constant))
     }
 
     /** Invoke the primitive only on reachable terminal tuples. Outside the path its value is undef. */
@@ -165,12 +174,16 @@ internal class DecisionDiagrams(domainSizes: List<Int>, private val maxNodes: In
     fun evaluate(node: Int, model: IntArray): Any? {
         require(model.size == sizes.size)
         var current = nodes[node]
-        while (current is Branch) current = nodes[current.children[model[current.axis]]]
+        while (current is Branch) {
+            val input = axisOrder?.get(current.axis) ?: current.axis
+            current = nodes[current.children[model[input]]]
+        }
         return (current as Leaf).value
     }
 
     /** Visit the input choices allowed by a Boolean guard, including reduced (skipped) axes. */
     fun forEachModel(path: Int, visit: (IntArray) -> Unit) {
+        check(axisOrder == null) { "Ordered echo enumeration requires the original input order" }
         val model = IntArray(sizes.size)
         val guards = IntArray(sizes.size + 1)
         guards[0] = path
@@ -194,6 +207,7 @@ internal class DecisionDiagrams(domainSizes: List<Int>, private val maxNodes: In
     fun witness(path: Int): IntArray? {
         val no = unique[Leaf(false)]
         if (path == no) return null
+        if (axisOrder != null && nodes[path] is Branch) return orderedWitness(path, axisOrder)
         val model = IntArray(sizes.size)
         var current = nodes[path]
         while (current is Branch) {
@@ -202,6 +216,49 @@ internal class DecisionDiagrams(domainSizes: List<Int>, private val maxNodes: In
             current = nodes[current.children[choice]]
         }
         check((current as Leaf).value == true) { "Expected a Boolean path" }
+        return model
+    }
+
+    /** Minimize one original input index at a time subject to the previously fixed
+     * prefix. A subgraph skipping the requested input contributes zero if feasible.
+     * Handles are topological because children are interned before their parent.
+     * Work is bounded by the number of (relevant input, reachable node) pairs,
+     * independently of the number of models accepted by the guard. */
+    private fun orderedWitness(path: Int, order: IntArray): IntArray {
+        val pending = ArrayDeque<Int>()
+        val reachable = hashSetOf(path)
+        val relevant = sortedSetOf<Int>()
+        pending.addLast(path)
+        while (pending.isNotEmpty()) {
+            val node = nodes[pending.removeLast()] as? Branch ?: continue
+            relevant.add(order[node.axis])
+            for (child in node.children) if (reachable.add(child)) pending.addLast(child)
+        }
+        if (relevant.size.toLong() * reachable.size > maxNodes) {
+            throw DiagramBudgetExceeded("Ordered witness exceeds $maxNodes distinct subproblems")
+        }
+        val handles = reachable.sorted()
+        val model = IntArray(sizes.size)
+        val impossible = Int.MAX_VALUE
+        val best = HashMap<Int, Int>()
+        for (target in relevant) {
+            for (handle in handles) {
+                best[handle] = when (val node = nodes[handle]) {
+                    is Leaf -> if (node.value == true) 0 else impossible
+                    is Branch -> {
+                        val input = order[node.axis]
+                        when {
+                            input < target -> best.getValue(node.children[model[input]])
+                            input == target -> node.children.indexOfFirst { best.getValue(it) != impossible }
+                                .takeIf { it >= 0 } ?: impossible
+                            else -> node.children.minOf { best.getValue(it) }
+                        }
+                    }
+                }
+            }
+            model[target] = best.getValue(path)
+            check(model[target] != impossible) { "Expected a satisfiable Boolean path" }
+        }
         return model
     }
 

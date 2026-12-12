@@ -537,3 +537,26 @@ other conditionals retain lazy branching. Only finite machine queries
 without echo observation support this mode. The first candidate can
 change from DFS order to input order, and native replay still checks
 only the first candidate. The option is off by default.
+
+### Pairing related finite inputs
+
+Use `analyze --pair-axes` or set `"pairAxes": true` in the machine IR
+to place two input axes next to each other when both occur as direct
+`var` operands of a binary operation. For example, a sum of terms
+`abs(x[i] - y[i])` written with separate parameters `x0`, `y0`, etc.
+can use levels `x0, y0, x1, y1` even when the input keys start with
+`x0, x1, y0, y1`. The validator greedily picks disjoint pairs by name.
+It skips singleton axes and leaves unpaired inputs in relative order.
+Unused functions or shadowed names may suggest a worse order. The
+heuristic is opt-in and disabled during echo observation to preserve
+event order. Continuous queries and native enumeration reject the flag.
+
+The machine keeps the original input and choice order for reports and
+selects the lexicographically first choice indices within each path,
+including duplicate values. On a reordered diagram it minimizes one
+input at a time over the reachable graph with the previous choices
+fixed. Skipped inputs default to choice zero. The product of relevant
+axes and reachable nodes per witness query is bounded by `maxNodes`.
+Exceeding this bound reports `budget_exhausted`. Both diagram shape
+and the cost of finding a witness can change, so compare both modes
+with the same limits on the target model.

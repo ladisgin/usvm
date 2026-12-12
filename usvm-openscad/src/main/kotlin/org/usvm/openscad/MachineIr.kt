@@ -5,8 +5,9 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 
 /** Validate the instruction format separately from execution. An explicit unsupported
- * operation is a well-formed instruction and is diagnosed only if its path is reachable. */
-internal fun validateMachineIr(program: JsonObject) {
+ * operation is a well-formed instruction and is diagnosed only if its path is reachable.
+ * Return an optional mapping from internal diagram levels to original input indices. */
+internal fun validateMachineIr(program: JsonObject): IntArray? {
     fun array(value: JsonElement?, path: String): JsonArray {
         require(value != null && value.isJsonArray) { "$path: expected an array" }
         return value.asJsonArray
@@ -81,6 +82,12 @@ internal fun validateMachineIr(program: JsonObject) {
             }
         }
     }
+    program["pairAxes"]?.let {
+        require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "pairAxes: expected a Boolean" }
+        require(!it.asBoolean || !program.has("continuousInputs")) { "pairAxes requires finite inputs" }
+    }
+    val pairs = if (program["pairAxes"]?.asBoolean == true && program["observeEcho"]?.asBoolean != true)
+        AxisPairs(inputs) else null
     program["observation"]?.let {
         require(name(it, "observation") in setOf("polyhedron_faces", "csg_complexity")) { "Unknown machine observation" }
         require(!program.has("continuousInputs") && inputs.entrySet().all { (_, values) -> values.asJsonArray.size() == 1 }) {
@@ -196,9 +203,46 @@ internal fun validateMachineIr(program: JsonObject) {
                     else -> 0..Int.MAX_VALUE
                 }
                 require(operands in counts) { "$path: $op does not take $operands operands" }
+                if (operands == 2) pairs?.consider(node[2], node[3])
                 for (i in 2 until node.size()) child(i)
             }
             else -> throw IllegalArgumentException("$path: unknown IR instruction $tag")
         }
+    }
+    return pairs?.order()
+}
+
+/** Greedy, disjoint pairs. A shadowed name may suggest a poor ordering, but it
+ * cannot change a binding. Never expand calls or follow shared expression refs. */
+private class AxisPairs(private val inputs: JsonObject) {
+    private val indices = inputs.keySet().withIndex().associate { it.value to it.index }
+    private val partner = IntArray(inputs.size()) { -1 }
+
+    private fun input(expr: JsonElement): Int? {
+        val node = expr as? JsonArray ?: return null
+        if (node.size() != 2 || !node[0].isJsonPrimitive || node[0].asString != "var" ||
+            !node[1].isJsonPrimitive) return null
+        val name = node[1].asString
+        val i = indices[name] ?: return null
+        return i.takeIf { partner[it] < 0 && inputs[name].asJsonArray.size() > 1 }
+    }
+
+    fun consider(left: JsonElement, right: JsonElement) {
+        val a = input(left) ?: return
+        val b = input(right) ?: return
+        if (a == b) return
+        partner[a] = b
+        partner[b] = a
+    }
+
+    fun order(): IntArray? {
+        val order = IntArray(partner.size)
+        var next = 0
+        for ((i, other) in partner.withIndex()) {
+            if (other in 0 until i) continue
+            order[next++] = i
+            if (other > i) order[next++] = other
+        }
+        return order.takeUnless { it.indices.all { index -> it[index] == index } }
     }
 }

@@ -177,6 +177,8 @@ def make_parser():
                          help="visit the smaller finite branch first (can change the first witness)")
     analyze.add_argument("--merge-literal-if", action="store_true",
                          help="select between numeric literals on the finite diagram (can change the first witness)")
+    analyze.add_argument("--pair-axes", action="store_true",
+                         help="pair related finite inputs in decision diagrams (disabled during echo observation)")
     analyze.add_argument("--observe-echo", action="store_true", help="record ordered echo events for finite inputs")
     analyze.add_argument("--max-echo-records", type=positive_int, help="maximum event/input records (default: 10000)")
     query = analyze.add_mutually_exclusive_group()
@@ -375,6 +377,8 @@ def execute(args):
         for flag in ("small_branch_first", "merge_literal_if"):
             if getattr(args, flag):
                 raise InputError(f"--{flag.replace('_', '-')} requires finite machine execution without echo observation")
+    if args.pair_axes and (continuous or args.geometry_engine == "native"):
+        raise InputError("--pair-axes requires finite symbolic execution")
     if args.max_echo_records and not args.observe_echo:
         raise InputError("--max-echo-records requires --observe-echo")
     if args.observe_echo and (continuous or args.geometry_engine == "native"):
@@ -456,6 +460,8 @@ def execute(args):
         program["smallBranchFirst"] = True
     if args.merge_literal_if:
         program["mergeLiteralIf"] = True
+    if args.pair_axes:
+        program["pairAxes"] = True
     if args.reclaim_call_nodes:
         program["reclaimCallNodes"] = True
     program["limits"] = {key: value for key, value in (("maxSteps", args.max_steps),
