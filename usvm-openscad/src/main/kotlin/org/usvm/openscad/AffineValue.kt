@@ -126,5 +126,6 @@ internal data class AffineValue(
 internal fun intervalBoundsOrNull(value: Any?): RealInterval? = when (value) {
     is RealInterval -> value
     is AffineValue -> value.bounds
+    is IntervalExtremum -> value.bounds
     else -> null
 }

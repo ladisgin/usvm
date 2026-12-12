@@ -109,6 +109,7 @@ internal class GeometryExecution(
         if (name !in operators) unsupportedGeometry("Unsupported CSG operator: $name")
         val labels = vector(operands[1])
         fun boundedArgument(value: Any?): Any? = when (value) {
+            is IntervalExtremum -> boundedArgument(value.select(requireNotNull(facts)))
             is AffineValue -> value.copy(bounds = value.enclose(requireNotNull(facts), value.bounds))
             is List<*> -> value.map(::boundedArgument)
             else -> value

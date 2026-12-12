@@ -882,6 +882,41 @@ function independent_ratio(x,y) = x/y==1;
         self.assertEqual("refine", witness["analysis"]["intervalTrace"][0]["status"])
         self.assertGreaterEqual(witness["analysis"]["inputs"]["x"], 3)
 
+    def test_independent_extrema_prove_bounds_without_order_forks(self):
+        pairs = [f"x{i},y{i}" for i in range(16)]
+        params = ",".join(pairs)
+        inputs = json.dumps(dict.fromkeys(params.split(","), {"real": [1, 3]}))
+        for op, bound in (("max", "<=3"), ("min", ">=1")):
+            predicate = " && ".join(f"{op}({pair}){bound}" for pair in pairs)
+            source = self.write("many.scad", f"function check({params}) = {predicate};")
+            for mode in ("interval", "taylor"):
+                with self.subTest(op=op, mode=mode):
+                    result = self.run_cli(0, "no_violation", "analyze", source, "--contract", "check",
+                                          "--inputs", inputs, "--trig-mode", mode, "--interval-max-boxes", "1")
+                    metrics = result["analysis"]["metrics"]
+                    self.assertEqual((1, 0, 0), (metrics["boxesChecked"], metrics["pointsChecked"], metrics["forks"]))
+
+    def test_extrema_keep_operand_identity_and_replay_uncertain_comparisons(self):
+        source = self.write("selected.scad", """
+function dominates(x,y) = let(m=max(x,y)) m>=x && m>=y;
+function nested(x,y) = max([max(x,y),x])>=x && min([min(x,y),4])<=y;
+function separated(x,y) = let(m=max(x,y)) x>2.5 && y<1.5 ? m==x : true;
+function narrowed(x,y) = let(m=max(x,y)) x<=2 && y<=2 ? norm([m])<2.5 : true;
+function upper(x,y) = max(x,y)<3;
+function lower(x,y) = min(x,y)>1;
+function first(x,y) = max(x,y)==x;
+""")
+        args = ("analyze", source, "--inputs", json.dumps(dict.fromkeys("xy", {"real": [1, 3]})),
+                "--trig-mode", "interval", "--interval-max-boxes", "1", "--contract")
+        for name in ("dominates", "nested", "narrowed", "separated"):
+            with self.subTest(name=name):
+                metrics = self.run_cli(0, "no_violation", *args, name)["analysis"]["metrics"]
+                self.assertEqual((1, 0), (metrics["boxesChecked"], metrics["pointsChecked"]))
+        for name, x, y in (("upper", 3, 3), ("lower", 1, 1), ("first", 1, 3)):
+            with self.subTest(name=name):
+                result = self.run_cli(1, "confirmed", *args, name)
+                self.assertEqual({"x": x, "y": y}, result["analysis"]["inputs"])
+
     def test_extrema_preserve_touching_bounds_and_order_overlapping_inputs(self):
         source = self.write("extrema.scad", """
 function constrain(v, minval, maxval) = min(maxval, max(minval, v));

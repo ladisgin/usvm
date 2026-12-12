@@ -74,6 +74,7 @@ object ValueOperations {
         is Boolean -> value
         is RealInterval -> intervalTruth(value)
         is AffineValue -> intervalTruth(value.bounds)
+        is IntervalExtremum -> intervalTruth(value.bounds)
         is Number -> value.toDouble() != 0.0
         is String -> value.isNotEmpty()
         is List<*> -> value.isNotEmpty()

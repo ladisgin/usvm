@@ -10,8 +10,25 @@ import kotlin.math.floor
 
 internal class IntervalRefinement(message: String, val split: IntervalSplitHint? = null) : RuntimeException(message)
 
+// Delay the order split until a consumer actually needs the selected input.
+// The two operands are already evaluated real inputs, never expressions.
+internal data class IntervalExtremum(
+    val bounds: RealInterval,
+    val relation: String,
+    val first: AffineValue,
+    val second: AffineValue,
+) {
+    fun select(facts: OrderFacts): AffineValue {
+        // Later guards may separate the inputs via different constants,
+        // even when there is no comparison path between them.
+        val known = compare(relation, first.enclose(facts, first.bounds), second.enclose(facts, second.bounds))
+        val firstWins = known ?: requireNotNull(facts.compare(relation, first, second))
+        return if (firstWins) first else second
+    }
+}
+
 internal fun containsInterval(value: Any?): Boolean = when (value) {
-    is RealInterval, is AffineValue -> true
+    is RealInterval, is AffineValue, is IntervalExtremum -> true
     is List<*> -> value.any(::containsInterval)
     else -> false
 }
@@ -128,9 +145,29 @@ private fun intervalOperation(
 ): Any? {
     val first = args.firstOrNull()
     val second = args.getOrNull(1)
+    // A list can hide a pending choice. Resolve direct numeric elements
+    // with current path facts before an aggregate consumes their values.
+    if (first is List<*> && args.size == 1 && op in listOf("min", "max", "norm") &&
+        first.any { it is IntervalExtremum }) {
+        val selected = first.map { if (it is IntervalExtremum) it.select(facts) else it }
+        return intervalOperation(op, listOf(selected), backend, facts, unroundedProduct)
+    }
+    if (args.any { it is IntervalExtremum }) {
+        if (op in listOf("<", "<=", ">", ">=", "==", "!=") && args.size == 2 &&
+            args.all { intervalBoundsOrNull(it) != null || (it is Number && it.toDouble().isFinite()) }) {
+            // A stored enclosure can be wider than the current path. Only
+            // use it if the answer holds for the entire enclosure.
+            fun envelope(v: Any?) = intervalBoundsOrNull(v)
+                ?: (v as Number).toDouble().let { RealInterval(it, it) }
+            compare(op, envelope(first), envelope(second))?.let { return it }
+        }
+        val selected = args.map { if (it is IntervalExtremum) it.select(facts) else it }
+        return intervalOperation(op, selected, backend, facts, unroundedProduct)
+    }
     if (op == "-" && args.size == 1 && first is List<*>) {
         fun negate(v: Any?): Any? = when (v) {
             is List<*> -> v.map(::negate)
+            is IntervalExtremum -> v.select(facts).negated()
             is AffineValue -> v.negated()
             is RealInterval -> -v
             is Number -> -v.toDouble()
@@ -219,13 +256,15 @@ private fun intervalOperation(
         "min", "max" -> {
             val operands = (args.singleOrNull() as? List<*>) ?: args
             val ranges = operands.map { numeric(it, facts) }
-            // For a pair of real inputs use the existing path order, splitting
-            // only if needed. OpenSCAD retains the first argument on a tie.
+            fun envelope() = if (op == "min") RealInterval(ranges.minOf { it.lower }, ranges.minOf { it.upper })
+                else RealInterval(ranges.maxOf { it.lower }, ranges.maxOf { it.upper })
+            // OpenSCAD retains the first argument on a tie.
             if (operands.size == 2 && operands.all { it is AffineValue && it.input != null }) {
                 val relation = if (op == "min") "<=" else ">="
                 val firstWins = compare(relation, ranges[0], ranges[1])
-                    ?: facts.compare(relation, operands[0], operands[1])
+                    ?: facts.compare(relation, operands[0], operands[1], split = false)
                 if (firstWins != null) return operands[if (firstWins) 0 else 1]
+                return IntervalExtremum(envelope(), relation, operands[0] as AffineValue, operands[1] as AffineValue)
             }
             // Preserve the affine operand even when its range touches a
             // constant, e.g. min(2, max(1, x)) for x in [1,2]. A tie at
@@ -242,8 +281,7 @@ private fun intervalOperation(
                 }) return operands[i]
             // Both extrema are monotone in every operand, including correlated operands.
             // Evaluation only selects an existing value, so no floating-point padding is needed.
-            return if (op == "min") RealInterval(ranges.minOf { it.lower }, ranges.minOf { it.upper })
-            else RealInterval(ranges.maxOf { it.lower }, ranges.maxOf { it.upper })
+            return envelope()
         }
     }
 

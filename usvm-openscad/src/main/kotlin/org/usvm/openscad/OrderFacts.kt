@@ -35,7 +35,7 @@ internal class OrderFacts(
         return direct and EQUAL == 0 || implied(input, 0.0) and EQUAL == 0
     }
 
-    fun compare(op: String, a: Any?, b: Any?): Boolean? {
+    fun compare(op: String, a: Any?, b: Any?, split: Boolean = true): Boolean? {
         fun operand(value: Any?): Any? = when (value) {
             is AffineValue -> value.input
             is Number -> value.toDouble().let { if (it == 0.0) 0.0 else it }
@@ -66,7 +66,7 @@ internal class OrderFacts(
         }
         val direct = if (left == right) EQUAL else orders[left]?.get(right) ?: ALL
         val answer = decide(direct) ?: decide(implied(left, right))
-        if (answer != null || difference != null) return answer
+        if (answer != null || difference != null || !split) return answer
         throw OrderSplit(left, right, mask)
     }
 
