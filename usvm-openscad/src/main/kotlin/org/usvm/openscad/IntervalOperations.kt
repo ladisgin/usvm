@@ -10,6 +10,7 @@ internal class IntervalRefinement(
     message: String,
     val split: IntervalSplitHint? = null,
     val upperEndpoints: Map<RealInput, Boolean> = emptyMap(),
+    val probe: Pair<RealInput, Double>? = null,
 ) : RuntimeException(message)
 
 // Delay the order split until a consumer actually needs the selected input.
@@ -185,6 +186,12 @@ private fun intervalOperation(
     }
     if (op == "*" && first is List<*> && second is List<*>) {
         return ValueOperations.vectorProduct(first, second) { row, column ->
+            // With a single nonzero term both the fused and unfused
+            // accumulations round exactly once, like scalar multiplication.
+            val axis = axialInput(row)
+            if (axis != null && row == column) {
+                return@vectorProduct intervalOperation("*", listOf(axis, axis), backend, facts)
+            }
             var sum: Any = 0.0
             for (i in row.indices) {
                 val x = row[i]
@@ -247,7 +254,7 @@ private fun intervalOperation(
             ) return op == "!="
         }
         "is_num" -> return intervalBoundsOrNull(first) != null || ValueOperations.apply(op, args) == true
-        "object", "is_object", "has_key", "each",
+        "object", "is_object", "has_key", "each", "child_selector",
         "is_bool", "is_undef", "is_string", "is_function", "is_list", "len", "concat", "flatten1", "member", "swizzle" ->
             return ValueOperations.apply(op, args)
         "range" -> {
@@ -300,7 +307,18 @@ private fun intervalOperation(
     fun linear(bounds: RealInterval): Any {
         val left = AffineValue.of(first) ?: return bounds
         val right = AffineValue.of(second) ?: return bounds
-        return left.linear(op, right, bounds, facts)
+        val result = left.linear(op, right, bounds, facts)
+        if (result !is AffineValue || unroundedProduct) return result
+        val origin = when (op) {
+            "+" -> repeatedInput()?.let { ScalarOrigin.Doubled(it) }
+            "/" -> if (second is Number && second.toDouble() > 0.0)
+                left.input?.let { ScalarOrigin.Quotient(it, second.toDouble()) } else null
+            "*" -> (left.origin as? ScalarOrigin.Ceiling)?.quotient?.takeIf {
+                second is Number && second.toDouble() == it.step
+            }?.let { ScalarOrigin.Multiple(it) }
+            else -> null
+        }
+        return if (origin == null) result else result.copy(origin = origin)
     }
 
     return try {
@@ -308,7 +326,12 @@ private fun intervalOperation(
             "+" -> if (args.size == 1) (first as? AffineValue) ?: a() else linear(a() + b())
             "-" -> if (args.size == 1) (first as? AffineValue)?.negated() ?: -a() else linear(a() - b())
             "*" -> when {
-                repeatedInput() != null -> square(a(), unroundedProduct)
+                repeatedInput() != null -> {
+                    val operand = a()
+                    val result = square(operand, unroundedProduct)
+                    if (unroundedProduct || operand.lower <= 0.0 || result.lower == 0.0 || result.lower == result.upper) result
+                    else ScalarOrigin.Square(requireNotNull(repeatedInput())).enclose(result)
+                }
                 first is AffineValue && second is Number && second.toDouble() == -1.0 -> first.negated()
                 second is AffineValue && first is Number && first.toDouble() == -1.0 -> second.negated()
                 !unroundedProduct && second is Number && intervalBoundsOrNull(first) != null ->
@@ -319,6 +342,15 @@ private fun intervalOperation(
             }
             "/" -> when {
                 repeatedInput()?.let(facts::excludesZero) == true -> 1.0
+                // A finite sum x+x doubles the exponent exactly, including
+                // subnormal inputs. The original addition checked overflow.
+                first is AffineValue && first.origin is ScalarOrigin.Doubled &&
+                        second is Number && second.toDouble() == 2.0 ->
+                    first.origin.input.let { AffineValue.input(it.name, it.domain) }
+                first is AffineValue && first.origin is ScalarOrigin.Square &&
+                        second is AffineValue && second.origin == first.origin -> 1.0
+                first is Number && first.toDouble() == 0.0 && (b().lower > 0.0 || b().upper < 0.0) ->
+                    a() * b() // A finite nonzero divisor contributes only its sign.
                 second is Number && intervalBoundsOrNull(first) != null ->
                     linear(scaleBinary64(a(), second.toDouble(), divide = true))
                 else -> linear(a() / b())
@@ -328,6 +360,18 @@ private fun intervalOperation(
                 val left = AffineValue.of(first)
                 val right = AffineValue.of(second)
                 if (left != null && right != null) {
+                    val multiple = when (op) {
+                        ">=", "<" -> (left.origin as? ScalarOrigin.Multiple)?.takeIf { it.quotient.input == right.input }
+                        "<=", ">" -> (right.origin as? ScalarOrigin.Multiple)?.takeIf { it.quotient.input == left.input }
+                        else -> null
+                    }
+                    if (multiple != null) {
+                        val domain = facts.domain(multiple.quotient.input)
+                        if (multiple.roundsUp(domain)) return op == ">=" || op == "<="
+                        multiple.probe(domain)?.let {
+                            throw IntervalRefinement("Overlapping intervals in $op", probe = it)
+                        }
+                    }
                     if (left.sameRoundedValue(right)) return op in listOf("==", "<=", ">=")
                     val difference = left.subtractForm(right)
                     val (lo, hi) = difference.exactRange(facts)
@@ -364,7 +408,13 @@ private fun intervalOperation(
             "~", "&", "|", "<<", ">>" -> ValueOperations.apply(op, args.map(IntervalCollections(facts)::integer))
             "search" -> {
                 val collections = IntervalCollections(facts)
-                val parameters = args.mapIndexed { i, value -> if (i < 2) value else collections.integer(value) }
+                val parameters = args.mapIndexed { i, value ->
+                    if (i < 2 || intervalBoundsOrNull(value) == null) value else {
+                        val span = intervalNumber(value, facts)
+                        val low = ValueOperations.searchIndex(span.lower)
+                        if (low == ValueOperations.searchIndex(span.upper)) low else collections.integer(value)
+                    }
+                }
                 ValueOperations.search(parameters) { left, right ->
                     val values = listOf(left, right)
                     if (values.any(::containsInterval)) intervalOperation("==", values, backend, facts) == true
@@ -374,6 +424,7 @@ private fun intervalOperation(
             "sqrt" -> a().sqrt()
             "norm" -> {
                 if (args.size != 1 || first !is List<*>) throw UnsupportedOperationException("norm expects one numeric vector")
+                axialInput(first)?.let { return it }
                 var squares = RealInterval(0.0, 0.0)
                 for (component in first) {
                     val x = intervalNumber(component, facts)
@@ -406,7 +457,11 @@ private fun intervalOperation(
                 val hi = ValueOperations.apply(op, listOf(v.upper)) as Double
                 // A fixed integer can participate directly in loop bounds and
                 // facet counts. A strictly one-sided argument also fixes the sign of a zero result.
-                if (lo == hi && (lo != 0.0 || v.lower > 0.0 || v.upper < 0.0)) lo else RealInterval(lo, hi)
+                if (lo == hi && (lo != 0.0 || v.lower > 0.0 || v.upper < 0.0)) return lo
+                val range = RealInterval(lo, hi)
+                if (op == "ceil" && first is AffineValue && first.origin is ScalarOrigin.Quotient)
+                    ScalarOrigin.Ceiling(first.origin).enclose(range)
+                else range
             }
             else -> throw UnsupportedOperationException("Unsupported operation on a continuous value: $op")
         }

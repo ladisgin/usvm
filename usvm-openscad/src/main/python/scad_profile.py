@@ -61,6 +61,27 @@ def version_vector(version):
     return [int(part) for part in version.partition("-")[0].split(".")]
 
 
+def legacy_extrusion_order(labels):
+    """Probe the 2021 unordered argument map without evaluating any model expressions."""
+    values = {"file": "undef", "layer": "undef", "height": "1", "origin": "[0,0]", "scale": "1",
+              "center": "false", "twist": "0", "slices": "1", "convexity": "1",
+              "$fn": "8", "$fa": "12", "$fs": "2"}
+    if standard() != DEFAULT_STANDARD or len(set(labels)) != len(labels) or not set(labels) <= values.keys():
+        return None
+    args = ",".join(f'{label}=echo("{label}") {values[label]}' for label in labels)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "probe.scad").write_text(f"linear_extrude({args}) square();\n", encoding="ascii")
+            output = _run(native_executable(), "-o", "probe.csg", "probe.scad", cwd=tmp)
+    except (OSError, ValueError):
+        return None
+    expected = {f'ECHO: "{label}"': label for label in labels}
+    lines = [line for line in output.splitlines() if line]
+    if len(lines) != len(expected) or set(lines) != expected.keys():
+        return None
+    return tuple(expected[line] for line in lines)
+
+
 def _probe_2026(path, version):
     # A local build prints its build date even when compiled from the RC1 tag.
     # In RC1 import(filename=...) is deprecated but still resolves the path.

@@ -97,7 +97,7 @@ private fun machineResult(input: String, read: () -> JsonObject): JsonObject {
         throw IllegalArgumentException("Invalid IR in $input: ${error.message}", error)
     }
     return try {
-        ScalarTrig.withSourceMath { CorpusMachine.analyze(program) }
+        ScalarMath.withSourceMath { CorpusMachine.analyze(program) }
     } catch (error: IllegalArgumentException) {
         throw IllegalArgumentException("Invalid machine program in $input: ${error.message}", error)
     }

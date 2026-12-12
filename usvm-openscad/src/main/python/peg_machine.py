@@ -1058,10 +1058,12 @@ def discover(source, libraries=()):
     return result
 
 
-def enter_module(name, body):
+def enter_module(name, body, actuals=()):
     stack = "$#moduleStack"
     pushed = ["op", "concat", ["vec", lit(name)], ["var", stack]]
-    return ["let", [[stack, pushed], ["$parent_modules", ["op", "len", ["var", stack]]]], body]
+    # 2026 pushes the name before evaluating actuals, but sets the depth
+    # variable later, on entry to the module context.
+    return ["let", [[stack, pushed], *actuals, ["$parent_modules", ["op", "len", ["var", stack]]]], body]
 
 
 def user_actuals(parameters, args, library_globals):
@@ -1113,11 +1115,14 @@ def closure_identifiers(node, inside=False):
 class SourceMachine:
     ASSET_LIMIT = 16 * 1024 * 1024
 
-    def __init__(self, project, overrides, geometry=False, observe_echo=False):
+    def __init__(self, project, overrides, geometry=False, observe_echo=False, *, preset_keys=()):
         self.observe_echo = observe_echo
         self.unavailable_calls = []
         self.project = project
-        self.overrides = overrides
+        # Presets replace existing root assignments. Only -D introduces
+        # otherwise absent names or overrides a separate use library.
+        self.root_overrides = overrides
+        self.overrides = {k: v for k, v in overrides.items() if k not in preset_keys}
         self.geometry = geometry
         self.dxf_assets = {}
         self.dxf_bytes = 0
@@ -1130,6 +1135,7 @@ class SourceMachine:
         self.pending_lambdas = {}
         self.tail_keys = {}
         self.order_guards = []
+        self.extrusion_orders = {}
         self.has_variable_tail_default = False
         self.expressions = []
         self.local_declarations = {}
@@ -1139,10 +1145,9 @@ class SourceMachine:
         self.serial += 1
         return f"#src{self.serial}:{name}"
 
-    def binding_effects(self, params, caller, target):
-        return (any(may_observe(p.default) for p in params)
-                or (caller is not target and any(may_observe(self.project.node(span).expr)
-                                                  for span in target.globals.values())))
+    @staticmethod
+    def binding_effects(params):
+        return any(may_observe(p.default) for p in params)
 
     def user_arguments(self, args, params, caller, target):
         if modern_standard():
@@ -1168,7 +1173,7 @@ class SourceMachine:
                 # assertions and nested calls as well as direct parameter reads.
                 retained = [(key, value if pure_value(value) else ["let", [[name, default]], value])
                             for key, value in retained]
-                effects = self.binding_effects(params, caller, target)
+                effects = self.binding_effects(params)
                 return self.binding_arguments(retained, other_bindings=effects), extras
             if default is not None and supplied.get(name) == ["dynamic", name]:
                 retained = [(key, default if value == ["dynamic", name] else value)
@@ -1176,7 +1181,7 @@ class SourceMachine:
         if specials and not all(pure_value(value) for _, value in retained):
             return [[name, ["unsupported", "Computed argument with a special formal"]]
                     for name, _ in retained], extras
-        return self.binding_arguments(retained, other_bindings=self.binding_effects(params, caller, target)), extras
+        return self.binding_arguments(retained, other_bindings=self.binding_effects(params)), extras
 
     def binding_arguments(self, args, *, other_bindings=False):
         if modern_standard():
@@ -1282,11 +1287,12 @@ class SourceMachine:
             return ["unsupported", "Cycle in library global initializers: " + str(scope.path)]
         self.initializing.add(scope.path)
         try:
-            names = dict.fromkeys([*scope.globals, *self.overrides])
+            overrides = self.root_overrides if scope.path == self.project.root else self.overrides
+            names = dict.fromkeys([*scope.globals, *overrides])
             bindings = []
             for name in names:
-                if name in self.overrides:
-                    expr = ["var", self.overrides[name]]
+                if name in overrides:
+                    expr = ["var", overrides[name]]
                 else:
                     span = scope.globals[name]
                     node = self.project.node(span)
@@ -1301,7 +1307,7 @@ class SourceMachine:
         finally:
             self.initializing.remove(scope.path)
 
-    def call(self, caller, target, kind, name, args, local_key=None, children=None):
+    def call(self, caller, target, kind, name, args, local_key=None, children=None, child_bindings=None):
         if local_key is None:
             span = target.symbols[kind, name]
             node = self.project.node(span)
@@ -1321,15 +1327,32 @@ class SourceMachine:
             key += "(" + ",".join(extras) + ")"
         if key not in self.functions:
             self.pending[key] = target, kind, name, node, local_key, extras
+        body = ["call", key, args]
+        if kind == "module":
+            if modern_standard() and args:
+                slots = [[self.fresh("actual"), expr] for _, expr in args]
+                refs = [[label, ["var", slot]] for (label, _), (slot, _) in zip(args, slots)]
+                body = enter_module(name, ["call", key, refs], slots)
+            else:
+                body = enter_module(name, body)
+            if child_bindings:
+                # The legacy instantiation scope is populated before actuals,
+                # below the active library's special-variable frame.
+                body = ["let", child_bindings, body]
         if target is caller:
-            call = ["call", key, args]
-            return enter_module(name, call) if kind == "module" else call
-        # Capture arguments in the caller before entering the library's globals.
-        captured = [[self.fresh("arg"), expr] for _, expr in args]
-        refs = [[label, ["var", bound]] for (label, _), (bound, _) in zip(args, captured)]
-        body = self.initialize(target, ["call", key, refs])
-        call = ["let", captured, body] if captured else body
-        return enter_module(name, call) if kind == "module" else call
+            return body
+        # Library initializers run before actuals. Ordinary globals already
+        # have file-qualified keys, so lexical reads still refer to the caller.
+        # In 2021 the library's special bindings remain active for arguments
+        # and body. In 2026 they end after the last initializer.
+        saved = {label: self.fresh("special") for label in target.globals
+                 if label.startswith("$") and modern_standard()}
+        if saved:
+            body = ["let", [[label, ["var", slot]] for label, slot in saved.items()], body]
+        call = self.initialize(target, body)
+        if saved:
+            call = ["let", [[slot, ["dynamic", label]] for label, slot in saved.items()], call]
+        return call
 
     def definitions(self):
         while self.pending or self.pending_lambdas:
@@ -1363,12 +1386,12 @@ class SourceMachine:
                 entry["params"].append([extra, None])
                 env[extra] = ["var", extra]
             if kind == "module":
-                entry["params"].append(["#children", lit([])])
+                entry["params"].append(["#children", lit([0, None] if modern_standard() else [])])
                 # Internal lexical bindings also survive ordinary calls made by
                 # nested functions that refer to this module's $children.
                 slot = "$" + self.fresh("children")
                 compiler.child_list = ["var", slot]
-                env["$children"] = ["op", "len", compiler.child_list]
+                env["$children"] = compiler.child_count()
                 body = compiler.group(compiler.block(node.children, env))
                 entry["body"] = ["let", [[slot, ["var", "#children"]]], body]
             else:
@@ -1675,7 +1698,7 @@ class SourceCompiler(Compiler):
             self.machine.functions[key]["display"] = display
         if modern_standard():
             self.machine.functions[key]["modernArity"] = len(params)
-        elif self.machine.binding_effects(node.parameters, self.scope, self.scope):
+        elif self.machine.binding_effects(node.parameters):
             self.machine.functions[key]["effectfulDefaults"] = True
 
     def echo(self, node, env, body):
@@ -1727,7 +1750,7 @@ class SourceCompiler(Compiler):
         return bindings, local
 
     def block(self, ns, env):
-        bindings, body = self.block_contents(ns, env)
+        bindings, body, _ = self.block_contents(ns, env)
         return ["let", bindings, body] if bindings else body
 
     def block_contents(self, ns, env):
@@ -1761,7 +1784,7 @@ class SourceCompiler(Compiler):
             return self.declaration_block(assignments, declarations, statements, env, cells)
         bindings, local = self.bind(assignments.values(), env)
         body = ["op", "concat", *[self.module(child, local) for child in statements]]
-        return bindings, body
+        return bindings, body, local
 
     def declaration_block(self, assignments, declarations, statements, env, cells):
         # A nested declaration sees its defining block, even when called through a
@@ -1774,7 +1797,7 @@ class SourceCompiler(Compiler):
             compiler.local_symbols[kind, name] = self.fresh(kind + ":" + name)
 
         if any(isinstance(value, tuple) for value in env.values()):
-            return [], self.fail(next(iter(declarations.values() or assignments.values())), "Nested closures capturing a function value")
+            return [], self.fail(next(iter(declarations.values() or assignments.values())), "Nested closures capturing a function value"), env
 
         bindings = []
         closure = {}
@@ -1804,7 +1827,7 @@ class SourceCompiler(Compiler):
         body = ["op", "concat", *[compiler.module(child, closure) for child in statements]]
         # Keep the bindings visible to builtin_children so the caller's special
         # arguments retain their dialect-specific precedence.
-        return bindings, body
+        return bindings, body, closure
 
     def loop_key(self, name):
         # A called function sees the current iteration's special variables.
@@ -1841,40 +1864,67 @@ class SourceCompiler(Compiler):
                 selector = ["let", [[key, selector]], ["if", ["op", "is_num", ref], ref, lit(0)]]
         return self.select_children(selector, root_site)
 
+    def child_count(self):
+        if modern_standard():
+            return ["op", "index", self.child_list, lit(0)]
+        return ["op", "len", self.child_list]
+
     def select_children(self, selector, root_site):
+        modern = modern_standard()
+        if self.child_list is None:
+            return lit([])
+        indices = ["op", "range", lit(0), lit(1), ["op", "-", self.child_count(), lit(1)]]
+
+        def dispatch(selected):
+            if not modern:
+                return selected
+            # One instantiation scope per children() call, even for a vector
+            # selecting the same child more than once.
+            handler = ["op", "index", self.child_list, lit(1)]
+            return ["if", ["op", "is_function", handler], ["invoke", handler, [[None, selected]]], lit([])]
+
         if selector is None:
-            if self.child_list is None:
-                return lit([])
             child = self.fresh("child")
-            items = ["op", "flatten1", ["for", child, self.child_list, ["invoke", ["var", child], []]]]
+            items = (dispatch(indices) if modern else
+                     ["op", "flatten1", ["for", child, self.child_list, ["invoke", ["var", child], []]]])
             return self.root_group(root_site, self.group(items))
+        selector = ["op", "child_selector", selector]
         index = self.fresh("childIndex")
         value = ["var", index]
         truncate = ["if", ["op", "<", value, lit(0)], ["op", "ceil", value], ["op", "floor", value]]
-        number = lit([])
-        if self.child_list is not None:
-            rounded = self.fresh("truncatedIndex")
-            candidate = self.fresh("candidateIndex")
-            item = ["var", candidate]
-            indices = ["op", "range", lit(0), lit(1), ["op", "-", ["op", "len", self.child_list], lit(1)]]
-            child = ["if", ["op", "==", ["var", rounded], item],
-                     ["invoke", ["op", "index", self.child_list, item], []], lit([])]
-            # Keep the selector as a comparison so an interval can prove or refine it.
-            number = ["let", [[rounded, truncate]], ["op", "flatten1", ["for", candidate, indices, child]]]
+        rounded = self.fresh("truncatedIndex")
+        candidate = self.fresh("candidateIndex")
+        item = ["var", candidate]
+        match = ["vec", item] if modern else ["invoke", ["op", "index", self.child_list, item], []]
+        child = ["if", ["op", "==", ["var", rounded], item], match, lit([])]
+        # Keep the selector as a comparison so an interval can prove or refine it.
+        number = ["let", [[rounded, truncate]], ["op", "flatten1", ["for", candidate, indices, child]]]
         select = ["if", ["op", "is_num", value], number, lit([])]
-        if not self.machine.geometry:
+        if not modern and not self.machine.geometry:
             return ["op", "flatten1", ["for", index, selector, select]]
-        if self.child_list is None:
-            return lit([])
         # A numeric selector emits its child directly. Vector and range selectors
         # emit a group, even when every index is out of bounds.
         key = self.fresh("selector")
         ref = ["var", key]
         items = ["op", "flatten1", ["for", index, ref, select]]
-        compound = self.root_group(root_site, self.group(items))
+        compound = self.root_group(root_site, self.group(dispatch(items)))
         for invalid in ("is_undef", "is_string", "is_bool", "is_function"):
             compound = ["if", ["op", invalid, ref], lit([]), compound]
+        if modern:
+            compound = ["if", ["op", "is_object", ref], lit([]), compound]
+            # An invalid scalar index skips the block; an empty list still opens it.
+            selected = self.fresh("selected")
+            ids = ["var", selected]
+            number = ["let", [[selected, number]], ["if", ["op", "len", ids], dispatch(ids), lit([])]]
         return ["let", [[key, selector]], ["if", ["op", "is_num", ref], ["let", [[index, ref]], number], compound]]
+
+    @staticmethod
+    def unwrap_modifiers(child):
+        show_only = False
+        while type(child).__name__ in ("ModularModifierShowOnly", "ModularModifierHighlight", "ModularModifierBackground"):
+            show_only |= type(child).__name__ == "ModularModifierShowOnly"
+            child = child.child
+        return child, show_only
 
     def with_children(self, n, env, target, nested_key=None):
         if any(type(child).__name__ in ("FunctionDeclaration", "ModuleDeclaration") for child in n.children):
@@ -1883,7 +1933,10 @@ class SourceCompiler(Compiler):
         bindings, child_env = self.bind(assignments.values(), env)
         children = ["vec"]
         for child in n.children:
-            if type(child).__name__ in ("Assignment", "ModularModifierDisable", "CommentLine", "CommentSpan"):
+            # Disable removes the instantiation before $children and indices
+            # are assigned, even behind a highlight, background or root mark.
+            base, _ = self.unwrap_modifiers(child)
+            if type(base).__name__ in ("Assignment", "ModularModifierDisable", "CommentLine", "CommentSpan"):
                 continue
             # Capture the caller's lexical frame now. Invocation uses the special
             # variables and module stack active at the eventual children() call.
@@ -1891,11 +1944,32 @@ class SourceCompiler(Compiler):
             self.machine.functions[key] = {"params": [], "source": self.span.position(child),
                                            "body": self.module(child, child_env)}
             children.append(["closure", key])
+        if modern_standard():
+            # In 2026 only children() opens this scope. Keep its arity
+            # available separately so $children never evaluates an initializer.
+            key = self.fresh("childScope")
+            vector = self.fresh("children")
+            index = self.fresh("index")
+            invoke = ["invoke", ["op", "index", ["var", vector], ["var", index]], []]
+            body = ["op", "flatten1", ["for", index, ["var", "#indices"], invoke]]
+            self.machine.functions[key] = {
+                "params": [["#indices", None]], "modernArity": 1, "source": self.span.position(n),
+                "body": ["let", [*bindings, [vector, children]], body],
+            }
+            children = ["vec", lit(len(children) - 1), ["closure", key]]
+            bindings = []
+            actual_env = env
+        else:
+            actual_env = child_env
+            if target is not self.scope:
+                bindings = [[self.fresh("shadowed") if name.startswith("$") and name in target.globals else name, value]
+                            for name, value in bindings]
         call = self.machine.call(self.scope, target, "module", n.name.name,
-                                 self.arguments(n.arguments, child_env), nested_key, children=children)
+                                 self.arguments(n.arguments, actual_env), nested_key, children=children,
+                                 child_bindings=bindings)
         if call[0] == "unsupported":
             return self.fail(n, call[1])
-        return ["let", bindings, call] if bindings else call
+        return call
 
     @staticmethod
     def geom_node(name, args, children):
@@ -1921,10 +1995,9 @@ class SourceCompiler(Compiler):
     def fragment_extrusion(self, n):
         # The two-argument binding order is verified on OpenSCAD 2021.01.
         # Larger binding maps can visit arguments in a different order.
-        if n.name.name not in ("linear_extrude", "rotate_extrude") or len(n.arguments) > 2:
+        if n.name.name != "rotate_extrude" or len(n.arguments) > 2:
             return False
-        # Legacy file arguments can suppress children. A positional height
-        # may be evaluated twice by the native linear_extrude implementation.
+        # Legacy file arguments can suppress children.
         if any(not hasattr(arg, "name") or arg.name.name == "file" for arg in n.arguments):
             return False
         special = [arg.name.name for arg in n.arguments if arg.name.name.startswith("$")]
@@ -1935,6 +2008,9 @@ class SourceCompiler(Compiler):
         args = self.arguments(n.arguments, env)
         # 2026 eagerly evaluates arguments before Parameters::parse.
         if modern_standard():
+            return args
+        if module == "linear_extrude":
+            # Its positional aliases and evaluation order are resolved together.
             return args
         if not self.machine.observe_echo and module not in self.PRIMITIVES:
             return args
@@ -1966,16 +2042,45 @@ class SourceCompiler(Compiler):
         return self.machine.binding_arguments(bound, other_bindings=mixed)
 
     def builtin_children(self, n, env, special, bindings):
-        block_bindings, children = self.block_contents(n.children, env)
+        block_bindings, children, local = self.block_contents(n.children, env)
         if modern_standard():
             # Child assignments shadow actuals locally without changing the
             # parent's tessellation or the caller's dynamic environment.
-            return ["let", block_bindings, children] if block_bindings else children
+            return (["let", block_bindings, children] if block_bindings else children), local
         for key, value in block_bindings:
             # Evaluate local initializers. An explicit special actual
             # retains precedence over a same-named block assignment.
             bindings.append([self.fresh("ignored") if key in special else key, value])
-        return children
+        return children, local
+
+    def legacy_linear_arguments(self, args):
+        # EvalContext::resolveArguments assigns positional labels independently
+        # of named arguments. A replacement retains the key's insertion order.
+        slots = iter(("file", "layer", "height", "origin", "scale", "center", "twist", "slices"))
+        bound = {}
+        for label, value in args:
+            if label is None:
+                label = next(slots, None)
+                if label is None:
+                    continue
+            if label.startswith("$") and (label in bound or label not in self.FRAGMENT_VARIABLES):
+                return None
+            bound[label] = value
+        # In larger maps even the relative order of height and $fn depends
+        # on the other keys and the C++ library used to build OpenSCAD.
+        effects = sum(not pure_value(value) and value != ["dynamic", key] for key, value in bound.items())
+        if len(bound) > 2 and (effects > 1 or effects and any(key.startswith("$") for key in bound)):
+            from scad_profile import legacy_extrusion_order
+            labels = tuple(bound)
+            orders = self.machine.extrusion_orders
+            if labels not in orders:
+                orders[labels] = legacy_extrusion_order(labels)
+            order = orders[labels]
+            if order is None:
+                return None
+        else:
+            order = reversed(bound)
+        return [(key, bound[key]) for key in order]
 
     @staticmethod
     def extrusion_arguments(name, refs):
@@ -2001,6 +2106,9 @@ class SourceCompiler(Compiler):
     def geometry_builtin(self, n, env, name):
         # Primitive children are warned about and skipped by all three CLIs.
         args = self.builtin_arguments(n, env, name)
+        legacy_linear = not modern_standard() and name == "linear_extrude"
+        if legacy_linear and any(k is None for k, _ in args) and any(k == "file" for k, _ in args):
+            return self.fail(n, "Conflicting legacy extrusion file arguments")
         embedded_profile = False
         if not modern_standard() and name in ("linear_extrude", "rotate_extrude"):
             for index, (label, value) in enumerate(args):
@@ -2019,22 +2127,6 @@ class SourceCompiler(Compiler):
                     embedded_profile = True
                 elif label == "file" or name == "rotate_extrude":
                     return self.fail(n, "Expected a literal DXF filename")
-        if name == "linear_extrude" and self.machine.geometry and args and not modern_standard():
-            # 2021.01 interprets a numeric argument as height only at source
-            # position zero, and evaluates it again in the child scope. Moving
-            # special arguments to the end would change the native result.
-            if args[0][0] is not None and any(label is None for label, _ in args):
-                return self.fail(n, "Ambiguous positional height after named linear_extrude argument")
-            if args[0][0] is None and not embedded_profile:
-                height = n.arguments[0].expr
-                local = {child.name.name for child in n.children
-                         if type(child).__name__ in ("Assignment", "FunctionDeclaration")}
-                # A single lexical lookup is invariant under unrelated child
-                # bindings. Keep rejecting computed and dynamically scoped reads.
-                stable = (type(height).__name__ == "Identifier" and not height.name.startswith("$")
-                          and height.name not in local and len(n.arguments) == 1)
-                if local and type(height).__name__ != "NumberLiteral" and not stable:
-                    return self.fail(n, "Positional linear_extrude height may change in child scope")
         if name in ("import", "surface"):
             # Only a statically selected file can be captured in the portable IR.
             if name == "import" and os.environ.get("USVM_OPENSCAD_STANDARD") != "2026-dev":
@@ -2072,8 +2164,10 @@ class SourceCompiler(Compiler):
             if name in ("linear_extrude", "rotate_extrude"):
                 refs = self.extrusion_arguments(name, refs)
         else:
-            # In 2021 earlier arguments see specials supplied to their right.
-            for label, expr in reversed(args):
+            ordered = self.legacy_linear_arguments(args) if legacy_linear else reversed(args)
+            if ordered is None:
+                return self.fail(n, "Unverified linear_extrude argument order")
+            for label, expr in ordered:
                 if label in special:
                     bindings.append([label, expr])
                 else:
@@ -2083,8 +2177,29 @@ class SourceCompiler(Compiler):
             refs.reverse()
         args = refs
         children = lit([])
-        if not embedded_profile and (name in self.GROUPS or name in ("group", "fill")):
-            children = self.builtin_children(n, env, special, bindings)
+        if legacy_linear:
+            bound = dict(refs)
+            if "file" in bound and not embedded_profile:
+                # Only a literal DXF may bypass children. Guard dynamic
+                # strings before replacing the positional file slot.
+                file = bound.pop("file")
+                bindings.append([self.fresh("profile"), ["if", ["op", "is_string", file],
+                                self.fail(n, "Expected a literal DXF filename"), lit(None)]])
+            body, local = self.builtin_children(n, env, special, bindings)
+            if not embedded_profile:
+                children = body
+                if n.arguments and not hasattr(n.arguments[0], "name"):
+                    # 2021 looks up the first actual again after applying
+                    # child assignments, but only if height is still undef.
+                    height = self.expr(n.arguments[0].expr, local)
+                    if "height" in bound:
+                        height = ["if", ["op", "is_undef", bound["height"]], height, bound["height"]]
+                    key = self.fresh("height")
+                    bindings.append([key, height])
+                    bound["height"] = ["var", key]
+            args = list(bound.items())
+        elif not embedded_profile and (name in self.GROUPS or name in ("group", "fill")):
+            children, _ = self.builtin_children(n, env, special, bindings)
         if name in self.TESSELLATED:
             args = [*args, *[(label, ["dynamic", label]) for label in self.FRAGMENT_VARIABLES]]
         if name in ("group", "fill", "union", "difference", "intersection"):
@@ -2096,22 +2211,16 @@ class SourceCompiler(Compiler):
         kind = type(n).__name__
         if kind in ("CommentLine", "CommentSpan", "ModularModifierDisable"):
             return lit([])
-        modifiers = ("ModularModifierShowOnly", "ModularModifierHighlight", "ModularModifierBackground")
-        if kind in modifiers:
-            child = n
-            show_only = False
-            while type(child).__name__ in modifiers:
-                show_only |= type(child).__name__ == "ModularModifierShowOnly"
-                child = child.child
-            if show_only:
-                if not self.machine.geometry:
-                    return self.module(child, env)
-                # Repeated calls at the same source instantiation share a mark.
-                site = f"{self.scope.path}:{self.span.expansion}:{n.position.start_offset}"
-                if (type(child).__name__ == "ModularCall" and child.name.name == "children"
-                        and ("module", "children") not in self.local_symbols and self.scope.resolve("module", "children") is None):
-                    return self.selected_children(child, env, root_site=site)
-                return self.root_group(site, self.module(child, env))
+        child, show_only = self.unwrap_modifiers(n)
+        if show_only:
+            if not self.machine.geometry or type(child).__name__ == "ModularModifierDisable":
+                return self.module(child, env)
+            # Repeated calls at the same source instantiation share a mark.
+            site = f"{self.scope.path}:{self.span.expansion}:{n.position.start_offset}"
+            if (type(child).__name__ == "ModularCall" and child.name.name == "children"
+                    and ("module", "children") not in self.local_symbols and self.scope.resolve("module", "children") is None):
+                return self.selected_children(child, env, root_site=site)
+            return self.root_group(site, self.module(child, env))
         if self.machine.geometry:
             if kind == "ModularModifierBackground":
                 return self.nonempty_group(self.module(n.child, env), "background")
@@ -2153,7 +2262,7 @@ class SourceCompiler(Compiler):
                     return self.evaluate_args(n.arguments, env, lit([]))
                 if name in ("dxf_linear_extrude", "dxf_rotate_extrude"):
                     return self.geometry_builtin(n, env, name[4:])
-                if name in ("rotate_extrude", "linear_extrude") and any(
+                if name == "linear_extrude" or name == "rotate_extrude" and any(
                     (hasattr(arg, "name") and arg.name.name == "file") or
                     (idx == 0 and not hasattr(arg, "name") and type(arg.expr).__name__ == "StringLiteral")
                     for idx, arg in enumerate(n.arguments)
@@ -2196,11 +2305,11 @@ class SourceCompiler(Compiler):
                 if name in self.PRIMITIVES:
                     return ["let", slots, lit([])] if slots else lit([])
                 if specials:
-                    if name not in ("rotate_extrude", "linear_extrude") or specials != ["$fn"]:
+                    if name != "rotate_extrude" or specials != ["$fn"]:
                         return self.fail(n, "Special arguments to built-in geometry modules")
                     fn = next(slot for (label, _), (slot, _) in zip(args, slots) if label == "$fn")
                     slots.append(["$fn", ["var", fn]])
-                    children = self.builtin_children(n, env, specials, slots)
+                    children, _ = self.builtin_children(n, env, specials, slots)
                     return ["let", slots, children]
                 children = self.block(n.children, env)
                 return ["let", slots, children] if slots else children
@@ -2210,7 +2319,7 @@ class SourceCompiler(Compiler):
 
 def compile_source(source, domains, *, libraries=(), function=None, module=None, contract=None, geometry=None,
                    observe_echo=False, inspect_faces=False, inspect_complexity=False, ideal_z=False, diagnose_use_errors=False,
-                   snapshot=None):
+                   snapshot=None, preset_keys=()):
     """Build a machine query from an OpenSCAD model or named library entry point."""
     if sum(entry is not None for entry in (function, module, contract)) > 1:
         raise ValueError("Select one function, module, or contract")
@@ -2232,7 +2341,7 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
     # Capture command-line inputs in dynamic machine bindings so a formal with
     # the same name cannot shadow an OpenSCAD -D override in another library.
     overrides = {param: "$#input:" + param for param in domains} if name is None else {}
-    machine = SourceMachine(project, overrides, build_csg, observe_echo)
+    machine = SourceMachine(project, overrides, build_csg, observe_echo, preset_keys=preset_keys)
     def postcondition(shapes):
         if inspect_faces or inspect_complexity or ideal_z:
             return shapes

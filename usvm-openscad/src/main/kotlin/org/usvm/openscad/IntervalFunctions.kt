@@ -76,7 +76,11 @@ internal object IntervalFunctions {
         // fmod has the dividend's sign, magnitude at most |x| and strictly
         // below |y|. A fixed quotient of zero leaves the dividend unchanged.
         if (maxOf(abs(x.lower), abs(x.upper)) < minOf(abs(y.lower), abs(y.upper))) return x
-        val magnitude = maxOf(abs(y.lower), abs(y.upper))
-        return RealInterval(maxOf(-magnitude, minOf(x.lower, -0.0)), minOf(magnitude, maxOf(x.upper, 0.0)))
+        // fmod returns a binary64 value, so strictness survives as a closed
+        // bound one representable number below the largest divisor magnitude.
+        val limit = Math.nextDown(maxOf(abs(y.lower), abs(y.upper)))
+        val lo = if (x.lower > 0.0) 0.0 else maxOf(-limit, minOf(x.lower, -0.0))
+        val hi = if (x.upper < 0.0) -0.0 else minOf(limit, maxOf(x.upper, 0.0))
+        return RealInterval(lo, hi)
     }
 }

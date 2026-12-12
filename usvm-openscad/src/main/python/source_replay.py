@@ -133,7 +133,7 @@ def _count_assertions_at(source, line):
 
 
 def replay(source, inputs, analysis, *, libraries=(), function=None, contract=None, module=None, timeout=30,
-           final_render=False, use_diagnostics=None):
+           final_render=False, use_diagnostics=None, preset=None):
     """Replay one candidate. Source positions in analysis use canonical absolute origins."""
     deadline = time.monotonic() + timeout
     if analysis.get("status") != "candidate":
@@ -150,11 +150,12 @@ def replay(source, inputs, analysis, *, libraries=(), function=None, contract=No
             return _unconfirmed("Conflicting entry points")
         roots = library_paths(source, libraries)
         env = os.environ | {"LC_ALL": "C", "OPENSCADPATH": os.pathsep.join(map(str, roots))}
-        overrides = {_identifier(k): _literal(v) for k, v in inputs.items()}
+        overrides = {_identifier(k): _literal(v) for k, v in inputs.items()
+                     if preset is None or k in preset.explicit}
         with tempfile.TemporaryDirectory(prefix="usvm-openscad-") as tmp:
             work = Path(tmp)
             native_input = source
-            defs = []
+            defs = preset.arguments(work) if preset is not None else []
             marker = "USVM_POSTCONDITION_" + secrets.token_hex(16)
             target = next((v for v in (function, contract, module) if v is not None), None)
             if target is None:

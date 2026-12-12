@@ -20,10 +20,12 @@ internal fun nativeOpenScadCommand(): List<String> = buildList {
 internal var roundingProbeFailed = false
     private set
 
-internal fun probeFusedRounding(probe: String): Boolean? =
+internal fun probeFusedRounding(probe: String): Boolean? = probeNativeChoice(probe)
+
+/** The source must echo two mutually exclusive alternatives in false/true order. */
+internal fun probeNativeChoice(probe: String): Boolean? =
     runRoundingProbe(probe).also { if (it == null) roundingProbeFailed = true }
 
-/** Probe an implementation-dependent rounding choice. The source echoes (separate, fused). */
 private fun runRoundingProbe(probe: String): Boolean? =
     try {
         val dir = Files.createTempDirectory("usvm-rounding-").toFile()

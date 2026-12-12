@@ -390,7 +390,12 @@ private class Executor(
             state.todo.removeLast().invoke(state)
         } catch (e: IntervalRefinement) {
             refinementSource = state.source
-            if (intervalBackend != null) candidateBounds = state.orderFacts.probeBounds(e.upperEndpoints)
+            if (intervalBackend != null) {
+                val bounds = state.orderFacts.probeBounds(e.upperEndpoints)
+                candidateBounds = e.probe?.let { (axis, x) ->
+                    bounds + (axis.name to RealInterval(x, x))
+                } ?: bounds
+            }
             throw e
         }
         return StepResult(listOfNotNull(alternative).asSequence(), state.path != diagrams.constant(false))
@@ -926,8 +931,10 @@ private class Executor(
         branch(state, matches, { live ->
             if (representative is FunctionValue) {
                 val fn = functions[representative.key]?.asJsonObject
-                val actuals = if (echoEvents == null || fn == null || fn.has("modernArity")) args else {
-                    val formals = fn.getAsJsonArray("params").map { it.asJsonArray[0].text() }
+                val formals = fn?.takeUnless { it.has("modernArity") }
+                    ?.getAsJsonArray("params")?.map { it.asJsonArray[0].text() }
+                val special = formals?.any { it.startsWith('$') } == true
+                val actuals = if (formals == null || (echoEvents == null && !special)) args else {
                     val positional = formals.iterator()
                     val retained = linkedMapOf<String, JsonArray>()
                     for (arg in args) {
@@ -935,11 +942,18 @@ private class Executor(
                         retained.remove(label)
                         retained[label] = JsonArray().apply { add(label); add(arg[1]) }
                     }
-                    if (formals.any { it.startsWith('$') } && retained.values.any { it[1].asJsonArray[0].text() != "lit" }) {
-                        stop(live, "Computed argument with a special formal during echo observation")
+                    if (special && retained.size > 1 && retained.keys.any { it.startsWith('$') } &&
+                        retained.values.any { it[1].asJsonArray[0].text() != "lit" }) {
+                        stop(live, "Computed argument with a special formal and an unordered override")
                         return@branch
                     }
                     retained.values.toList()
+                }
+                if (special && actuals.isNotEmpty()) {
+                    call(live, representative.key, emptyList(),
+                        representative.captured.bind(representative.key, diagrams.constant(representative)),
+                        representative.receiver, lookup = lookup, deferredActuals = actuals)
+                    return@branch
                 }
                 val labels = actuals.map { if (it[0].isJsonNull) null else it[0].text() }
                 live.todo.addLast {
@@ -960,6 +974,7 @@ private class Executor(
     private fun call(
         state: MachineState, name: String, names: List<String?>, captures: Environment = emptyMap(),
         receiver: ScadObject? = null, tailFrame: Int? = null, lookup: String? = null,
+        deferredActuals: List<JsonArray>? = null,
     ) {
         val fn = functions[name]?.asJsonObject
         if (fn == null) return stop(state, "Unresolved call: $name")
@@ -968,6 +983,9 @@ private class Executor(
         if (!reuse && state.depth >= maxCallDepth) return stop(state, "Call-depth budget exceeded", "budget_exhausted")
         val params = fn.getAsJsonArray("params").map { it.asJsonArray }
         val paramNames = params.map { it[0].text() }
+        if (deferredActuals?.any { it[0].text() !in paramNames && !it[0].text().startsWith('$') } == true) {
+            return stop(state, "Unsupported argument binding for $name")
+        }
         val supplied = mutableMapOf<String, SymbolicValue>()
         val arguments = state.pop(names.size)
         val arity = fn["modernArity"]?.asInt
@@ -1027,22 +1045,45 @@ private class Executor(
                 it.depth--
             }
         }
-        val frame = if (function || lookup != null) {
-            val identifier = fn["legacyName"]?.text() ?: lookup
-            // Additional named actuals of the original call remain visible
-            // across repetitions even when the tail site omits them.
-            val lexical = if (identifier == null) state.env else state.env.extend { putAll(supplied) }
-            TailFrame(state.todo.size, identifier, fn["body"], lexical, state.source)
-        } else null
-        state.todo.addLast(eval(fn["body"], tailFrame = frame))
+        val definition = state.env
+        fun enterBody(live: MachineState, defaults: List<SymbolicValue>, bindings: Environment) {
+            val frame = if (function || lookup != null) {
+                val identifier = fn["legacyName"]?.text() ?: lookup
+                // Additional named actuals of the original call remain visible
+                // across repetitions even when the tail site omits them.
+                val lexical = if (identifier == null) definition else definition.extend { putAll(bindings) }
+                TailFrame(live.todo.size, identifier, fn["body"], lexical, live.source)
+            } else null
+            live.env = definition.extend {
+                val indices = if (arity == null) paramNames.indices else paramNames.indices.reversed()
+                for (i in indices) put(paramNames[i], defaults[i])
+                putAll(bindings)
+            }
+            live.todo.addLast(eval(fn["body"], tailFrame = frame))
+        }
         // Only 2021 evaluates overridden defaults and exposes special defaults
         // while evaluating the remaining ones. In 2026 defaults see the definition scope.
         state.todo.addLast { s ->
             val defaults = s.pop(params.size)
-            s.env = s.env.extend {
-                val indices = if (arity == null) paramNames.indices else paramNames.indices.reversed()
-                for (i in indices) put(paramNames[i], defaults[i])
-                putAll(supplied)
+            if (deferredActuals == null) {
+                enterBody(s, defaults, supplied)
+            } else {
+                // A 2021 lambda evaluates actuals in the caller's lexical scope
+                // with the already evaluated special defaults on its dynamic stack.
+                val source = s.source
+                s.source = oldSource
+                s.env = caller.extend {
+                    for ((i, formal) in paramNames.withIndex()) if (formal.startsWith('$')) put(formal, defaults[i])
+                }
+                s.todo.addLast { live ->
+                    val values = live.pop(deferredActuals.size)
+                    val bindings = supplied.extend {
+                        for ((i, arg) in deferredActuals.withIndex()) put(arg[0].text(), values[i])
+                    }
+                    live.source = source
+                    enterBody(live, defaults, bindings)
+                }
+                for (arg in deferredActuals.asReversed()) s.todo.addLast(eval(arg[1]))
             }
         }
         val firstIndex = if (arity == null) emptyMap() else paramNames.indices.reversed().associateBy { paramNames[it] }

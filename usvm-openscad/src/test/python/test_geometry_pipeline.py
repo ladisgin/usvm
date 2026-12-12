@@ -204,10 +204,12 @@ polyhedron(points=[[{sign * 1.015625},0,0],[{sign * 1.01563},0,0],[0,1,0],[0,0,1
         for source, height in (("linear_extrude($fn=8,2) square(4);", 100),
                                ("h=2; linear_extrude(h){h=3; square(4);}", 3)):
             self.model.write_text(source)
-            self.analyze(0, "no_violation", dict(query, max=[4, 4, height]), "--geometry-engine", "native")
-            self.analyze(3, "unsupported", query, "--geometry-engine", "hybrid")
+            for engine in ("native", "hybrid"):
+                self.analyze(0, "no_violation", dict(query, max=[4, 4, height]), "--geometry-engine", engine)
+            self.analyze(1, "confirmed", query, "--geometry-engine", "hybrid")
         self.model.write_text("linear_extrude(h){h=3; square(4);}")
-        self.analyze(3, "unsupported", dict(query, max=[4, 4, 100]), "--geometry-engine", "hybrid")
+        result = self.analyze(3, "unconfirmed", dict(query, max=[4, 4, 100]), "--geometry-engine", "hybrid")
+        self.assertIn("Ignoring unknown variable 'h'", result["replay"]["reason"])
         self.model.write_text("linear_extrude(2){h=3; square(4);}")
         self.analyze(0, "no_violation", query, "--geometry-engine", "hybrid")
         self.model.write_text("h=2; linear_extrude(height=h){h=3; square(4);}")
@@ -225,7 +227,7 @@ mesh(2);
             self.analyze(0, "no_violation", query, "--geometry-engine", engine)
         for expr in ("h+1", "$h"):
             self.model.write_text("h=1; $h=2; linear_extrude(" + expr + "){t=4; square(t);}")
-            self.analyze(3, "unsupported", query, "--geometry-engine", "hybrid")
+            self.analyze(0, "no_violation", query, "--geometry-engine", "hybrid")
 
     def test_hybrid_native_coordinate_range(self):
         self.model.write_text("cube(1);")

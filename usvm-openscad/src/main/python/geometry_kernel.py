@@ -104,7 +104,7 @@ _MODERN_GEOMETRY_WARNING = re.compile(
 )
 
 
-def _render(source, output, *, env, deadline, definitions=(), fmt=None, nef=False, csg_warnings=None):
+def _render(source, output, *, env, deadline, definitions=(), preset_args=(), fmt=None, nef=False, csg_warnings=None):
     # This kernel is also loaded as a standalone file by the experiment harness.
     args = [env.get("USVM_OPENSCAD_EXECUTABLE", "openscad")]
     if env.get("USVM_OPENSCAD_STANDARD", "2021.01") != "2021.01":
@@ -114,7 +114,7 @@ def _render(source, output, *, env, deadline, definitions=(), fmt=None, nef=Fals
         args.extend(["--export-format", fmt])
     for definition in definitions:
         args.extend(["-D", definition])
-    args.extend(["-o", str(output), str(source)])
+    args.extend([*preset_args, "-o", str(output), str(source)])
     run = subprocess.run(args, cwd=source.parent, env=env, capture_output=True, text=True,
                          errors="replace", timeout=max(0, deadline - time.monotonic()))
     log = run.stderr.splitlines()
@@ -566,7 +566,7 @@ def _polyhedron_simple(path, query, deadline):
     return {**report, "passed": first is None, "defect": defect, "faceIndices": list(first or ())}
 
 
-def observe(source, query, *, libraries=(), definitions=(), timeout=60):
+def observe(source, query, *, libraries=(), definitions=(), timeout=60, preset=None):
     q = validate_query(query)
     backend = os.environ.get("USVM_OPENSCAD_BACKEND", "CGAL")
     if backend not in ("CGAL", "Manifold") or (
@@ -583,6 +583,8 @@ def observe(source, query, *, libraries=(), definitions=(), timeout=60):
     definitions = tuple(definitions)
     with tempfile.TemporaryDirectory(prefix="usvm-geometry-") as tmp:
         work = Path(tmp)
+        if preset is not None:
+            settings["preset_args"] = preset.arguments(work)
         if q["kind"] == "csg_complexity":
             csg = work / "preview.csg"
             warnings = set()
@@ -647,7 +649,7 @@ def observe(source, query, *, libraries=(), definitions=(), timeout=60):
                 # alone cannot detect an intersecting or inverted polyhedron.
                 wrapper = work / "normalize.scad"
                 wrapper.write_text('union(){import("shape.stl");import("shape.stl");}\n')
-                result = _render(wrapper, native, nef=True, **settings)
+                result = _render(wrapper, native, nef=True, env=settings["env"], deadline=settings["deadline"])
                 if result == "polyset":
                     raise ValueError("Could not convert the primitive mesh into a CGAL solid")
             if result != "empty":

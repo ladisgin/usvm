@@ -14,6 +14,9 @@ internal data class AffineValue(
     val input: RealInput? = null,
     // The concrete value is the binary64 rounding of the exact linear form.
     private val roundedOnce: Boolean = false,
+    // Part of the diagram leaf's identity. Equal ranges can belong to
+    // unrelated inputs, or to different computations on one input.
+    val origin: ScalarOrigin? = null,
 ) {
     companion object {
         fun input(name: String, bounds: RealInterval): AffineValue {
@@ -41,7 +44,7 @@ internal data class AffineValue(
     }
 
     fun subtractForm(other: AffineValue): AffineValue = copy(coefficients = combine(other, true),
-        offset = offset - other.offset, error = error + other.error, input = null, roundedOnce = false)
+        offset = offset - other.offset, error = error + other.error, input = null, roundedOnce = false, origin = null)
 
     fun sameRoundedValue(other: AffineValue): Boolean =
         roundedOnce && other.roundedOnce && coefficients == other.coefficients && offset.compareTo(other.offset) == 0
@@ -85,7 +88,7 @@ internal data class AffineValue(
         // including subnormals. Cap symbolic storage and fall back to the interval.
         val roundoff = BigDecimal(Math.ulp(maxOf(abs(interval.lower), abs(interval.upper))))
         val rounded = form.copy(bounds = interval, error = form.error + roundoff, input = null,
-            roundedOnce = form.error.signum() == 0)
+            roundedOnce = form.error.signum() == 0, origin = null)
         if (rounded.coefficients.size > 32 || (rounded.coefficients.values + rounded.offset + rounded.error).any {
                 it.precision() > 2048 || abs(it.scale()) > 2048
             }) return interval
@@ -94,7 +97,7 @@ internal data class AffineValue(
 
     private fun scaled(factor: BigDecimal): AffineValue = copy(
         coefficients = coefficients.mapValues { (_, coefficient) -> coefficient * factor },
-        offset = offset * factor, error = error * factor.abs(), input = null,
+        offset = offset * factor, error = error * factor.abs(), input = null, origin = null,
     )
 
     fun negated(): AffineValue = scaled(-BigDecimal.ONE).copy(bounds = -bounds, input = null)

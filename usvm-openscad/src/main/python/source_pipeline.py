@@ -305,11 +305,12 @@ def read_json_argument(value, *, trig_mode=None):
 class GeometryEntry:
     """Render the original translation unit, or call one exported module in isolation."""
 
-    def __init__(self, source, libraries, module, domains, *, deadline=None):
+    def __init__(self, source, libraries, module, domains, *, deadline=None, preset=None):
         from peg_machine import SourceProject, library_paths
         from source_replay import _identifier
 
         self.source = source
+        self.preset = preset
         self.libraries = library_paths(source, libraries)
         self.module = _identifier(module) if module is not None else None
         for name in domains:
@@ -332,9 +333,11 @@ class GeometryEntry:
         from geometry_kernel import observe
         from source_replay import _literal
 
-        bindings = [f"{key}={_literal(value)}" for key, value in inputs.items()]
+        bindings = [f"{key}={_literal(value)}" for key, value in inputs.items()
+                    if self.preset is None or key in self.preset.explicit]
         if self.module is None:
-            return observe(self.source, query, libraries=self.libraries, definitions=bindings, timeout=timeout)
+            return observe(self.source, query, libraries=self.libraries, definitions=bindings,
+                           timeout=timeout, preset=self.preset)
         with tempfile.TemporaryDirectory(prefix="usvm-scad-entry-") as tmp:
             wrapper = Path(tmp) / "entry.scad"
             wrapper.write_text(f"use <{self.source}>\n{self.module}({','.join(bindings)});\n", encoding="utf-8")
@@ -370,7 +373,7 @@ def execute(args, *, series=None, specs=None):
             raise InputError("--reuse-ir and --reuse-jvm require --series")
 
     from peg_machine import compile_source, discover
-    from scad_customizer import customizer_domains
+    from scad_customizer import UnsupportedPreset, customizer_domains
     from source_replay import _identifier, replay
     from source_candidates import search_candidates
 
@@ -384,7 +387,7 @@ def execute(args, *, series=None, specs=None):
     if args.command == "inspect":
         declarations = discover(source, libraries=roots)
         if controls:
-            specs, detail = customizer_domains(source, args, {})
+            specs, detail, _ = customizer_domains(source, args, {}, roots)
             return {"status": "inspected", "source": str(source), "inputDomains": specs,
                     "customizer": detail, **declarations}, 0
         return {"status": "inspected", "source": str(source), "integerSliders": slider_domains(source),
@@ -404,10 +407,14 @@ def execute(args, *, series=None, specs=None):
         if isinstance(specs, dict):
             specs = distinct_keys((_identifier(name), value) for name, value in specs.items())
         domain_source = "explicit"
+    preset = None
     if controls:
         if not isinstance(specs, dict):
             raise InputError("--inputs expects a JSON object")
-        specs, detail = customizer_domains(source, args, specs)
+        try:
+            specs, detail, preset = customizer_domains(source, args, specs, roots)
+        except UnsupportedPreset as error:
+            return {"status": "unsupported", "source": str(source), "reason": str(error)}, 3
         domain_source = "preset" if args.preset is not None else "customizer"
         if args.inputs is not None or series is not None:
             domain_source += "+explicit"
@@ -506,10 +513,11 @@ def execute(args, *, series=None, specs=None):
         if engine == "native":
             if args.max_call_depth is not None:
                 raise InputError("--max-call-depth applies to symbolic execution")
-            entry = GeometryEntry(source, roots, args.module, domains)
+            entry = GeometryEntry(source, roots, args.module, domains, preset=preset)
             return enumerate_geometry(report, entry, domains, geometry, args.max_steps or 1_000_000, args.timeout)
     compiler = series.compile if series is not None else compile_source
     program = compiler(source, domains, libraries=roots, geometry=geometry,
+                       preset_keys=domains.keys() - preset.explicit if preset else (),
                        diagnose_use_errors=args.diagnose_use_errors,
                        observe_echo=args.observe_echo, inspect_faces=args.polyhedron_faces,
                        inspect_complexity=args.csg_complexity, ideal_z=ideal_z, **target)
@@ -555,7 +563,7 @@ def execute(args, *, series=None, specs=None):
         scad_profile.verify_profile(args.profile)
         if geometry is not None and analysis.get("reason") == "postcondition":
             try:
-                entry = GeometryEntry(source, roots, args.module, domains, deadline=deadline)
+                entry = GeometryEntry(source, roots, args.module, domains, deadline=deadline, preset=preset)
                 measurement = entry.observe(analysis["inputs"], geometry, max(0, deadline - time.monotonic()))
                 concrete = {"status": "unconfirmed" if measurement["passed"] else "confirmed",
                             "reason": "geometry", "observation": measurement}
@@ -567,7 +575,7 @@ def execute(args, *, series=None, specs=None):
             concrete = replay(source, analysis["inputs"], analysis, libraries=roots,
                               timeout=max(0, deadline - time.monotonic()),
                               final_render=args.polyhedron_faces or (geometry is not None and geometry["kind"] != "csg_complexity"),
-                              use_diagnostics=use_diagnostics, **target)
+                              use_diagnostics=use_diagnostics, preset=preset, **target)
         if args.profile:
             concrete["profileId"] = args.profile["id"]
         return concrete

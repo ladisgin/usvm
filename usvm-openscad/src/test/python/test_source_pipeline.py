@@ -399,8 +399,8 @@ echo([$fa,$fs]);
         self.run_cli(3, "no_assertions_reached", "analyze", source)
 
     def test_extrude_unverified_special_bindings_remain_unsupported(self):
-        for args in ("$fa=3,$fs=$fa,height=1", "$other=1", "$fs=1,$fs=2",
-                     'file="a.dxf",$fs=5', "echo(17) 2,$fs=5"):
+        for args in ("$other=1", "$fs=1,$fs=2", 'file="a.dxf",$fs=5',
+                     'unverified=3,height=$fn,$fn=6'):
             with self.subTest(args=args):
                 source = self.write("unverified.scad", f"linear_extrude({args}) echo($fs);")
                 self.run_cli(3, "unsupported", "analyze", source, "--observe-echo")

@@ -10,17 +10,9 @@ import java.math.BigDecimal
 import java.math.MathContext
 import java.math.RoundingMode
 import kotlin.math.abs
-import kotlin.math.acos
 import kotlin.math.ceil
 import kotlin.math.floor
-import kotlin.math.pow
 import kotlin.math.round
-import kotlin.math.asin
-import kotlin.math.atan
-import kotlin.math.atan2
-import kotlin.math.exp
-import kotlin.math.ln
-import kotlin.math.tan
 import kotlin.math.sqrt
 
 /** Scalar and finite aggregate operations shared by the paths of the OpenSCAD machine.
@@ -113,7 +105,7 @@ object ValueOperations {
                 val x = a.toDouble()
                 val y = b.toDouble()
                 // C pow returns one for 1^NaN and (+/-1)^(+/-infinity).
-                if (x == 1.0 || (x == -1.0 && y.isInfinite())) 1.0 else x.pow(y)
+                if (x == 1.0 || (x == -1.0 && y.isInfinite())) 1.0 else ScalarMath.power(x, y)
             } else null
             "~", "&", "|", "<<", ">>" -> bitwise(name, a, b)
             "fragments" -> circularFragments(args)
@@ -159,17 +151,17 @@ object ValueOperations {
                 Math.copySign(if (magnitude - integral >= 0.5) integral + 1 else integral, x)
             }
             "sqrt" -> (a as? Number)?.toDouble()?.let(::sqrt)
-            "ln" -> (a as? Number)?.toDouble()?.let(::ln)
+            "ln" -> (a as? Number)?.toDouble()?.let(ScalarMath::logarithm)
             "log" -> when {
-                args.size == 1 && a is Number -> ln(a.toDouble()) / ln(10.0)
-                a is Number && b is Number -> ln(b.toDouble()) / ln(a.toDouble())
+                args.size == 1 && a is Number -> ScalarMath.logarithm(a.toDouble()) / ScalarMath.logarithm(10.0)
+                a is Number && b is Number -> ScalarMath.logarithm(b.toDouble()) / ScalarMath.logarithm(a.toDouble())
                 else -> null
             }
-            "exp" -> (a as? Number)?.toDouble()?.let(::exp)
+            "exp" -> (a as? Number)?.toDouble()?.let(ScalarMath::exponential)
             "sin", "cos", "tan" -> (a as? Number)?.toDouble()?.let { trigDegrees(name, it) }
             "asin", "acos", "atan" -> (args.singleOrNull() as? Number)?.toDouble()?.let { inverseDegrees(name, it) }
             "atan2" -> if (a is Number && b is Number) {
-                val angle = Math.toDegrees(atan2(a.toDouble(), b.toDouble()))
+                val angle = Math.toDegrees(ScalarMath.arcTangent2(a.toDouble(), b.toDouble()))
                 val whole = round(angle)
                 if (abs(angle - whole) < 3e-14) whole else angle
             } else null
@@ -179,6 +171,7 @@ object ValueOperations {
             "version_num" -> versionNumber(a)
             "lookup" -> lookup(a, b)
             "search" -> search(args)
+            "child_selector" -> if (a is List<*>) a.map(::childSelector) else childSelector(a)
             "rands", "rands_dev" -> scadRandom(args, name == "rands_dev")
             "rands_length", "rands_dev_length" -> randomLength(args, name == "rands_dev_length")
             else -> throw UnsupportedOperationException("Unknown OpenSCAD primitive '$name'")
@@ -231,7 +224,7 @@ object ValueOperations {
                 45.0 -> 1.0
                 60.0 -> sqrt(3.0)
                 90.0 -> if (odd) Double.NEGATIVE_INFINITY else Double.POSITIVE_INFINITY
-                else -> tan(Math.toRadians(acute))
+                else -> ScalarMath.tangent(Math.toRadians(acute))
             }
             return if (phase > 90.0) -magnitude else magnitude
         }
@@ -243,7 +236,7 @@ object ValueOperations {
             30.0 -> if (sine) 0.5 else sqrt(0.75)
             45.0 -> sqrt(0.5)
             60.0 -> if (sine) sqrt(0.75) else 0.5
-            else -> ScalarTrig.reduced(
+            else -> ScalarMath.reduced(
                 sine == (acute < 45.0),
                 Math.toRadians(if (acute < 45.0) acute else 90.0 - acute)
             )
@@ -254,9 +247,9 @@ object ValueOperations {
 
     private fun inverseDegrees(name: String, x: Double): Double {
         val radians = when (name) {
-            "acos" -> acos(x)
-            "asin" -> asin(x)
-            else -> atan(x)
+            "acos" -> ScalarMath.arcCosine(x)
+            "asin" -> ScalarMath.arcSine(x)
+            else -> ScalarMath.arcTangent(x)
         }
         val degrees = radians * (180.0 / Math.PI)
         if (!degrees.isFinite()) return degrees
@@ -574,12 +567,47 @@ object ValueOperations {
         }
     }
 
+    // children() tests the value tag, so it converts NaN even though
+    // is_num(NaN) is false. Check the nonportable cast on the selected build.
+    private val nanSelectsFirst by lazy {
+        probeNativeChoice("module m(){children(0/0);} module n(){children([0/0]);} m() n() echo(false,true);")
+    }
+
+    private fun childSelector(value: Any?): Any? {
+        if (value !is Number || !value.toDouble().isNaN()) return value
+        if (nanSelectsFirst != true) throw UnsupportedOperationException("Unknown native children(NaN) conversion")
+        return 0.0
+    }
+
+    // Both search parameters are cast to unsigned int in OpenSCAD. Outside
+    // the C++ conversion range the result depends on the compiler and target.
+    private val saturatingSearch by lazy {
+        probeNativeChoice("""
+            table = [[5,1],[6,5]];
+            low = [-1,-1.5,-5e9,-1/0,0/0];
+            high = [4294967296,4294967297,1e100,1/0];
+            bad = concat([for(i=low) if(search([5],table,1,i)!=[0]) i],
+                         [for(i=high) if(search([5],table,1,i)!=[[]]) i]);
+            ok = len(bad)==0 && search([5],table,1,1.5)==[1] &&
+                 search([5],[5,5],-1)==[[0,1]] && search([5],[5,5],4294967297)==[[0,1]];
+            echo(!ok,ok);
+        """.trimIndent())
+    }
+
+    internal fun searchIndex(value: Double): Int {
+        if (!(value > -1.0 && value < 4294967296.0) && saturatingSearch != true) {
+            throw UnsupportedOperationException("Cannot determine native unsigned search conversion")
+        }
+        // All indices and match counts of a JVM list fit in Int.
+        return value.toInt().coerceAtLeast(0)
+    }
+
     internal fun search(args: List<Any?>, equal: (Any?, Any?) -> Boolean = ::equal): List<Any?>? {
         val needle = args.getOrNull(0)
         if (needle !is String && needle !is Number && needle !is List<*> && intervalBoundsOrNull(needle) == null) return null
         val haystack = args.getOrNull(1)
-        val limit = if (args.size < 3) 1 else (args[2] as? Number)?.toInt() ?: 0
-        val column = (args.getOrNull(3) as? Number)?.toInt() ?: 0
+        val limit = if (args.size < 3) 1 else searchIndex((args[2] as? Number)?.toDouble() ?: 0.0)
+        val column = searchIndex((args.getOrNull(3) as? Number)?.toDouble() ?: 0.0)
         val values = when (haystack) {
             is List<*> -> haystack
             is String -> if (needle is String) codePoints(haystack) else emptyList()

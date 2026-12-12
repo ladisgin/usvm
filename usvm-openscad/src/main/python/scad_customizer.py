@@ -1,13 +1,20 @@
 """Finite Customizer controls in the main SCAD file and single-row presets."""
 from collections import deque
+from dataclasses import dataclass
 from fractions import Fraction
 import json
 import math
+from pathlib import Path
 import re
+import secrets
+import subprocess
+import tempfile
 import unicodedata
 
-from peg_machine import declarations, modern_standard, read_source, string_value, token_pattern
-from source_replay import _identifier
+from peg_machine import (SourceProject, declarations, literal_expression, modern_standard,
+                         read_source, string_value, token_pattern)
+from scad_profile import native_command
+from source_replay import _identifier, _literal as scad_literal
 
 
 NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?"
@@ -87,7 +94,25 @@ def _control(initial, comment):
     return item
 
 
-def _parameters(source, legacy_preset):
+def _initial(node):
+    # The PEG parser already removes grouping and unary plus. The modern
+    # OpenSCAD parser also folds unary minus applied to numeric literals.
+    kind = type(node).__name__
+    if kind == "CommentedExpr":
+        return _initial(node.expr)
+    if kind == "UnaryMinusOp":
+        value = _initial(node.expr)
+        return -value if type(value) is float else None
+    if kind == "ListComprehension" and 1 <= len(node.elements) <= 4:
+        values = [_initial(child) for child in node.elements]
+        return values if all(type(v) is float for v in values) else None
+    if kind == "NumberLiteral":
+        return _number(node.val)
+    literal = literal_expression(node)
+    return literal[1] if literal else None
+
+
+def _parameters(source):
     text = read_source(source)
     groups = deque()
     stop = len(text)
@@ -108,10 +133,13 @@ def _parameters(source, legacy_preset):
         line = text.rfind("\n", 0, span.start) + 1
         while groups and groups[0][0] <= line:
             hidden = groups.popleft()[1] == "Hidden"
-        if not legacy_preset and (hidden or line >= stop):
+        if hidden or line >= stop:
             continue
-        raw = text[span.start:span.end].partition("=")[2].strip().removesuffix(";").strip()
-        initial = _literal(raw)
+        if modern_standard():
+            initial = _initial(span.parse().expr)
+        else:
+            raw = text[span.start:span.end].partition("=")[2].strip().removesuffix(";").strip()
+            initial = _literal(raw)
         if initial is None:
             continue
         comment = ""
@@ -155,13 +183,17 @@ def _domain(name, item, limit):
 
 def _preset_value(name, item, raw):
     initial = item["initial"]
-    if type(initial) is bool and (type(raw) is bool or raw in ("true", "false")):
-        return raw is True or raw == "true"
+    if type(initial) is bool and (type(raw) is bool or str(raw) in ("0", "1", "true", "false")):
+        return raw is True or str(raw) in ("1", "true")
     if isinstance(initial, list):
-        vector = _literal(raw.strip()) if isinstance(raw, str) else raw
-        if isinstance(vector, list) and len(vector) == len(initial):
-            return [_preset_value(name, {**item, "initial": base}, component)
-                    for base, component in zip(initial, vector)]
+        # VectorParameter decodes a string, never a JSON array. In particular
+        # an empty field after a trailing comma invalidates the whole value.
+        text = raw.replace(" ", "") if isinstance(raw, str) else ""
+        parts = text[1:-1].split(",") if text.startswith("[") and text.endswith("]") else []
+        if len(parts) != len(initial) or not all(re.fullmatch(NUMBER, p) for p in parts):
+            return None
+        return [_preset_value(name, {**item, "initial": base}, component)
+                for base, component in zip(initial, parts)]
     if type(initial) in (float, int):
         value = _number(raw)
     elif isinstance(initial, str) and isinstance(raw, str):
@@ -201,11 +233,93 @@ def _read(path, key, kind):
     return data[key]
 
 
-def customizer_domains(source, args, explicit):
+@dataclass(frozen=True)
+class NativePreset:
+    content: bytes
+    name: str
+    explicit: frozenset
+
+    def arguments(self, work):
+        path = work / "preset.json"
+        path.write_bytes(self.content)
+        return ["-p", str(path), "-P", self.name]
+
+
+class UnsupportedPreset(ValueError):
+    pass
+
+
+def _legacy_candidates(raw):
+    # The same preset text can denote a string, number, vector or Boolean.
+    # The native probe below checks the type and exact binary64 value.
+    if isinstance(raw, str):
+        yield raw
+    if type(raw) is bool or str(raw) in ("0", "1", "true", "false"):
+        yield raw is True or str(raw) in ("1", "true")
+    text = str(raw).strip()
+    if re.fullmatch(NUMBER, text):
+        yield _number(text)
+    elif text.startswith("[") and text.endswith("]"):
+        parts = [s.strip() for s in text[1:-1].split(",")]
+        if all(re.fullmatch(NUMBER, p) for p in parts):
+            yield [_number(p) for p in parts]
+
+
+def _legacy_values(source, libraries, preset, row):
+    """2021.01 applies presets to root assignments, including expressions.
+
+    ParameterSet::applyParameterSet evaluates each default in an empty
+    context. The guard is undef there, so the native type check sees the
+    original expression. At normal evaluation time the guard is true and
+    an unchanged assignment yields undef. No model geometry is executed.
+    """
+    project = SourceProject(source, libraries)
+    assignments = project.scope(project.root).globals
+    keys = [k for k in row if k in assignments and k not in preset.explicit]
+    if not keys:
+        return {}
+    guard = "usvm_guard_" + secrets.token_hex(12)
+    lines = [f"{guard}=true;"]
+    choices, tests = {}, []
+    for key in keys:
+        if key.startswith("$"):
+            raise UnsupportedPreset("Special variables in legacy presets are unsupported")
+        span = assignments[key]
+        tokens = (m for m in token_pattern().finditer(span.text, span.start, span.end) if m[0] == "=")
+        rhs = span.text[next(tokens).end():span.end].removesuffix(";")
+        lines.append(f"{key}={guard}?undef:({rhs}\n);")
+        choices[key] = list(_legacy_candidates(row[key]))
+        checks = "".join(f"{key}=={scad_literal(v)}?{i}:" for i, v in enumerate(choices[key], 1))
+        tests.append(f"is_undef({key})?0:{checks}-1")
+    lines.append(f"echo([{','.join(tests)}]);")
+    with tempfile.TemporaryDirectory(prefix="usvm-preset-") as tmp:
+        work = Path(tmp)
+        model, output = work / "values.scad", work / "values.echo"
+        model.write_text("\n".join(lines), encoding="utf-8")
+        proc = subprocess.run([*native_command(), *preset.arguments(work), "-o", output, model],
+                              cwd=work, capture_output=True, timeout=15)
+        log = output.read_text(encoding="utf-8") if output.exists() else ""
+        events = re.findall(r"^ECHO: (\[[-0-9, ]+\])$", log, re.M)
+        if proc.returncode or "ERROR:" in log or len(events) != 1:
+            raise UnsupportedPreset("Cannot determine legacy preset assignments")
+        indices = json.loads(events[0])
+    specs = {}
+    for key, i in zip(keys, indices, strict=True):
+        if i == 0:
+            continue
+        if not 1 <= i <= len(choices[key]):
+            raise UnsupportedPreset(f"{key}: cannot represent the native preset value")
+        specs[key] = [choices[key][i - 1]]
+    return specs
+
+
+def customizer_domains(source, args, explicit, libraries=()):
     if (args.preset_file is None) != (args.preset is None):
         raise ValueError("A preset requires both -p FILE and -P NAME")
-    items = _parameters(source, args.preset is not None and not modern_standard())
+    legacy = args.preset is not None and not modern_standard()
+    items = _parameters(source) if not legacy or args.param_file is not None else {}
     detail = {}
+    preset = None
     if args.param_file is not None:
         metadata = _read(args.param_file, "parameters", list)
         if any(not isinstance(m, dict) or not isinstance(m.get("name"), str) or "initial" not in m for m in metadata):
@@ -215,11 +329,17 @@ def customizer_domains(source, args, explicit):
             if key not in items or meta["initial"] != items[key]["initial"] or (
                     isinstance(meta["initial"], bool) != isinstance(items[key]["initial"], bool)):
                 raise ValueError(f"{key}: .param initial value does not match a SCAD parameter")
-        items = imported
+        if args.preset is None:
+            items = imported
         detail["parameters"] = str(args.param_file.resolve())
     specs = {}
     if args.preset is not None:
-        sets = _read(args.preset_file, "parameterSets", dict)
+        content = args.preset_file.read_bytes()
+        data = json.loads(content.decode("utf-8"), object_pairs_hook=_unique,
+                          parse_int=lambda token: -0.0 if token == "-0" else int(token))
+        if not isinstance(data, dict) or not isinstance(data.get("parameterSets"), dict):
+            raise ValueError(f"{args.preset_file}: invalid parameterSets")
+        sets = data["parameterSets"]
         name = args.preset
         if modern_standard():
             sets = _unique((unicodedata.normalize("NFC", k), v) for k, v in sets.items())
@@ -227,11 +347,26 @@ def customizer_domains(source, args, explicit):
         if not isinstance(sets.get(name), dict):
             raise ValueError(f"Missing or invalid Customizer preset: {name}")
         row = _unique((_identifier(k), v) for k, v in sets[name].items())
-        detail.update(preset=name, file=str(args.preset_file.resolve()), ignored=sorted(row.keys() - items.keys()))
-        for key in row:
-            if key in items and key not in explicit:
-                specs[key] = [_preset_value(key, items[key], row[key])]
+        # OpenSCAD applies -p *after* -D. Remove only explicit keys, including
+        # those made eligible as literals by the command-line assignment.
+        overrides = row.keys() & explicit.keys()
+        if overrides:
+            for key in list(sets[name]):
+                if _identifier(key) in overrides:
+                    del sets[name][key]
+            content = json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        preset = NativePreset(content, args.preset, frozenset(explicit))
+        if legacy:
+            specs = _legacy_values(source, libraries, preset, row)
+        else:
+            for key in row:
+                if key in items and key not in explicit:
+                    value = _preset_value(key, items[key], row[key])
+                    if value is not None:
+                        specs[key] = [value]
+        detail.update(preset=name, file=str(args.preset_file.resolve()), ignored=sorted(row.keys() - specs.keys() - overrides))
     else:
+        overrides = explicit.keys() & items.keys()
         limit = getattr(args, "max_nodes", None) or 150_000
         for key, item in items.items():
             if key in explicit:
@@ -240,5 +375,5 @@ def customizer_domains(source, args, explicit):
             if domain is not None:
                 specs[key] = domain
         detail["implicitStep"] = [k for k in specs if "min" in items[k] and "step" not in items[k]]
-    detail["overrides"] = sorted(explicit.keys() & (row.keys() & items.keys() if args.preset is not None else items.keys()))
-    return specs | explicit, detail
+    detail["overrides"] = sorted(overrides)
+    return specs | explicit, detail, preset

@@ -9,7 +9,9 @@ Build the distribution from the USVM root with JDK 11. Source analysis requires 
 cli="$PWD/usvm-openscad/build/install/usvm-openscad/bin/usvm-openscad"
 ```
 
-For scalar sine and cosine, `analyze` uses the system math library through the selected Python interpreter. One helper process starts on demand within the analysis timeout. It receives reduced binary64 angles in radians and returns pairs of values. The JVM keeps the last 4096 pairs. Angle reduction, special angles, intervals, path selection and geometry stay in the machine. Failure to communicate with this helper makes the affected operation unsupported. The system library can still differ from the one used to build OpenSCAD.
+For scalar trigonometry, inverse trigonometry, logarithms, exponentials and powers, `analyze` uses the system math library through the selected Python interpreter. One helper process starts on demand within the analysis timeout. It exchanges operation codes and binary64 values. The JVM caches the last 4096 results. Angle reduction, special angles, intervals, path selection and geometry stay in the machine. Communication failures give `unsupported`. For operations beyond sine and cosine the machine checks several sensitive results against the selected OpenSCAD executable. These samples cannot guarantee identical rounding on every input.
+
+The two optional arguments of `search` use native unsigned integer conversion. For values outside the portable range the machine checks that the selected build saturates on representative values. Other conversion profiles give `unsupported` for these arguments. Ordinary vector indexing uses its own rules.
 
 In explicit value lists, both JSON `-0` and `-0.0` denote negative zero. Integer range bounds remain integers. In the ordinary interval and Taylor searches an axis specified as `{"real":[-0.0,-0.0]}` is the binary64 constant negative zero, including during counterexample replay. The corresponding positive singleton uses positive zero. A singleton with opposite endpoint signs is rejected. This rule concerns explicit singleton inputs, without fixing a sign for zero inside a wider real interval.
 
@@ -58,6 +60,8 @@ The 2026 dialects accept Unicode identifiers, hexadecimal literals, bitwise oper
 For symbolic geometry use literal filenames for `import` and `surface`. Geometry and font assets are embedded by SHA-256. DXF functions require a named `file` argument. Native measurements need concrete arguments on each diagram leaf. The 2021 profile also recognizes `child`, `assign`, `import_stl`, `import_off`, `import_dxf` and the DXF extrusion aliases.
 
 ### Customizer controls and fonts
+
+The 2021.01 preset loader can replace a root assignment such as `x=1+2;`. A native probe checks which assignments take the preset values in the loader's empty evaluation context. The probe evaluates the relevant defaults without instantiating the model. The 2026 profiles use visible Customizer literals. In all profiles, preset replacements stay in the root translation unit. Native replay uses a snapshot of the selected preset. Keys supplied in `--inputs` are removed from that copy so explicit definitions take precedence, including inside `use` libraries.
 
 ```sh
 "$cli" inspect bushing.scad --customizer
@@ -259,6 +263,8 @@ For a supported CSG tree whose native Z bounds remain unresolved, a traced asses
 #### Dependencies between dimensions
 
 Division by a finite constant can retain the affine dependence on the numerator. The enclosure accounts for rounding both the reciprocal used in the affine form and the concrete quotient. Repeated expressions can compare equal when both values result from a single binary64 rounding of the same exact linear form.
+
+The interval evaluator preserves strict binary64 remainder bounds and tracks a few short chains on the same input. These include finite doubling followed by halving, positive single-axis norms with a safe intermediate square and rounding up by a positive power of two when the scaling is exact. For other steps it can suggest an adjacent binary64 input near a change of `ceil`. The suggestion only guides a concrete evaluation.
 
 Continuous vectors support negation, dot products and rectangular matrix products. The interval evaluator allows both fused and separate multiply-add rounding. For concrete products and norms, the machine checks the rounding mode of the installed OpenSCAD when the two results first differ. A fixed nonzero `ceil` or `floor` result can determine a loop bound over an entire parameter interval. A varying range operand requests subdivision.
 
@@ -602,9 +608,11 @@ margin of 0.0005 model units an undecided comparison uses the kernel.
 A straight, unscaled `linear_extrude` with explicit
 height and one `square` also provides all three bounds. These primitives
 use a 0.0005 end-plane guard and a 64-unit extent and translation budget.
-Use named `height=` if a special argument precedes the height or if
-local assignments may change its value. The geometry frontend rejects
-these ambiguous positional cases before emitting CSG. Analytical satisfaction
+In 2021.01 a first positional height can be evaluated again after child
+assignments. A named `height=` avoids that second evaluation. For
+order-sensitive legacy calls with three or more bindings, the compiler
+checks the argument order with a synthetic `linear_extrude` call on the
+selected build. An unresolved order gives `unsupported`. Analytical satisfaction
 of a spatial property alone does not establish manifoldness or successful
 export of the complete part.
 
