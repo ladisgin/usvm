@@ -34,6 +34,42 @@ class InstalledPipelineTest(unittest.TestCase):
         self.assertEqual(status, report["status"], report)
         return report
 
+    def test_assertion_coverage_is_per_input_and_per_series_entry(self):
+        source = self.write("reach.scad", "p=0; k=0;\nif(p<=k) assert(p>=0);")
+        rows = [{"p": [0, 1, 2, 3], "k": [k]} for k in (0, 2, 3)]
+        args = ("analyze", source, "--series", json.dumps(rows), "--reuse-ir", "--reuse-jvm", "--pair-axes")
+        plain = self.run_cli(0, "complete", *args)["results"]
+        measured = self.run_cli(0, "complete", *args, "--assertion-coverage")["results"]
+        self.assertEqual(3, len(measured))
+        for before, after, count in zip(plain, measured, (1, 3, 4)):
+            self.assertNotIn("assertionCoverage", before["analysis"])
+            self.assertEqual("no_violation", after["status"])
+            coverage = after["analysis"]["assertionCoverage"]
+            self.assertTrue(coverage["complete"])
+            self.assertEqual(4, coverage["totalModels"])
+            self.assertEqual([(2, count)], [(site["source"]["line"], site["reachedModels"])
+                                           for site in coverage["sites"]])
+
+    def test_coverage_preserves_unreached_and_confirmed_outcomes(self):
+        source = self.write("reach.scad", "x=0;\nif(x>0) assert(x<2);")
+        args = ("analyze", source, "--assertion-coverage", "--inputs")
+        empty = self.run_cli(3, "no_assertions_reached", *args, '{"x":[0]}')
+        coverage = empty["analysis"]["assertionCoverage"]
+        self.assertTrue(coverage["complete"])
+        self.assertEqual([], coverage["sites"])
+        failed = self.run_cli(1, "confirmed", *args, '{"x":[0,1,2]}')
+        self.assertEqual({"x": 2}, failed["analysis"]["inputs"])
+        partial = failed["analysis"]["assertionCoverage"]
+        self.assertFalse(partial["complete"])
+        self.assertEqual(2, partial["sites"][0]["reachedModels"])
+
+    def test_coverage_requires_a_finite_machine_query(self):
+        source = self.write("reach.scad", "x=1; assert(x>0); cube(x);")
+        for flags in (("--trig-mode", "interval", "--inputs", '{"x":{"real":[1,2]}}'),
+                      ("--geometry-engine", "native", "--geometry", '{"kind":"nonempty","dimension":3}')):
+            report = self.run_cli(2, "error", "analyze", source, "--assertion-coverage", *flags)
+            self.assertIn("--assertion-coverage", report["reason"])
+
     def test_syntax_probe_validates_include_closure_once(self):
         from peg_machine import SourceProject
         source = self.write("root.scad", "include <sub/part.scad> use <lib.scad> assert(f()==a);")
@@ -106,6 +142,57 @@ class InstalledPipelineTest(unittest.TestCase):
             self.assertEqual({"p": 1}, report["analysis"]["inputs"])
         else:
             self.run_cli(0, "no_violation", *args)
+
+    def test_local_lambda_observes_assignment_at_invocation(self):
+        for body, domain, witness in (
+            ("module m(){f=function() x; x=p; assert(f()==1);} m();", [1, 2], 2),
+            ("module m(){f=function() x; a=f(); x=p; assert(a==f());} m();", [1, 2], 2),
+            ("function read(p)=let(f=function() x,x=p) f(); assert(read(p)==1);", [1, 2], 2),
+            ("function make(p)=let(f=function() x,x=p) f; g=make(p); assert(g()==1);", [1, 2], 2),
+            ("module m(){f=function() x; x=p; assert(f()==2);} m();", [2, 1], 1),
+            ("module m(){f=function() x; x=p; assert(f()==2);} m();", [1, 2], 1),
+        ):
+            with self.subTest(body=body, domain=domain):
+                source = self.write("local.scad", "p=1; x=1;\n" + body)
+                report = self.run_cli(1, "confirmed", "analyze", source, "--inputs", json.dumps({"p": domain}))
+                self.assertEqual({"p": witness}, report["analysis"]["inputs"])
+                self.assertEqual(2, report["analysis"]["source"]["line"])
+
+    def test_local_capture_is_per_activation_and_path(self):
+        source = self.write("frames.scad", """
+            p=1; x=1;
+            function make(p)=let(f=function() y,y=p) f;
+            a=make(p); b=make(p+1);
+            assert(a()==p && b()==p+1);
+            assert(let(f=function() x) let(x=p) f()==1);
+            assert(let(a=x,x=p) a==1);
+            assert(let(f=function() x,x=p,x=9) f()==p);
+            assert(let(fs=[function() x],f=fs[0],a=f(),x=p) [a,f()]==[1,p]);
+            function pair(x,p)=let(f=function() x,a=f(),x=p) [a,f()];
+            assert(pair(7,p)==[7,p]);
+            assert(let(f=function() x,x=p==1 ? 2*p : 3*p) f()==(p==1 ? 2*p : 3*p));
+            module m(){f=function() x; function g()=f(); x=p; assert(g()==p);} m();
+        """)
+        self.run_cli(0, "no_violation", "analyze", source, "--inputs", '{"p":[1,2]}', "--share-bindings")
+        self.run_cli(0, "no_violation", "analyze", source, "--inputs", '{"p":[2]}', "--reclaim-call-nodes")
+
+    def test_unknown_call_before_a_captured_binding_does_not_evaluate_arguments(self):
+        source = self.write("late.scad", """
+            assert(let(a=x(assert(false) 1), g=function() x, x=2) is_undef(a) && g()==2);
+            assert(let(g=function() x, a=x(), x=2) is_undef(a) && g()==2);
+            assert(let(x=function() 7) let(g=function() x, a=x(), x=2) a==7 && g()==2);
+        """)
+        self.run_cli(0, "no_violation", "analyze", source)
+
+    def test_local_lambda_drives_geometry(self):
+        source = self.write("width.scad", "p=1; x=1; module m(){f=function() x; x=p; cube([f(),1,1]);} m();")
+        query = {"kind": "bounds", "min": [0, 0, 0], "max": [1, 1, 1], "tolerance": 0.001}
+        for engine in ("symbolic", "hybrid"):
+            with self.subTest(engine=engine):
+                report = self.run_cli(1, "confirmed", "analyze", source, "--inputs", '{"p":[1,2]}',
+                                      "--geometry", json.dumps(query), "--geometry-engine", engine)
+                self.assertEqual({"p": 2}, report["analysis"]["inputs"])
+                self.assertEqual([2, 1, 1], report["replay"]["observation"]["max"])
 
     def test_finite_numeric_boundary_witnesses(self):
         for predicate, domain, witness in (

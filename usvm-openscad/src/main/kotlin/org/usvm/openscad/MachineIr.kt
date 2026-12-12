@@ -79,9 +79,11 @@ internal fun validateMachineIr(program: JsonObject): IntArray? {
             "reclaimCallNodes requires singleton finite inputs"
         }
     }
-    program["observeEcho"]?.let {
-        require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "observeEcho: expected a Boolean" }
-        require(!it.asBoolean || !program.has("continuousInputs")) { "observeEcho requires finite inputs" }
+    for (flag in listOf("observeEcho", "assertionCoverage")) {
+        program[flag]?.let {
+            require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "$flag: expected a Boolean" }
+            require(!it.asBoolean || !program.has("continuousInputs")) { "$flag requires finite inputs" }
+        }
     }
     for (flag in listOf("smallBranchFirst", "mergeLiteralIf")) {
         program[flag]?.let {

@@ -2,6 +2,7 @@ package org.usvm.openscad
 
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
+import org.usvm.approximation.IntervalAssessment
 import org.usvm.approximation.IntervalDecision
 import org.usvm.approximation.IntervalSearch
 import org.usvm.approximation.IntervalSearchStatus
@@ -9,13 +10,15 @@ import org.usvm.approximation.RealInterval
 import java.math.BigDecimal
 import java.math.BigInteger
 
+internal data class IntervalRun(val report: JsonObject, val candidateBounds: Map<String, RealInterval>)
+
 private class IntervalStepLimit : RuntimeException()
 
 /** Every abstract evaluation uses the same instructions and finite choice diagrams as
  * an ordinary execution. Only a subsequent concrete execution can supply a witness. */
 internal fun analyzeIntervals(
     program: JsonObject,
-    execute: (Map<String, Any>, Boolean, Int, GeometryExecution) -> JsonObject,
+    execute: (Map<String, Any>, Boolean, Int, GeometryExecution) -> IntervalRun,
 ): JsonObject {
     val inputs = program.getAsJsonObject("inputs")
     require(program["continuousInputs"].isJsonObject) { "continuousInputs must be an object" }
@@ -77,19 +80,20 @@ internal fun analyzeIntervals(
     // zero. Only replace axes fixed at zero in the original input domain.
     val fixedZeros = bounds.filterValues { it.lower == 0.0 && it.upper == 0.0 }.mapValues { it.value.lower }
 
-    fun evaluate(region: Map<String, Any>, intervalEvaluation: Boolean): JsonObject {
+    fun evaluate(region: Map<String, Any>, intervalEvaluation: Boolean): IntervalRun {
         val values = if (ideal || fixedZeros.isEmpty()) region else region + fixedZeros
         if (steps >= maxSteps) throw IntervalStepLimit()
         if (intervalEvaluation) boxes++ else points++
         var idealZ: JsonObject? = null
         if (!ideal && trace.size() < traceLimit) geometry.onUnresolvedZ = { if (idealZ == null) idealZ = it }
-        val report = try {
+        val run = try {
             if (ideal) DiscreteRangeHints.withTracking(if (batchSplits) maxBoxes - boxes - 1 else 1) {
                 execute(values, intervalEvaluation, maxSteps - steps, geometry)
             } else execute(values, intervalEvaluation, maxSteps - steps, geometry)
         } finally {
             geometry.onUnresolvedZ = null
         }
+        val report = run.report
         val metrics = report.getAsJsonObject("metrics")
         if (trace.size() < traceLimit) trace.add(JsonObject().apply {
             addProperty("kind", if (intervalEvaluation) "box" else "point")
@@ -111,7 +115,7 @@ internal fun analyzeIntervals(
         assertions += metrics["assertionChecks"].asLong
         peakNodes = maxOf(peakNodes, metrics["diagramNodes"].asInt)
         peakDepth = maxOf(peakDepth, metrics["maxCallDepth"].asInt)
-        return report
+        return run
     }
 
     fun outcome(status: String, reason: String) = JsonObject().apply {
@@ -122,12 +126,12 @@ internal fun analyzeIntervals(
     val result = if (ideal) {
         val (name, domain) = bounds.entries.single()
         coverIdealHeight(name, domain, maxBoxes, hasSteps = { steps < maxSteps }) { box ->
-            evaluate(mapOf(name to AffineValue.input(name, box)), true)
+            evaluate(mapOf(name to AffineValue.input(name, box)), true).report
         }
     } else try {
-        val search = IntervalSearch.search(bounds, maxBoxes, assess = { region ->
-            val assessment = evaluate(region.mapValues { (name, bounds) -> AffineValue.input(name, bounds) }, true)
-            when (assessment["status"].asString) {
+        val search = IntervalSearch.searchGuided(bounds, maxBoxes, assess = { region ->
+            val (assessment, narrowed) = evaluate(region.mapValues { (name, bounds) -> AffineValue.input(name, bounds) }, true)
+            val decision = when (assessment["status"].asString) {
                 "no_violation" -> IntervalDecision.SATISFIED
                 "refine", "candidate" -> IntervalDecision.REFINE
                 else -> {
@@ -135,8 +139,9 @@ internal fun analyzeIntervals(
                     IntervalDecision.UNKNOWN
                 }
             }
+            IntervalAssessment(decision, narrowed)
         }, witnessAt = { point ->
-            evaluate(point, false).takeIf { it["status"].asString == "candidate" }
+            evaluate(point, false).report.takeIf { it["status"].asString == "candidate" }
         })
         when (search.status) {
             IntervalSearchStatus.WITNESS -> requireNotNull(search.witness)

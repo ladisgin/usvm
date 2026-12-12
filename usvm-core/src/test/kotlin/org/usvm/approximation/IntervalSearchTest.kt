@@ -7,6 +7,52 @@ import kotlin.test.assertTrue
 
 class IntervalSearchTest {
     @Test
+    fun `guidance never changes the sign of a fixed zero`() {
+        for (zero in listOf(0.0, -0.0)) {
+            val domain = mapOf("x" to RealInterval(zero, zero))
+            val hint = mapOf("x" to RealInterval(-zero, -zero))
+            val result = IntervalSearch.searchGuided(domain, 1, {
+                IntervalAssessment(IntervalDecision.REFINE, hint)
+            }, { point -> point.takeIf { it.getValue("x").toRawBits() != zero.toRawBits() } })
+            assertEquals(IntervalSearchStatus.INCONCLUSIVE, result.status)
+            assertEquals(1L, result.pointsChecked)
+        }
+    }
+
+    @Test
+    fun `guidance tries one additional point and cannot discard any part of the box`() {
+        val domain = listOf("h", "x", "y").associateWith { RealInterval(0.0, 4.0) }
+        val visits = mutableListOf<Map<String, RealInterval>>()
+        val probes = mutableListOf<Map<String, Double>>()
+        val result = IntervalSearch.searchGuided<Unit>(domain, 7, assess = { box ->
+            visits += box
+            if (box.getValue("h").upper - box.getValue("h").lower <= 2.0) {
+                IntervalAssessment(IntervalDecision.SATISFIED)
+            } else {
+                val lo = box.getValue("x").lower
+                IntervalAssessment(IntervalDecision.REFINE, mapOf("x" to RealInterval(lo, lo)))
+            }
+        }, witnessAt = { probes += it; null })
+        assertEquals(mapOf("h" to 2.0, "x" to 0.0, "y" to 2.0), probes[3])
+        assertEquals(IntervalSearchStatus.SATISFIED, result.status)
+        assertEquals(7, result.boxesChecked)
+        val halves = listOf(RealInterval(0.0, 2.0), RealInterval(2.0, 4.0))
+        assertEquals(halves.flatMap { x -> halves.map { h -> domain + mapOf("x" to x, "h" to h) } }, visits.drop(3))
+    }
+
+    @Test
+    fun `bad hints fail early and duplicate probes do not count twice`() {
+        val domain = mapOf("x" to RealInterval(1.0, 3.0))
+        fun run(hint: Map<String, RealInterval>) = IntervalSearch.searchGuided<Unit>(domain, 1,
+            { IntervalAssessment(IntervalDecision.REFINE, hint) }, { null })
+        assertFailsWith<IllegalArgumentException> { run(mapOf("z" to RealInterval(1.0, 1.0))) }
+        assertFailsWith<IllegalArgumentException> { run(mapOf("x" to RealInterval(0.0, 3.0))) }
+        val result = run(mapOf("x" to RealInterval(1.0, 1.0)))
+        assertEquals(3L, result.pointsChecked)
+        assertEquals(IntervalSearchStatus.BUDGET_EXHAUSTED, result.status)
+    }
+
+    @Test
     fun `a proof covers both closed children and rotates through input dimensions`() {
         val certified = mutableListOf<Map<String, RealInterval>>()
         val result = IntervalSearch.search<Unit>(

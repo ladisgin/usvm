@@ -110,6 +110,14 @@ internal class DecisionDiagrams(
 
     fun and(left: Int, right: Int): Int = if (left == right) left else truth(left, right)
 
+    /** Union of Boolean path guards, including overlapping sets of models. */
+    fun or(left: Int, right: Int): Int {
+        if (left == right) return left
+        val all = constant(true)
+        if (left == all || right == all) return all
+        return applyOn(all, listOf(left, right), outside = false) { it[0] == true || it[1] == true }
+    }
+
     fun negate(path: Int): Int =
         applyOn(constant(true), listOf(path), outside = false) { !ValueOperations.truth(it.single()) }
 

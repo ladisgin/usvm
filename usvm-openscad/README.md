@@ -112,6 +112,29 @@ location, and quiet replay must reproduce the assertion. This establishes
 co-occurrence, not which declarations the missing file should contain.
 A missing main-unit dependency or missing `include` remains fatal.
 
+### Counting inputs that reach an assertion
+
+```sh
+# model.scad contains p=0; if (p<=2) assert(p>=0);
+"$cli" analyze model.scad --assertion-coverage --inputs '{"p":[0,1,2,3]}'
+```
+
+For finite machine queries, `--assertion-coverage` (IR `"assertionCoverage": true`)
+adds `analysis.assertionCoverage`. In this example, `totalModels` is 4 and
+the single entry in `sites` has `reachedModels` equal to 3. Each entry
+identifies a reached assertion by its `source`. A combination of input
+indices counts once per site, even across repeated calls or loop iterations.
+Repeated choices in a domain have distinct indices. The existing
+`metrics.assertionChecks` counts symbolic visits to assertion instructions.
+
+`complete` describes traversal of the machine program. An early stop, including
+a candidate for native replay, leaves lower bounds on coverage and sets
+`complete` to false. A subprocess timeout can leave no report. A completed
+model query with no reached assertion still returns `no_assertions_reached`
+under the usual rules and has an empty `sites` array. Coverage uses additional
+decision diagram nodes within `--max-nodes`. Each `--series` entry has its own
+counts. Native enumeration and continuous inputs reject this option.
+
 ### Observing echo
 
 ```sh
@@ -158,7 +181,7 @@ Use `--trig-mode interval` to analyze a closed interval with binary64 endpoints.
   --inputs '{"x":{"real":[0,3]}}'
 ```
 
-The interpreter propagates interval values through the same machine instructions used for finite choices. It tracks reachable minima and maxima across periodic turns and rounds arithmetic bounds outwards. Before forking on a comparison, it uses ordering constraints from the current path. For example, `a < b` and `b <= c` imply `a < c` for real inputs. When a box needs refinement, the search probes its center before subdivision. At the root it also checks the lower and upper corners and, for exactly two varying axes, both mixed corners. Repeated root points are skipped. A point can supply a witness. Only coverage of every box can produce `no_violation`. An unresolved operation, singularity, exhausted box budget or timeout can leave a property inconclusive. The source CLI replays candidate inputs with OpenSCAD.
+The interpreter propagates interval values through the same machine instructions used for finite choices. It tracks reachable minima and maxima across periodic turns and rounds arithmetic bounds outwards. Before forking on a comparison, it uses ordering constraints from the current path. For example, `a < b` and `b <= c` imply `a < c` for real inputs. When a box needs refinement, the search probes its center before subdivision. At the root it also checks the lower and upper corners and, for exactly two varying axes, both mixed corners. When a potentially failing path narrows input ranges by order comparisons, one additional probe uses their midpoints and the original box center on all other axes. Duplicate probes within the box are skipped. If needed, subdivision favors these axes on alternate cuts while retaining both full children. A point can supply a witness. Only coverage of every box can produce `no_violation`. An unresolved operation, singularity, exhausted box budget or timeout can leave a property inconclusive. The source CLI replays candidate inputs with OpenSCAD.
 
 The interval evaluator recognises the square of a repeated real input and reduces its self-quotient to one only when zero is excluded on the path. Equal ranges on distinct inputs do not justify these identities. It preserves the affine operand of `abs` on strictly one-sided ranges and of `min` and `max` when a nonzero boundary touches a constant. Two overlapping real inputs to an extremum can introduce an order split. Comparisons of a finite, once-rounded difference with zero reuse the known order of the two binary64 inputs.
 

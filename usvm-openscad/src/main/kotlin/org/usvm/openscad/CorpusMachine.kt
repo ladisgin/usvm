@@ -2,6 +2,7 @@ package org.usvm.openscad
 
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
+import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import kotlinx.collections.immutable.PersistentMap
 import kotlinx.collections.immutable.mutate
@@ -11,6 +12,7 @@ import org.usvm.approximation.SolverCheckedRealTheory
 import org.usvm.approximation.TaylorRealTheory
 import org.usvm.approximation.TrigSolver
 import org.usvm.approximation.IntervalRealTheory
+import org.usvm.approximation.RealInterval
 import org.usvm.approximation.RealTheoryBackend
 import org.usvm.StepResult
 import org.usvm.UInterpreter
@@ -19,6 +21,7 @@ import org.usvm.statistics.UMachineObserver
 import org.usvm.stopstrategies.StopStrategy
 import org.usvm.ps.DfsPathSelector
 import java.math.BigInteger
+import java.util.IdentityHashMap
 
 /** Execute the finite choices with decision diagrams. Optional continuous inputs place
  * interval enclosures in the leaves and adaptively subdivide the real input box. */
@@ -81,7 +84,9 @@ object CorpusMachine {
         }
         if (!program.has("continuousInputs")) return Executor(program, axisOrder = axisOrder).run()
         return analyzeIntervals(program) { values, intervalEvaluation, steps, geometry ->
-            Executor(program, values, if (intervalEvaluation) backend else null, steps, geometry).run()
+            val executor = Executor(program, values, if (intervalEvaluation) backend else null, steps, geometry)
+            val report = executor.run()
+            IntervalRun(report, executor.candidateBounds)
         }
     }
 }
@@ -120,7 +125,7 @@ internal class FunctionValue(
     val receiver: ScadObject? = null,
     val display: String? = null,
 )
-// A lexical file slot has a stable identity across later assignments and closure returns.
+// A lexical slot has a stable identity across later assignments and closure returns.
 // Each execution path owns the mapping from these handles to its current values.
 private class FileCell
 private typealias Action = (MachineState) -> Unit
@@ -158,6 +163,35 @@ private class Item(val previous: Item?, val value: Any?) {
 private data class InputAxis(val name: String, val choices: JsonArray)
 private data class Outcome(val status: String, val reason: String, val source: JsonElement?, val model: IntArray?)
 
+/** One path union per reached source location. Repeated calls and loop iterations
+ * may reach the same assertion with partially overlapping sets of inputs.
+ * Frame reclamation only runs on singleton domains, where the sole reachable
+ * guard is the initial true leaf, allocated before any reclaimable frame.
+ */
+private class AssertionCoverage {
+    private val anonymous = IdentityHashMap<JsonArray, Any>()
+    private val reached = linkedMapOf<Any, SymbolicValue>()
+
+    fun record(node: JsonArray, path: SymbolicValue, diagrams: DecisionDiagrams) {
+        // Structural equality would merge distinct, textually identical IR nodes
+        // when the frontend supplies no location.
+        val key = node.getOrNull(3)?.takeUnless { it.isJsonNull } ?: anonymous.getOrPut(node) { Any() }
+        val previous = reached[key]
+        reached[key] = if (previous == null) path else diagrams.or(previous, path)
+    }
+
+    fun report(diagrams: DecisionDiagrams, totalModels: BigInteger, complete: Boolean) = JsonObject().apply {
+        addProperty("complete", complete)
+        addProperty("totalModels", totalModels)
+        add("sites", JsonArray().apply {
+            for ((key, path) in reached) add(JsonObject().apply {
+                add("source", key as? JsonElement ?: JsonNull.INSTANCE)
+                addProperty("reachedModels", diagrams.cardinality(path))
+            })
+        })
+    }
+}
+
 private class Executor(
     private val program: JsonObject,
     private val overrides: Map<String, Any> = emptyMap(),
@@ -189,6 +223,7 @@ private class Executor(
         InputAxis(name, values.asJsonArray)
     }
     private val echoEvents = if (program["observeEcho"]?.asBoolean == true) JsonArray() else null
+    private val coverage = if (program["assertionCoverage"]?.asBoolean == true) AssertionCoverage() else null
     private val maxEchoRecords = limit("maxEchoRecords", 10_000)
     private lateinit var globals: Environment
     private lateinit var diagrams: DecisionDiagrams
@@ -206,6 +241,8 @@ private class Executor(
     private var sawOuterBoundsMiss = false
     private var alternative: MachineState? = null
     private var refinementSource: JsonElement? = null
+    var candidateBounds: Map<String, RealInterval> = emptyMap()
+        private set
 
     fun run(): JsonObject = try {
         diagrams = DecisionDiagrams(axes.map { it.choices.size() }, maxNodes, axisOrder)
@@ -336,6 +373,12 @@ private class Executor(
             })
         }
         echoEvents?.let { add("echoEvents", it) }
+        val totalModels = axes.fold(BigInteger.ONE) { n, axis -> n * axis.choices.size().toBigInteger() }
+        coverage?.let {
+            // A counterexample stops the traversal even if some other paths have completed.
+            val complete = outcome.status == "no_violation" || outcome.status == "observed"
+            add("assertionCoverage", it.report(diagrams, totalModels, complete))
+        }
         add("metrics", JsonObject().apply {
             addProperty("geometryNodes", geometry.nodeCount)
             addProperty("geometryEvaluations", geometry.evaluations)
@@ -348,7 +391,7 @@ private class Executor(
             addProperty("forks", forks)
             addProperty("assertionChecks", assertionChecks)
             addProperty("completedModels", completed)
-            addProperty("domainModels", axes.fold(BigInteger.ONE) { n, axis -> n * axis.choices.size().toBigInteger() })
+            addProperty("domainModels", totalModels)
             addProperty("diagramNodes", if (::diagrams.isInitialized) diagrams.nodeCount else 0)
             if (reclaimCalls && ::diagrams.isInitialized) {
                 addProperty("reclaimedNodes", diagrams.reclaimedNodes)
@@ -392,7 +435,17 @@ private class Executor(
 
     private fun firstFalse(state: MachineState, predicate: SymbolicValue): IntArray? {
         val passing = diagrams.truth(state.path, predicate)
-        return diagrams.witness(diagrams.and(state.path, diagrams.negate(passing)))
+        val model = diagrams.witness(diagrams.and(state.path, diagrams.negate(passing))) ?: return null
+        if (intervalBackend != null) {
+            // Order facts overapproximate this path. Only concrete re-execution
+            // can decide whether the suggested input really violates the goal.
+            candidateBounds = overrides.mapNotNull { (name, value) ->
+                val input = (value as? AffineValue)?.input ?: return@mapNotNull null
+                val narrowed = state.orderFacts.domain(input)
+                if (narrowed == input.domain) null else name to narrowed
+            }.toMap()
+        }
+        return model
     }
 
     private fun branch(state: MachineState, predicate: SymbolicValue, yes: Action, no: Action) {
@@ -499,6 +552,7 @@ private class Executor(
             "assert" -> {
                 state.todo.addLast { s ->
                     assertionChecks++
+                    coverage?.record(node, s.path, diagrams)
                     val falseModel = firstFalse(s, s.pop())
                     if (falseModel != null) {
                         candidate = Outcome("candidate", "assertion", node.getOrNull(3) ?: s.source, falseModel)
@@ -509,9 +563,11 @@ private class Executor(
             "let", "file" -> {
                 val outer = state.env
                 val bindings = node[1].asJsonArray.map { it.asJsonArray }
-                val slots = if (tag == "file") {
-                    val names = bindings.map { it[0].text() }.filter { it.startsWith("$#global:") }
-                    names.associateWith { diagrams.constant(FileCell()) }
+                val prefix = if (tag == "file") "$#global:" else "$#local:"
+                val slots = if (bindings.any { it[0].text().startsWith(prefix) }) {
+                    // A local has two writes: its outer value, then the evaluated initializer.
+                    bindings.map { it[0].text() }.filter { it.startsWith(prefix) }.distinct()
+                        .associateWith { diagrams.constant(FileCell()) }
                 } else emptyMap()
                 if (slots.isNotEmpty()) {
                     val undef = diagrams.constant(null)

@@ -1080,6 +1080,21 @@ def may_observe(node):
     return any(may_observe(child) for field, child in vars(node).items() if field != "position")
 
 
+def closure_identifiers(node, inside=False):
+    """Conservative lexical reads, including lambdas nested in vectors and defaults."""
+    if isinstance(node, list):
+        for item in node:
+            yield from closure_identifiers(item, inside)
+    elif hasattr(node, "position"):
+        kind = type(node).__name__
+        if inside and kind == "Identifier":
+            yield node.name
+        else:
+            for field, child in vars(node).items():
+                if field != "position":
+                    yield from closure_identifiers(child, inside or kind == "FunctionLiteral")
+
+
 class SourceMachine:
     ASSET_LIMIT = 16 * 1024 * 1024
 
@@ -1463,8 +1478,13 @@ class SourceCompiler(Compiler):
             # evaluate to undef without evaluating any supplied arguments.
             self.machine.unavailable_calls.append({"name": name, **self.span.position(n)})
             return lit(None)
-        if (not self.closure_depth and name not in BUILTINS and name not in env and name not in self.scope.globals
-                and name not in self.machine.overrides):
+        # The is_function branch above handles a callable in a let cell.
+        # Preallocating the cell must not turn an unknown call into an error
+        # before the first assignment (and must not evaluate its arguments).
+        binding = env.get(name)
+        cell = isinstance(binding, list) and binding[0] == "var" and binding[1].startswith("$#local:")
+        if (not self.closure_depth and name not in BUILTINS and (name not in env or cell)
+                and name not in self.scope.globals and name not in self.machine.overrides):
             # No callable in the selected dialect or in the complete lexical
             # project. All three CLIs skip the actuals of an unknown function.
             return lit(None)
@@ -1565,9 +1585,26 @@ class SourceCompiler(Compiler):
         # User function calls inherit special ($) variables dynamically.
         local = env.copy()
         bindings = []
+        # Capture a cell only for ordinary names referenced from a lambda
+        # before their first write. Earlier calls and RHSs see the outer value.
+        assignments = list(assignments)
+        reads, seen, slots = set(), set(), {}
+        for assignment in assignments:
+            name = assignment.name.name
+            reads.update(closure_identifiers(assignment.expr))
+            if name not in seen and not name.startswith("$") and name in reads:
+                slot = "$#local:" + self.fresh(name)
+                slots[name] = slot
+                bindings.append([slot, self.expr(assignment.name, env)])
+                local[name] = ["var", slot]
+            seen.add(name)
         introduced = set()
         for assignment in assignments:
             name = assignment.name.name
+            if name in slots and name not in introduced:
+                introduced.add(name)
+                bindings.append([slots[name], self.expr(assignment.expr, local)])
+                continue
             if type(assignment.expr).__name__ == "FunctionLiteral":
                 key = self.fresh(name)
                 values = [[key, self.closure(assignment.expr, local, recursive=name)]]
