@@ -43,28 +43,33 @@ fun main(args: Array<String>) {
         runSourcePipeline(args)
     } else if (args.firstOrNull() == "--help" || args.firstOrNull() == "-h") {
         usage(0)
+    } else if (args.contentEquals(arrayOf("machine-series"))) {
+        // The source frontend supplies one self-contained IR per line and retires
+        // a worker after a failed request or an inconclusive native rounding probe.
+        val output = System.out.bufferedWriter(Charsets.UTF_8)
+        System.`in`.bufferedReader(Charsets.UTF_8).forEachLine { line ->
+            val answer = try {
+                machineResult("stdin") { readMachineIr(line.reader()) }
+            } catch (error: IllegalArgumentException) {
+                JsonObject().apply {
+                    addProperty("status", "error")
+                    addProperty("reason", error.message)
+                }
+            }
+            if (roundingProbeFailed) answer.addProperty("restartWorker", true)
+            output.write(answer.toString())
+            output.newLine()
+            output.flush()
+        }
     } else if (args.firstOrNull() == "machine") {
         if (args.size != 2) usage()
         val input = File(args[1]).toPath()
-        val program = try {
-            Files.newBufferedReader(input).use(::readMachineIr)
-        } catch (error: MachineIrDepthExceeded) {
-            println(Gson().toJson(mapOf("status" to "budget_exhausted", "reason" to error.message)))
-            return
-        } catch (error: IOException) {
-            System.err.println("Could not read $input: ${error.message}")
-            exitProcess(1)
-        } catch (error: JsonParseException) {
-            System.err.println("Invalid IR in $input: ${error.message}")
-            exitProcess(1)
-        }
-        val result = try {
-            ScalarTrig.withSourceMath { CorpusMachine.analyze(program) }
+        try {
+            println(machineResult(input.toString()) { Files.newBufferedReader(input).use(::readMachineIr) })
         } catch (error: IllegalArgumentException) {
-            System.err.println("Invalid machine program in $input: ${error.message}")
+            System.err.println(error.message)
             exitProcess(1)
         }
-        println(result)
     } else if (args.firstOrNull() == "check-equal-return") {
         if (args.size != 8) usage()
         val first = domain(args[4], args[5])
@@ -75,6 +80,26 @@ fun main(args: Array<String>) {
     } else {
         if (args.size != 2) usage()
         readProgram(args[0], File(args[1])).statements.forEach(::println)
+    }
+}
+
+private fun machineResult(input: String, read: () -> JsonObject): JsonObject {
+    val program = try {
+        read()
+    } catch (error: MachineIrDepthExceeded) {
+        return JsonObject().apply {
+            addProperty("status", "budget_exhausted")
+            addProperty("reason", error.message)
+        }
+    } catch (error: IOException) {
+        throw IllegalArgumentException("Could not read $input: ${error.message}", error)
+    } catch (error: JsonParseException) {
+        throw IllegalArgumentException("Invalid IR in $input: ${error.message}", error)
+    }
+    return try {
+        ScalarTrig.withSourceMath { CorpusMachine.analyze(program) }
+    } catch (error: IllegalArgumentException) {
+        throw IllegalArgumentException("Invalid machine program in $input: ${error.message}", error)
     }
 }
 

@@ -577,3 +577,34 @@ The step and box limits still apply. Unassessed intervals remain in
 `analysis.idealCoverage.unresolved`. With `--interval-trace N`, inspect
 `intervalSplit.leftUpper` and the optional `additionalLeftUppers` array
 for the inclusive binary64 endpoints of the proposed splits.
+
+### Finite input series
+
+Pass an array of finite `--inputs` objects with the same parameter names in the same order.
+Each object is an independent query. The following command checks three domains, including
+a repeat of the first one.
+
+```sh
+printf 'x = 1; assert(x > 0);\n' > series-example.scad
+usvm-openscad analyze series-example.scad \
+  --series '[{"x":[1]},{"x":[0,2]},{"x":[1]}]' --reuse-ir --reuse-jvm
+```
+
+The example returns exit code 1. The three entries of `results` have statuses
+`no_violation`, `confirmed` and `no_violation`. Use `--series @domains.json` for a file.
+Every entry has the normal analysis budget and native confirmation. The top-level status
+`complete` means every query returned a report. Check the individual statuses for findings
+or incomplete searches. The exit code is 3 if any search was incomplete, otherwise 1 if
+any witness was confirmed, otherwise 0. Invalid input aborts the series with code 2.
+
+The two switches are independent. With neither switch, the Python frontend compiles each
+query and starts a separate machine JVM. `--reuse-ir` compiles once and replaces only the
+input domains. Keep sources, library paths, imported DXF files and tools unchanged during
+the series. Changed dependency contents or import resolution detected during reuse abort
+the series. The compiled program is discarded on exit. `--reuse-jvm` sends a full IR per
+query to one JVM. It runs a new executor for each query and restarts the worker after a
+timeout, broken connection, invalid IR or failed native rounding probe. A failed probe
+forces a restart even if another path produced a witness. Supported rounding decisions
+are reused while the worker lives. Other unsupported operations leave it running.
+The counters `compilations` and `machineStarts` describe the
+work for this invocation. Series support finite symbolic and hybrid queries.

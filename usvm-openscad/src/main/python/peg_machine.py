@@ -52,11 +52,13 @@ def lit(value):
     return ["lit", value]
 
 
-def read_source(path):
+def read_source(path, snapshot=None):
     # OpenSCAD keeps a literal CR inside a quoted string and drops LF.
     # Universal newline translation would change the program before parsing.
-    with path.open(encoding="utf-8", newline="") as stream:
-        return stream.read()
+    raw = path.read_bytes()
+    if snapshot is not None:
+        snapshot.record(path, raw)
+    return raw.decode("utf-8")
 
 
 def string_value(raw):
@@ -743,7 +745,8 @@ def library_paths(source, libraries=()):
 
 
 class SourceProject:
-    def __init__(self, source, libraries, *, diagnose_use_errors=False):
+    def __init__(self, source, libraries, *, diagnose_use_errors=False, snapshot=None):
+        self.snapshot = snapshot
         self.root = Path(source).resolve()
         self.search = library_paths(self.root, libraries)
         self.files = {}
@@ -775,11 +778,14 @@ class SourceProject:
             chain = " -> ".join(map(str, (*ancestors, path)))
             raise ValueError(f"Cyclic OpenSCAD include: {chain}")
         if path not in self.files:
-            self.files[path] = list(declarations(read_source(path), str(path), statements=True, fragments=self.fragments))
+            text = read_source(path, self.snapshot)
+            self.files[path] = list(declarations(text, str(path), statements=True, fragments=self.fragments))
         for kind, name, span in self.files[path]:
             if kind in ("include", "use"):
-                target = next(((base / name).resolve() for base in (path.parent, *self.search)
-                               if (base / name).is_file()), None)
+                paths = tuple(base / name for base in (path.parent, *self.search))
+                target = next((item.resolve() for item in paths if item.is_file()), None)
+                if self.snapshot is not None:
+                    self.snapshot.lookup(paths, target)
                 if target is None:
                     if (kind == "use" and self.diagnose_use_errors and path != self.root
                             and re.fullmatch(r"[a-zA-Z0-9_./ -]+", name)
@@ -1014,6 +1020,9 @@ class SourceMachine:
             content = stream.read(limit + 1)
         if not content or len(content) > limit:
             raise ValueError("DXF asset must contain between 1 byte and 16 MiB")
+        if self.project.snapshot is not None:
+            self.project.snapshot.lookup((directory / filename,), path)
+            self.project.snapshot.record(path, content)
         key = hashlib.sha256(content).hexdigest() + ".dxf"
         if key not in self.dxf_assets:
             if self.dxf_bytes + len(content) > limit:
@@ -1658,7 +1667,8 @@ class SourceCompiler(Compiler):
 
 
 def compile_source(source, domains, *, libraries=(), function=None, module=None, contract=None, geometry=None,
-                   observe_echo=False, inspect_faces=False, inspect_complexity=False, ideal_z=False, diagnose_use_errors=False):
+                   observe_echo=False, inspect_faces=False, inspect_complexity=False, ideal_z=False, diagnose_use_errors=False,
+                   snapshot=None):
     """Build a machine query from an OpenSCAD model or named library entry point."""
     if sum(entry is not None for entry in (function, module, contract)) > 1:
         raise ValueError("Select one function, module, or contract")
@@ -1674,7 +1684,7 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
         or not isinstance(values, list) or not values for name, values in domains.items()
     ):
         raise ValueError("Expected domains mapping OpenSCAD parameter names to nonempty arrays")
-    project = SourceProject(source, libraries, diagnose_use_errors=diagnose_use_errors)
+    project = SourceProject(source, libraries, diagnose_use_errors=diagnose_use_errors, snapshot=snapshot)
     scope = project.scope(project.root)
     name = next((item for item in (function, module, contract) if item is not None), None)
     # Capture command-line inputs in dynamic machine bindings so a formal with

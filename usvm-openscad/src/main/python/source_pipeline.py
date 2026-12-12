@@ -7,7 +7,6 @@ import math
 import os
 from pathlib import Path
 import re
-import signal
 import subprocess
 import sys
 import tempfile
@@ -201,8 +200,12 @@ def make_parser():
                          help="report the first N interval assessments and point probes in execution order")
     analyze.add_argument("--batch-splits", action="store_true",
                          help="suggest up to eight loop range transitions per ideal-csg-z refinement")
-    analyze.add_argument("--inputs", metavar="JSON|@FILE",
+    inputs = analyze.add_mutually_exclusive_group()
+    inputs.add_argument("--inputs", metavar="JSON|@FILE",
                          help='finite choices, e.g. \'{"x":[1,2],"y":{"min":1,"max":10}}\'')
+    inputs.add_argument("--series", metavar="JSON|@FILE", help="array of finite input domain objects")
+    analyze.add_argument("--reuse-ir", action="store_true", help="compile the source once per series")
+    analyze.add_argument("--reuse-jvm", action="store_true", help="keep the machine JVM alive during a series")
     analyze.add_argument("--max-geometry-evaluations", type=positive_int,
                          help="maximum distinct symbolic geometry observations (default: 512)")
     analyze.add_argument("--max-steps", type=positive_int)
@@ -213,6 +216,12 @@ def make_parser():
     return parser
 
 
+def machine_environment(timeout):
+    return os.environ | {"USVM_OPENSCAD_GEOMETRY_KERNEL": str(Path(__file__).with_name("geometry_kernel.py").resolve()),
+                         "USVM_OPENSCAD_PYTHON": sys.executable, "USVM_OPENSCAD_MATH_PYTHON": sys.executable,
+                         "USVM_OPENSCAD_GEOMETRY_TIMEOUT": str(timeout)}
+
+
 def run_machine(program, timeout):
     exe = os.environ.get("USVM_OPENSCAD_MACHINE")
     if not exe:
@@ -220,21 +229,14 @@ def run_machine(program, timeout):
     with tempfile.TemporaryDirectory(prefix="usvm-scad-") as tmp:
         file = Path(tmp) / "model.json"
         file.write_text(json.dumps(program, allow_nan=False, separators=(",", ":")), encoding="utf-8")
-        env = os.environ | {"USVM_OPENSCAD_GEOMETRY_KERNEL": str(Path(__file__).with_name("geometry_kernel.py").resolve()),
-                            "USVM_OPENSCAD_PYTHON": sys.executable, "USVM_OPENSCAD_MATH_PYTHON": sys.executable,
-                            "USVM_OPENSCAD_GEOMETRY_TIMEOUT": str(timeout)}
+        env = machine_environment(timeout)
         with subprocess.Popen([exe, "machine", file], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True, env=env, start_new_session=os.name == "posix") as result:
             try:
                 stdout, stderr = result.communicate(timeout=timeout)
             except subprocess.TimeoutExpired:
-                if os.name == "posix":
-                    try:
-                        os.killpg(result.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                else:
-                    result.kill()
+                from source_series import kill_machine
+                kill_machine(result)
                 result.communicate()
                 raise
     if result.returncode:
@@ -268,13 +270,16 @@ def read_json_argument(value, *, trig_mode=None):
             if ends[0] < ends[1] and float(ends[0]) == float(ends[1]):
                 raise InputError(f"{name}: distinct real endpoints collapse to one binary64 value")
     result = json.loads(text, object_pairs_hook=distinct_keys)
-    if trig_mode and isinstance(result, dict) and "-0" in text:
+    if trig_mode and isinstance(result, (dict, list)) and "-0" in text:
         # Preserve JSON -0 in value lists and real bounds. Integer range
         # specifications retain their usual int types, including min=-0.
         signed = json.loads(text, parse_int=lambda token: -0.0 if token == "-0" else int(token))
-        for name, spec in result.items():
-            if isinstance(spec, list) or (isinstance(spec, dict) and "real" in spec):
-                result[name] = signed[name]
+        pairs = zip(result, signed) if isinstance(result, list) else [(result, signed)]
+        for row, signed_row in pairs:
+            if isinstance(row, dict):
+                for name, spec in row.items():
+                    if isinstance(spec, list) or (isinstance(spec, dict) and "real" in spec):
+                        row[name] = signed_row[name]
     return result
 
 
@@ -338,7 +343,13 @@ def enumerate_geometry(report, entry, domains, query, limit, timeout):
     return {**report, "status": "no_violation"}, 0
 
 
-def execute(args):
+def execute(args, *, series=None, specs=None):
+    if series is None and args.command == "analyze":
+        if args.series is not None:
+            return execute_series(args)
+        if args.reuse_ir or args.reuse_jvm:
+            raise InputError("--reuse-ir and --reuse-jvm require --series")
+
     from peg_machine import compile_source, discover
     from source_replay import replay
 
@@ -352,11 +363,12 @@ def execute(args):
                 **declarations}, 0
     target = {key: getattr(args, key) for key in ("function", "module", "contract")}
     mode = next((key for key, value in target.items() if value is not None), "model")
-    if args.inputs is None:
+    if args.inputs is None and series is None:
         specs = slider_domains(source) if mode == "model" else {}
         domain_source = "customizer" if specs else "defaults"
     else:
-        specs = read_json_argument(args.inputs, trig_mode=args.trig_mode)
+        if series is None:
+            specs = read_json_argument(args.inputs, trig_mode=args.trig_mode)
         domain_source = "explicit"
     domains, continuous = analysis_domains(specs, args.max_nodes or 150_000, args.trig_mode)
     if args.taylor_terms is not None and (args.trig_mode != "taylor" or not 1 <= args.taylor_terms <= 12):
@@ -368,6 +380,8 @@ def execute(args):
     if args.interval_trace and not continuous:
         raise InputError("--interval-trace requires continuous inputs")
     inspect_csg = args.polyhedron_faces or args.csg_complexity
+    if series is not None and args.geometry_engine == "native":
+        raise InputError("--series requires finite symbolic execution")
     if args.diagnose_use_errors and (mode != "model" or continuous or args.geometry or inspect_csg):
         raise InputError("--diagnose-use-errors requires a finite model assertion query")
     if args.reclaim_call_nodes and (continuous or args.geometry_engine == "native"
@@ -438,10 +452,11 @@ def execute(args):
                 raise InputError("--max-call-depth applies to symbolic execution")
             entry = GeometryEntry(source, roots, args.module, domains)
             return enumerate_geometry(report, entry, domains, geometry, args.max_steps or 1_000_000, args.timeout)
-    program = compile_source(source, domains, libraries=roots, geometry=geometry,
-                             diagnose_use_errors=args.diagnose_use_errors,
-                             observe_echo=args.observe_echo, inspect_faces=args.polyhedron_faces,
-                             inspect_complexity=args.csg_complexity, ideal_z=ideal_z, **target)
+    compiler = series.compile if series is not None else compile_source
+    program = compiler(source, domains, libraries=roots, geometry=geometry,
+                       diagnose_use_errors=args.diagnose_use_errors,
+                       observe_echo=args.observe_echo, inspect_faces=args.polyhedron_faces,
+                       inspect_complexity=args.csg_complexity, ideal_z=ideal_z, **target)
     if hybrid:
         program["hybridGeometry"] = True
     if args.batch_splits:
@@ -475,7 +490,8 @@ def execute(args):
                          ("maxGeometryEvaluations", args.max_geometry_evaluations),
                          ("maxEchoRecords", args.max_echo_records), ("maxNodes", args.max_nodes), ("maxCallDepth", args.max_call_depth)) if value is not None}
     try:
-        analysis = run_machine(program, args.timeout)
+        run = series.worker.run if series is not None and series.worker else run_machine
+        analysis = run(program, args.timeout)
     except subprocess.TimeoutExpired:
         return {**report, "status": "budget_exhausted", "reason": "Symbolic machine timeout"}, 3
     status = analysis["status"]
@@ -512,6 +528,36 @@ def execute(args):
             return report, 3
         return report, 0
     return report, 3
+
+
+def execute_series(args):
+    from source_series import InputSeries, MachineWorker
+
+    if args.trig_mode != "point" or args.geometry_engine == "ideal-csg-z":
+        raise InputError("--series requires finite symbolic execution")
+    rows = read_json_argument(args.series, trig_mode="point")
+    if not isinstance(rows, list) or not rows or not all(isinstance(row, dict) for row in rows):
+        raise InputError("--series expects a nonempty JSON array of input objects")
+    if any(tuple(row) != tuple(rows[0]) for row in rows):
+        raise InputError("--series requires the same ordered input names in every row")
+    if args.geometry and args.geometry.startswith("@"):
+        args.geometry = json.dumps(read_json_argument(args.geometry), allow_nan=False)
+    worker = MachineWorker(machine_environment(args.timeout)) if args.reuse_jvm else None
+    series = InputSeries(args.reuse_ir, worker)
+    results = []
+    code = 0
+    try:
+        for row in rows:
+            report, rc = execute(args, series=series, specs=row)
+            if series.snapshot:
+                series.snapshot.check()
+            results.append(report)
+            code = max(code, rc)
+    finally:
+        if worker:
+            worker.close()
+    return {"status": "complete", "results": results, "compilations": series.compilations,
+            "machineStarts": worker.starts if worker else len(results)}, code
 
 
 def main():

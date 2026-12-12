@@ -3,8 +3,17 @@ package org.usvm.openscad
 import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
-/** Probe an implementation-dependent rounding choice. The source echoes (separate, fused). */
+
+// The lazy rounding decisions also cache null. Retire a series worker after
+// a failed probe, even if a candidate on another path masks that failure.
+internal var roundingProbeFailed = false
+    private set
+
 internal fun probeFusedRounding(probe: String): Boolean? =
+    runRoundingProbe(probe).also { if (it == null) roundingProbeFailed = true }
+
+/** Probe an implementation-dependent rounding choice. The source echoes (separate, fused). */
+private fun runRoundingProbe(probe: String): Boolean? =
     try {
         val dir = Files.createTempDirectory("usvm-rounding-").toFile()
         try {
