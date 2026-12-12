@@ -507,6 +507,15 @@ object ValueOperations {
         return best
     }
 
+    // Interpolate in both orientations. A different contraction order must
+    // not be mistaken for the non-fused result.
+    private val fusedLookup by lazy {
+        probeFusedRounding(
+            "a=lookup(5,[[0,1],[7,3]]); b=lookup(2,[[0,3],[7,1]]); " +
+                "x=2.4285714285714284; y=2.428571428571429; echo(a==x && b==x,a==y && b==x);"
+        )
+    }
+
     private fun lookup(key: Any?, table: Any?): Double? {
         val x = (key as? Number)?.toDouble()?.takeIf(Double::isFinite) ?: return null
         val rows = table as? List<*> ?: return null
@@ -531,7 +540,17 @@ object ValueOperations {
         val left = lower ?: return upper?.second
         val right = upper ?: return left.second
         val fraction = (x - left.first) / (right.first - left.first)
-        return right.second * fraction + left.second * (1.0 - fraction)
+        val high = right.second * fraction
+        val low = left.second * (1.0 - fraction)
+        val separate = high + low
+        val fused = Math.fma(right.second, fraction, low)
+        if (separate.toBits() == fused.toBits() &&
+            separate.toBits() == Math.fma(left.second, 1.0 - fraction, high).toBits()) return separate
+        return when (fusedLookup) {
+            true -> fused
+            false -> separate
+            null -> throw UnsupportedOperationException("Cannot determine native lookup rounding")
+        }
     }
 
     private fun search(args: List<Any?>): List<Any?>? {

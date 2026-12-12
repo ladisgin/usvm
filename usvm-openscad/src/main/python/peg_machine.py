@@ -950,32 +950,34 @@ class SourceMachine:
         if not retained:
             return retained, extras
         # Native OpenSCAD installs special defaults before evaluating actuals.
-        # With a self-binding the value stays constant for every actual, even
+        # With no override or a self-binding, the value stays constant, even
         # if the native binding map visits another parameter first.
         specials = [p for p in params if p.name.name.startswith("$")]
         if len(specials) == 1:
             name = specials[0].name.name
             default = literal_expression(specials[0].default)
+            if default is not None and name not in supplied and not any(k.startswith("$") for k in supplied):
+                # The same dynamic frame is visible to every actual. Preserve
+                # assertions and nested calls as well as direct parameter reads.
+                retained = [(key, value if pure_value(value) else ["let", [[name, default]], value])
+                            for key, value in retained]
+                effects = self.binding_effects(params, caller, target)
+                return self.binding_arguments(retained, other_bindings=effects), extras
             if default is not None and supplied.get(name) == ["dynamic", name]:
                 retained = [(key, default if value == ["dynamic", name] else value)
                             for key, value in retained]
-                if not all(pure_value(value) for _, value in retained):
-                    return [[key, ["unsupported", "Dependent argument with a special formal self-binding"]]
-                            for key, _ in retained], extras
-        if self.observe_echo and specials and not all(pure_value(value) for _, value in retained):
-            return [[name, ["unsupported", "Computed argument with a special formal during echo observation"]]
+        if specials and not all(pure_value(value) for _, value in retained):
+            return [[name, ["unsupported", "Computed argument with a special formal"]]
                     for name, _ in retained], extras
         return self.binding_arguments(retained, other_bindings=self.binding_effects(params, caller, target)), extras
 
     def binding_arguments(self, args, *, other_bindings=False):
         # Native user calls evaluate defaults before actuals, then bind supplied
         # parameters through an unordered map. Guard only evaluation of the actuals.
-        if not self.observe_echo:
-            return args
         specials = [(i, name, expr) for i, (name, expr) in enumerate(args) if name and name.startswith("$")]
         if specials and len(args) > 1 and not all(pure_value(v) for _, v in args):
             if len(args) != 2 or len(specials) != 1 or specials[0][2][0] != "lit":
-                return [[label, ["unsupported", "Dynamic argument binding order during echo observation"]]
+                return [[label, ["unsupported", "Dynamic argument binding order"]]
                         for label, _ in args]
             # In a two-element binding map the second actual is evaluated first.
             # Its special value is visible to the first actual, including called functions.
@@ -983,7 +985,7 @@ class SourceMachine:
             if index == 1:
                 label, first = args[0]
                 args = [[label, ["let", [[name, value]], first]], args[1]]
-        if not other_bindings and sum(not pure_value(v) for _, v in args) < 2:
+        if not self.observe_echo or (not other_bindings and sum(not pure_value(v) for _, v in args) < 2):
             return args
         return [[label, value if pure_value(value) else
                  ["let", [["$#echoBindingOrder", lit(True)]], value]] for label, value in args]
@@ -1466,18 +1468,25 @@ class SourceCompiler(Compiler):
 
     def builtin_arguments(self, n, env):
         args = self.arguments(n.arguments, env)
-        if not self.machine.observe_echo:
+        # Primitive arguments may contain assertions even without echo observation.
+        # Geometry groups use separate binding rules (notably linear_extrude).
+        if not self.machine.observe_echo and (n.name.name not in self.PRIMITIVES or
+                                              not any(k and k.startswith("$") for k, _ in args)):
             return args
         bound = []
         positional = 0
-        last = {name: i for i, (name, _) in enumerate(args) if name is not None}
-        for i, (name, value) in enumerate(args):
+        positions = {}
+        for name, value in args:
             if name is None:
                 positional += 1
                 if positional > self.POSITIONAL_COUNTS[n.name.name]:
                     continue
-            elif last[name] != i:
+            elif name in positions:
+                # Replacing a binding does not reinsert the key in the native map.
+                bound[positions[name]][1] = value
                 continue
+            else:
+                positions[name] = len(bound)
             bound.append([name, value])
         if self.fragment_extrusion(n):
             # geometry_builtin installs the right-hand binding before lowering
@@ -1488,7 +1497,7 @@ class SourceCompiler(Compiler):
         if all(pure_value(value) or value == ["dynamic", name] for name, value in bound):
             return bound
         # A labelled actual can replace a positional binding of the same formal.
-        mixed = positional > 0 and any(not label.startswith("$") for label in last)
+        mixed = positional > 0 and any(not label.startswith("$") for label in positions)
         return self.machine.binding_arguments(bound, other_bindings=mixed)
 
     def builtin_children(self, n, env, special, bindings):

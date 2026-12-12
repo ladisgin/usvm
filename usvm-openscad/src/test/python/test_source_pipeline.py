@@ -368,8 +368,84 @@ check(x=$fn,$fn=$fn);
         for flags in ([], ["--observe-echo"]):
             self.run_cli(1, "confirmed", "analyze", source, *flags)
 
+    def test_lookup_rounding_matches_native_residuals(self):
+        # Subtract the common reference before echo so even one ulp remains visible.
+        source = self.write("lookup-series.scad", """
+echo([for(k=[1:20],h=[2:12],p=[1:h-1]) (lookup(p,[[0,k],[h,k]])-k)*2^52]);
+echo([for(a=[1:8],b=[1:8],p=[1:6]) (lookup(p,[[0,a],[7,b]])-(a*(7-p)+b*p)/7)*2^52]);
+""")
+        output = self.root / "series.echo"
+        subprocess.run(["openscad", "-o", output, source], check=True, timeout=30)
+        expected = [json.loads(line.removeprefix("ECHO: ")) for line in output.read_text().splitlines()]
+        self.assertEqual([1320, 384], list(map(len, expected)))
+        report = self.run_cli(0, "observed", "analyze", source, "--observe-echo")
+        actual = [e["arguments"][0]["value"] for e in report["analysis"]["echoEvents"]]
+        self.assertEqual(expected, actual)
+
+    def test_lookup_rounding_witness_and_control(self):
+        definition = "function value(p) = lookup(p,[[0,5],[3,5]]);\n"
+        source = self.write("lookup.scad", definition + "echo([for (p=[0:3]) ceil(value(p))]);")
+        output = self.root / "widths.echo"
+        subprocess.run(["openscad", "-o", output, source], check=True, timeout=30)
+        widths = json.loads(output.read_text().strip().removeprefix("ECHO: "))
+        self.assertEqual(4, len(widths))
+        violations = [p for p, width in enumerate(widths) if width != 5]
+        query = {"kind": "bounds", "min": [0, 0, 0], "max": [5, 1, 1], "tolerance": 0.001}
+        for operation, bad in (("ceil", violations), ("round", [])):
+            for engine in (None, "symbolic", "hybrid"):
+                with self.subTest(operation=operation, engine=engine):
+                    width = f"{operation}(value(p))"
+                    check = f"cube([{width},1,1]);" if engine else f"assert({width}==5);"
+                    source.write_text(definition + "p=0;\n" + check)
+                    flags = ("--geometry-engine", engine, "--geometry", json.dumps(query)) if engine else ()
+                    code, status = (1, "confirmed") if bad else (0, "no_violation")
+                    report = self.run_cli(code, status, "analyze", source, "--inputs", '{"p":[0,1,2,3]}', *flags)
+                    if bad:
+                        self.assertIn(report["analysis"]["inputs"]["p"], bad)
+                    if engine == "hybrid":
+                        self.assertEqual(0, report["analysis"]["metrics"]["geometryEvaluations"])
+
+    def test_ambiguous_dynamic_binding_preserves_incompleteness(self):
+        source = self.write("ambiguous.scad", """
+$fn=12;
+function f(x,y)=x+y;
+assert(f(x=$fn,y=1,$fn=13)==13);
+""")
+        for flags in ([], ["--observe-echo"]):
+            self.run_cli(3, "unsupported", "analyze", source, *flags)
+
+    def test_dynamic_binding_is_independent_of_observation(self):
+        cases = [
+            ("function f(x)=x; assert(f(x=$fn,$fn=13)==p);", "x=$fn,$fn=13", "$fn=13,x=$fn"),
+            ("cube(size=assert($fn==p) 1,$fn=13);", "size=assert($fn==p) 1,$fn=13", "$fn=13,size=assert($fn==p) 1"),
+            ("module m(x,$fn=13){assert(x==p);} m($fn);", "m($fn);", "m(p);"),
+        ]
+        for body, actual, control in cases:
+            for flags in ([], ["--observe-echo"]):
+                with self.subTest(body=body, flags=flags):
+                    source = self.write("binding.scad", "p=12; $fn=p; " + body)
+                    args = ("analyze", source, *flags, "--inputs")
+                    report = self.run_cli(1, "confirmed", *args, '{"p":[12,13]}')
+                    self.assertEqual({"p": 12}, report["analysis"]["inputs"])
+                    self.run_cli(0, "no_violation", *args, '{"p":[13]}')
+                    source.write_text("p=12; $fn=p; " + body.replace(actual, control))
+                    self.run_cli(0, "no_violation", *args, '{"p":[12,13]}')
+
+    def test_special_default_preserves_computed_actual_and_its_assertion(self):
+        for flags in ([], ["--observe-echo"]):
+            source = self.write("computed.scad", "$fn=12; function f($fn=17,x)=x; assert(f(x=$fn*2)==34);")
+            self.run_cli(0, "no_violation", "analyze", source, *flags)
+            source.write_text("module m(x,$fn=13){} m(assert(false) 1);")
+            self.run_cli(1, "confirmed", "analyze", source, *flags)
+
+    def test_replacing_named_primitive_argument_preserves_binding_order(self):
+        source = self.write("repeat.scad", "p=12; $fn=p; cube(size=1,$fn=13,size=assert($fn==p) 1);")
+        for flags in ([], ["--observe-echo"]):
+            report = self.run_cli(1, "confirmed", "analyze", source, *flags, "--inputs", '{"p":[12,13]}')
+            self.assertEqual({"p": 12}, report["analysis"]["inputs"])
+
     def test_echo_with_computed_actual_and_special_formal_is_inconclusive(self):
-        for definition in ('function f($fn=17,x)=x; echo(f(x=$fn));',
+        for definition in ('function f($fn=17,x)=x; echo(f(x=$fn*2,$fn=$fn));',
                            'g=function(x,$p) x; echo(g(echo($p) $p,42));'):
             source = self.write("special-formal.scad", definition)
             report = self.run_cli(3, "unsupported", "analyze", source, "--observe-echo")
