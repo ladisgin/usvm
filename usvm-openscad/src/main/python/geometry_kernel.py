@@ -94,8 +94,22 @@ class _WrongDimension(ValueError):
     pass
 
 
+# These specific 2026 warnings have a deterministic fallback in both 2026
+# builds. Unknown diagnostics or a failing process still invalidate the result.
+_MODERN_GEOMETRY_WARNING = re.compile(
+    r'WARNING: (?:(?:Specified both "(?:height" and "h|angle" and "a)"'
+    r'|Ignoring "delta" argument as "r" is defined too\.'
+    r'|sphere\(style="[^"\r\n]*"\) is not "orig" or "octa", using "orig") in file .+, line [0-9]+'
+    r'|text: "size" ignored when "em" is set)'
+)
+
+
 def _render(source, output, *, env, deadline, definitions=(), fmt=None, nef=False, csg_warnings=None):
-    args = ["openscad"]
+    # This kernel is also loaded as a standalone file by the experiment harness.
+    args = [env.get("USVM_OPENSCAD_EXECUTABLE", "openscad")]
+    if env.get("USVM_OPENSCAD_STANDARD", "2021.01") != "2021.01":
+        args.append("--backend=" + env.get("USVM_OPENSCAD_BACKEND", "CGAL"))
+        args.extend("--enable=" + f for f in env.get("USVM_OPENSCAD_ENABLE", "").split(",") if f)
     if fmt:
         args.extend(["--export-format", fmt])
     for definition in definitions:
@@ -104,16 +118,26 @@ def _render(source, output, *, env, deadline, definitions=(), fmt=None, nef=Fals
     run = subprocess.run(args, cwd=source.parent, env=env, capture_output=True, text=True,
                          errors="replace", timeout=max(0, deadline - time.monotonic()))
     log = run.stderr.splitlines()
+    # Recent dev builds tag the terminal empty/wrong-dimension diagnostic as ERROR.
+    # Preserve every earlier diagnostic, including errors from the model itself.
+    if run.returncode == 1 and log and env.get("USVM_OPENSCAD_STANDARD") == "2026-dev":
+        if re.fullmatch(r"ERROR: Current top level object is (?:empty|not a [23]D object)\.", log[-1]):
+            log[-1] = log[-1].removeprefix("ERROR: ")
     # 2021.01 also returns success after evaluation and CGAL errors. Only
     # permit diagnostics with known evaluation semantics. An unlisted named
     # argument is handled by OpenSCAD itself on both the CSG and source replay.
     for line in log:
+        if line.lstrip().startswith("Status:") and line.split(":", 1)[1].strip() != "NoError":
+            raise ValueError(line[:1500])
         # OpenSCAD 2021.01 builtin_ord and ValueOperations both return
         # undef for ord(undef). Retain this diagnostic in structural reports.
         if csg_warnings is not None and line.startswith(("WARNING:", "DEPRECATED:")):
             csg_warnings.add(line)
             if re.fullmatch(r"WARNING: ord\(\) argument undef is not of type string in file .+, line \d+", line):
                 continue
+        if (env.get("USVM_OPENSCAD_STANDARD") in ("2026.11-RC1", "2026-dev") and
+                _MODERN_GEOMETRY_WARNING.fullmatch(line)):
+            continue
         if re.match(r"(?:ERROR:|WARNING:|EXPORT-(?:WARNING|ERROR):|CGAL (?:error|warning):|Can't open|Can't parse)", line, re.I):
             if line.startswith("WARNING:") and " was overwritten in file " in line:
                 continue
@@ -222,6 +246,21 @@ def _volume(triangles):
     return v
 
 
+def _manifold_box(work, index, check, settings):
+    # Work on exactly the same closed binary STL boundary used for bounds and volume.
+    # Explicit corners avoid shifting one endpoint by min + (max - min).
+    vertices = [[check["max" if i & (1 << d) else "min"][d] for d in range(3)] for i in range(8)]
+    faces = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]]
+    box = f"polyhedron({json.dumps(vertices)}, {json.dumps(faces)});"
+    op = "intersection" if check["kind"] == "disjoint_box" else "difference"
+    wrapper = work / f"probe-{index}.scad"
+    wrapper.write_text(f'{op}(){{{box}import("shape.stl");}}\n', encoding="ascii")
+    output = wrapper.with_suffix(".stl")
+    if _render(wrapper, output, fmt="binstl", **settings) == "empty":
+        return False
+    return _volume(_mesh(output)) > 0
+
+
 def _dxf_vertices(path):
     lines = path.read_text().splitlines()
     if len(lines) % 2:
@@ -235,14 +274,23 @@ def _dxf_vertices(path):
         elif in_entities and group == 0:
             if value == "ENDSEC":
                 break
-            if value != "LINE":
-                raise ValueError(f"Unsupported DXF entity {value}")
-            fields = {}
             j = i + 1
             while j < len(pairs) and pairs[j][0] != 0:
-                k, v = pairs[j]
-                fields[k] = v
                 j += 1
+            record = pairs[i + 1:j]
+            fields = dict(record)
+            if value == "LWPOLYLINE":
+                # OpenSCAD 2026 emits one closed, straight-edged polyline per contour.
+                coords = [(k, v) for k, v in record if k in (10, 20)]
+                if (fields.get(70) != "1" or int(fields.get(90, 0)) * 2 != len(coords)
+                        or len(coords) < 6 or any(k not in (8, 10, 20, 70, 90, 100) for k, _ in record)
+                        or any(k != (10 if i % 2 == 0 else 20) for i, (k, _) in enumerate(coords))):
+                    raise ValueError("Malformed or curved DXF polyline")
+                for index in range(0, len(coords), 2):
+                    vertices.append((_number(float(coords[index][1])), _number(float(coords[index + 1][1]))))
+                continue
+            if value != "LINE":
+                raise ValueError(f"Unsupported DXF entity {value}")
             for x, y in ((10, 20), (11, 21)):
                 if x not in fields or y not in fields:
                     raise ValueError("Incomplete DXF line")
@@ -295,7 +343,7 @@ def _preview_dnf(lines, deadline=math.inf):
     """
     groups = {"group", "union", "multmatrix", "color", "difference", "intersection"}
     opaque = {"hull", "minkowski", "resize", "linear_extrude", "rotate_extrude",
-              "offset", "projection", "render"}
+              "offset", "projection", "render", "roof"}
     primitives = {"cube", "sphere", "cylinder", "polyhedron", "circle", "square",
                   "polygon", "text", "import"}
     operators = groups | opaque | primitives
@@ -520,6 +568,10 @@ def _polyhedron_simple(path, query, deadline):
 
 def observe(source, query, *, libraries=(), definitions=(), timeout=60):
     q = validate_query(query)
+    backend = os.environ.get("USVM_OPENSCAD_BACKEND", "CGAL")
+    if backend not in ("CGAL", "Manifold") or (
+            backend == "Manifold" and os.environ.get("USVM_OPENSCAD_STANDARD") not in ("2026.11-RC1", "2026-dev")):
+        raise ValueError("Unsupported OpenSCAD geometry backend for this profile")
     if _number(timeout) <= 0:
         raise ValueError("Geometry timeout must be positive")
     source = Path(source).resolve(strict=True)
@@ -576,6 +628,13 @@ def observe(source, query, *, libraries=(), definitions=(), timeout=60):
                     raise
                 result = "empty"
             points = _dxf_vertices(drawing) if result != "empty" else []
+        elif backend == "Manifold":
+            result = _render(source, mesh_path, fmt="binstl", definitions=definitions, **settings)
+            points = []
+            if result != "empty":
+                mesh = _mesh(mesh_path)
+                _volume(mesh)
+                points = [point for triangle in mesh for point in triangle]
         else:
             result = _render(source, native, definitions=definitions, nef=True, **settings)
             points = []
@@ -628,7 +687,10 @@ def observe(source, query, *, libraries=(), definitions=(), timeout=60):
                 value = _volume(mesh) if points else 0
                 return {"kind": kind, "passed": check["min"] <= value <= check["max"], "volume": value}
             interior = False
-            if points:
+            if points and backend == "Manifold":
+                box_index += 1
+                interior = _manifold_box(work, box_index, check, settings)
+            elif points:
                 box_index += 1
                 wrapper = work / f"probe-{box_index}.scad"
                 output = wrapper.with_suffix(".nef3")

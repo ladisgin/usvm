@@ -12,6 +12,8 @@ import sys
 import tempfile
 import time
 
+import scad_profile
+
 
 class InputError(ValueError):
     """An invalid source, input domain or entry selection."""
@@ -93,18 +95,20 @@ def analysis_domains(specs, max_nodes, trig_mode):
 
 def slider_domains(source):
     """Integer literal assignments with OpenSCAD Customizer [min:step:max] comments."""
+    from openscad_parser.tokens_2021 import modern
     from peg_machine import declarations, is_identifier, read_source
 
     text = read_source(source)
     domains = {}
     if "//" not in text:
         return domains
+    integer = r"-?(?:[0-9]+|0x[0-9A-Fa-f]+)" if modern() else r"-?[0-9]+"
     for kind, name, span in declarations(text, str(source)):
         if kind != "global":
             continue
         domains.pop(name, None)
         if (not is_identifier(name) or name.startswith("$")
-                or not re.fullmatch(re.escape(name) + r"\s*=\s*-?\d+\s*;", text[span.start:span.end].strip())):
+                or not re.fullmatch(r"\s*" + integer + r"\s*;", text[span.start:span.end].partition("=")[2])):
             continue
         end = text.find("\n", span.end)
         comment = text[span.end:end if end >= 0 else len(text)]
@@ -159,6 +163,18 @@ def make_parser():
     analyze = commands.add_parser("analyze", help="execute a model, or check a library entry")
     for cmd in (inspect, analyze):
         cmd.add_argument("source", type=Path, help=".scad file or project directory")
+        cmd.add_argument("--standard", choices=scad_profile.STANDARDS,
+                         help="OpenSCAD dialect (default: 2021.01)")
+        cmd.add_argument("--openscad", metavar="PATH", help="OpenSCAD executable for the selected dialect")
+        cmd.add_argument("--backend", choices=scad_profile.BACKENDS,
+                         help="solid geometry backend (default: CGAL, Manifold requires OpenSCAD 2026)")
+        cmd.add_argument("--enable", action="append", choices=scad_profile.EXPERIMENTS,
+                         help="enable one experimental feature supported by the selected CLI (repeatable)")
+        cmd.add_argument("--customizer", action="store_true",
+                         help="use visible checkboxes, choices and decimal sliders")
+        cmd.add_argument("--param-file", type=Path, help="read Customizer metadata from an OpenSCAD .param file")
+        cmd.add_argument("-p", "--preset-file", type=Path, help="Customizer parameterSets JSON file")
+        cmd.add_argument("-P", "--preset", help="select a single parameter set from -p")
         cmd.add_argument("--entry", help="entry .scad file relative to a project directory")
         cmd.add_argument("-I", "--library", action="append", type=Path, default=[], metavar="DIR",
                          help="extra include/use search directory (repeatable)")
@@ -351,25 +367,46 @@ def execute(args, *, series=None, specs=None):
             raise InputError("--reuse-ir and --reuse-jvm require --series")
 
     from peg_machine import compile_source, discover
-    from source_replay import replay
+    from scad_customizer import customizer_domains
+    from source_replay import _identifier, replay
 
+    controls = args.customizer or args.param_file is not None or args.preset_file is not None or args.preset is not None
     source, info = choose_source(args)
     if source is None:
+        if controls:
+            raise InputError("Select --entry to inspect Customizer parameters")
         return info, 0
     roots = info
     if args.command == "inspect":
         declarations = discover(source, libraries=roots)
+        if controls:
+            specs, detail = customizer_domains(source, args, {})
+            return {"status": "inspected", "source": str(source), "inputDomains": specs,
+                    "customizer": detail, **declarations}, 0
         return {"status": "inspected", "source": str(source), "integerSliders": slider_domains(source),
                 **declarations}, 0
-    target = {key: getattr(args, key) for key in ("function", "module", "contract")}
+    # Only identifiers are NFC-normalized. Leave string arguments and file paths intact.
+    target = {key: _identifier(value) if (value := getattr(args, key)) is not None else None
+              for key in ("function", "module", "contract")}
     mode = next((key for key, value in target.items() if value is not None), "model")
+    if controls and mode != "model":
+        raise InputError("Customizer controls require model analysis")
     if args.inputs is None and series is None:
-        specs = slider_domains(source) if mode == "model" else {}
+        specs = slider_domains(source) if not controls and mode == "model" else {}
         domain_source = "customizer" if specs else "defaults"
     else:
         if series is None:
             specs = read_json_argument(args.inputs, trig_mode=args.trig_mode)
+        if isinstance(specs, dict):
+            specs = distinct_keys((_identifier(name), value) for name, value in specs.items())
         domain_source = "explicit"
+    if controls:
+        if not isinstance(specs, dict):
+            raise InputError("--inputs expects a JSON object")
+        specs, detail = customizer_domains(source, args, specs)
+        domain_source = "preset" if args.preset is not None else "customizer"
+        if args.inputs is not None or series is not None:
+            domain_source += "+explicit"
     domains, continuous = analysis_domains(specs, args.max_nodes or 150_000, args.trig_mode)
     if args.taylor_terms is not None and (args.trig_mode != "taylor" or not 1 <= args.taylor_terms <= 12):
         raise InputError("--taylor-terms requires --trig-mode taylor and an integer from 1 to 12")
@@ -380,6 +417,15 @@ def execute(args, *, series=None, specs=None):
     if args.interval_trace and not continuous:
         raise InputError("--interval-trace requires continuous inputs")
     inspect_csg = args.polyhedron_faces or args.csg_complexity
+    # lazy-union flattens several control nodes and suppresses the root union.
+    # Preserve the original source for native geometry rather than inserting groups.
+    if "lazy-union" in scad_profile.enabled_features():
+        if inspect_csg or args.geometry_engine not in (None, "native"):
+            raise InputError("lazy-union requires native geometry without symbolic CSG observations")
+        if args.geometry is not None:
+            args.geometry_engine = "native"
+    if args.geometry is not None and continuous and scad_profile.backend() == "Manifold":
+        raise InputError("Manifold geometry requires finite inputs")
     if series is not None and args.geometry_engine == "native":
         raise InputError("--series requires finite symbolic execution")
     if args.diagnose_use_errors and (mode != "model" or continuous or args.geometry or inspect_csg):
@@ -403,6 +449,8 @@ def execute(args, *, series=None, specs=None):
         raise InputError("Native enumeration requires finite domains")
     report = {"source": str(source), "mode": mode, "entry": target.get(mode),
               "inputDomains": specs, "domainSource": domain_source}
+    if controls:
+        report["customizer"] = detail
     if continuous:
         report["trigMode"] = args.trig_mode
         report["continuousInputs"] = continuous
@@ -447,6 +495,8 @@ def execute(args, *, series=None, specs=None):
                 raise InputError("hybrid requires 3D bounds, contains_box, disjoint_box or their conjunction")
         engine = args.geometry_engine or "symbolic"
         report.update(geometry=geometry, geometryEngine=engine)
+        if args.profile:
+            report["geometryProfile"] = args.profile["id"]
         if engine == "native":
             if args.max_call_depth is not None:
                 raise InputError("--max-call-depth applies to symbolic execution")
@@ -457,6 +507,8 @@ def execute(args, *, series=None, specs=None):
                        diagnose_use_errors=args.diagnose_use_errors,
                        observe_echo=args.observe_echo, inspect_faces=args.polyhedron_faces,
                        inspect_complexity=args.csg_complexity, ideal_z=ideal_z, **target)
+    if args.profile:
+        program["nativeProfileId"] = args.profile["id"]
     if hybrid:
         program["hybridGeometry"] = True
     if args.batch_splits:
@@ -503,6 +555,7 @@ def execute(args, *, series=None, specs=None):
         return {**report, "status": "unsupported",
                 "reason": "Cannot certify a model with a rejected use dependency"}, 3
     if status == "candidate":
+        scad_profile.verify_profile(args.profile)
         if geometry is not None and analysis.get("reason") == "postcondition":
             try:
                 entry = GeometryEntry(source, roots, args.module, domains)
@@ -515,6 +568,8 @@ def execute(args, *, series=None, specs=None):
             concrete = replay(source, analysis["inputs"], analysis, libraries=roots, timeout=args.timeout,
                               final_render=args.polyhedron_faces or (geometry is not None and geometry["kind"] != "csg_complexity"),
                               use_diagnostics=use_diagnostics, **target)
+        if args.profile:
+            concrete["profileId"] = args.profile["id"]
         report.update(status=concrete["status"], replay=concrete)
         return report, 1 if concrete["status"] == "confirmed" else 3
     if status == "observed":
@@ -565,10 +620,21 @@ def main():
     if sys.version_info < (3, 11):
         print("OpenSCAD source analysis requires Python 3.11+ (USVM_OPENSCAD_PYTHON).", file=sys.stderr)
         return 2
+    profile = None
     try:
+        if args.standard or args.enable or args.backend or args.openscad is not None or any(
+                key in os.environ for key in ("USVM_OPENSCAD_STANDARD", "USVM_OPENSCAD_EXECUTABLE", "USVM_OPENSCAD_ENABLE", "USVM_OPENSCAD_BACKEND")):
+            profile = scad_profile.select_profile(args.standard or scad_profile.standard(), args.openscad, args.enable, args.backend)
+        # Preserve the legacy report shape, but reject an incompatible binary
+        # on PATH even when no selection flags were supplied.
+        active = profile or scad_profile.select_profile(scad_profile.DEFAULT_STANDARD)
+        args.profile = profile
         report, code = execute(args)
+        scad_profile.verify_profile(active)
     except (OSError, ValueError, ImportError, RecursionError, subprocess.SubprocessError) as error:
         report, code = {"status": "error", "reason": str(error)}, 2
+    if profile is not None:
+        report["profile"] = profile
     print(json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2))
     return code
 

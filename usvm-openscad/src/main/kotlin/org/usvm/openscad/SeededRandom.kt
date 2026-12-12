@@ -2,23 +2,35 @@ package org.usvm.openscad
 
 import kotlin.math.abs
 
-/** The 2021.01 rands builtin reads argument values in call-site order, even when named. */
-internal fun scadRandom(args: List<Any?>): List<Double>? {
+// Only post-RC1 builds reject one million draws as undef. Keep the native
+// threshold separate from the machine budget for materializing a vector.
+internal const val RANDOM_LIMIT = 1_000_000.0
+
+internal fun randomLength(args: List<Any?>, dev: Boolean): Double? {
     if (args.size !in 3..4 || args.any { it !is Number }) return null
+    val requested = abs((args[2] as Number).toDouble())
+    if (!requested.isFinite()) return 1.0
+    if (dev && requested >= RANDOM_LIMIT) return null
+    if (requested >= RANDOM_LIMIT + 1) throw UnsupportedOperationException("Unbounded legacy rands allocation")
+    return requested.toInt().toDouble()
+}
+
+/** The rands builtin reads argument values in call-site order, even when named. */
+internal fun scadRandom(args: List<Any?>, dev: Boolean = false): List<Double>? {
+    val size = randomLength(args, dev)?.toInt() ?: return null
     val values = args.map { (it as Number).toDouble() }
     if (values.any { !it.isFinite() }) throw UnsupportedOperationException("rands requires finite arguments")
     // Preserve the first endpoint's sign when +0 and -0 compare equal.
     val reversed = values[1] < values[0]
     val lower = if (reversed) values[1] else values[0]
     val upper = if (reversed) values[0] else values[1]
-    val size = abs(values[2]).toLong()
-    if (size > 100_000L) throw UnsupportedOperationException("rands exceeds 100000 elements")
-    if (size == 0L || lower == upper) return List(size.toInt()) { lower }
+    if (size > 100_000) throw UnsupportedOperationException("rands exceeds 100000 elements")
+    if (size == 0 || lower == upper) return List(size) { lower }
     val seed = values.getOrNull(3) ?: throw UnsupportedOperationException("rands requires an explicit seed")
     val width = upper - lower
     if (!width.isFinite()) throw UnsupportedOperationException("rands range spans more than binary64 can represent")
     val generator = MersenneTwister(seedHash(seed))
-    return List(size.toInt()) {
+    return List(size) {
         // generate_canonical<double,53> consumes two 32-bit words, least significant first.
         val lowWord = generator.nextWord().toDouble()
         val highWord = generator.nextWord().toDouble()

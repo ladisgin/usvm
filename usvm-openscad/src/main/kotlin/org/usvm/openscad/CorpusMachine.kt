@@ -112,7 +112,14 @@ private inline fun Environment.extend(bind: MutableMap<String, SymbolicValue>.()
 private fun Environment.bind(name: String, value: SymbolicValue): Environment =
     if (this is PersistentMap) put(name, value) else this + (name to value)
 
-internal data class FunctionValue(val key: String, val captured: Map<String, Int>)
+// OpenSCAD compares closures by identity, including a method's bound receiver.
+internal class FunctionValue(
+    val key: String,
+    val captured: Map<String, Int>,
+    val acceptsReceiver: Boolean = false,
+    val receiver: ScadObject? = null,
+    val display: String? = null,
+)
 // A lexical file slot has a stable identity across later assignments and closure returns.
 // Each execution path owns the mapping from these handles to its current values.
 private class FileCell
@@ -412,6 +419,7 @@ private class Executor(
                 when (name) {
                     null -> values
                     "geom_node" -> geometry.node(values, if (intervalBackend != null) state.orderFacts else null)
+                    "textmetrics", "fontmetrics", "dxf_dim", "dxf_cross" -> geometry.measureValue(name, values)
                     "geom_root" -> geometry.markRoot(values)
                     "geom_check" -> geometry.check(values, proposeCandidate = terminal).also {
                         if (it === OuterBoundsMiss) sawOuterBoundsMiss = true
@@ -435,10 +443,10 @@ private class Executor(
         }
     }
 
-    private fun eval(expr: JsonElement, terminal: Boolean = false): Action = { state ->
+    private fun eval(expr: JsonElement, terminal: Boolean = false, tailFrame: Int? = null): Action = { state ->
         val node = expr.asJsonArray
         when (val tag = node[0].text()) {
-            "expr_ref" -> state.todo.addLast(eval(expressions[node[1].asInt], terminal))
+            "expr_ref" -> state.todo.addLast(eval(expressions[node[1].asInt], terminal, tailFrame))
             "lit" -> state.stack.addLast(diagrams.constant(literal(node[1])))
             "dynamic" -> state.stack.addLast(state.env[node[1].text()] ?: diagrams.constant(null))
             "var" -> {
@@ -450,7 +458,7 @@ private class Executor(
                 val old = state.source
                 state.source = node[1]
                 state.todo.addLast { it.source = old }
-                state.todo.addLast(eval(node[2], terminal))
+                state.todo.addLast(eval(node[2], terminal, tailFrame))
             }
             "unsupported" -> {
                 if (node.size() > 2) state.source = node[2]
@@ -466,13 +474,13 @@ private class Executor(
                         s.stack.addLast(lift(s, listOf(s.pop())) { if (ValueOperations.truth(it.single())) yes else no })
                     }
                 } else {
-                    state.todo.addLast { branch(it, it.pop(), eval(node[2]), eval(node[3])) }
+                    state.todo.addLast { branch(it, it.pop(), eval(node[2], tailFrame = tailFrame), eval(node[3], tailFrame = tailFrame)) }
                 }
                 state.todo.addLast(eval(node[1]))
             }
             "echo" -> {
                 val args = node[2].asJsonArray.map { it.asJsonArray }
-                state.todo.addLast(eval(node[3]))
+                state.todo.addLast(eval(node[3], tailFrame = tailFrame))
                 state.todo.addLast { recordEcho(it, node[1], args) }
                 for (arg in args.asReversed()) state.todo.addLast(eval(arg[1]))
             }
@@ -482,7 +490,7 @@ private class Executor(
                     val falseModel = firstFalse(s, s.pop())
                     if (falseModel != null) {
                         candidate = Outcome("candidate", "assertion", node.getOrNull(3) ?: s.source, falseModel)
-                    } else s.todo.addLast(eval(node[2]))
+                    } else s.todo.addLast(eval(node[2], tailFrame = tailFrame))
                 }
                 state.todo.addLast(eval(node[1]))
             }
@@ -499,7 +507,7 @@ private class Executor(
                     state.env = outer.extend { putAll(slots) }
                 }
                 state.todo.addLast { it.env = outer }
-                state.todo.addLast(eval(node[2], terminal))
+                state.todo.addLast(eval(node[2], terminal, tailFrame))
                 for (binding in bindings.asReversed()) {
                     val name = binding[0].text()
                     val cell = slots[name]
@@ -509,7 +517,15 @@ private class Executor(
                     state.todo.addLast(eval(binding[1]))
                 }
             }
-            "closure" -> state.stack.addLast(diagrams.constant(FunctionValue(node[1].text(), state.env)))
+            "closure" -> {
+                val key = node[1].text()
+                val definition = functions[key]?.asJsonObject
+                val method = definition?.getAsJsonArray("params")?.any {
+                    it.asJsonArray[0].text() == "this"
+                } == true
+                val closure = FunctionValue(key, state.env, method, display = definition?.get("display")?.text())
+                state.stack.addLast(diagrams.constant(closure))
+            }
             "invoke" -> {
                 val args = node[2].asJsonArray.map { it.asJsonArray }
                 state.todo.addLast { s -> s.todo.addLast(invokeClosure(s.pop(), args)) }
@@ -517,7 +533,7 @@ private class Executor(
             }
             "call" -> {
                 val args = node[2].asJsonArray.map { it.asJsonArray }
-                state.todo.addLast { call(it, node[1].text(), args.map { a -> if (a[0].isJsonNull) null else a[0].text() }) }
+                state.todo.addLast { call(it, node[1].text(), args.map { a -> if (a[0].isJsonNull) null else a[0].text() }, tailFrame = tailFrame) }
                 for (arg in args.asReversed()) state.todo.addLast(eval(arg[1]))
             }
             "cfor" -> {
@@ -535,7 +551,12 @@ private class Executor(
             "vec", "op" -> {
                 val name = if (tag == "op") node[1].text() else null
                 val args = node.asList().drop(if (name == null) 1 else 2)
-                if (name == "&&" || name == "||") {
+                if (name == "object") {
+                    state.todo.addLast(objectArguments(args, 0))
+                } else if ((name == "rands" || name == "rands_length" || name == "log" && args.size == 2) &&
+                    (System.getenv("USVM_OPENSCAD_STANDARD") ?: "2021.01") == "2021.01") {
+                    state.todo.addLast(numericArguments(name, args, 0))
+                } else if (name == "&&" || name == "||") {
                     require(args.size == 2) { "Expected two operands for $name" }
                     state.todo.addLast { s ->
                         val convert: Action = { v ->
@@ -555,6 +576,52 @@ private class Executor(
         }
     }
 
+    // The old EvalContext stops on a non-number before evaluating subsequent
+    // operands. The C++ type test includes NaN, unlike the public is_num().
+    private fun numericArguments(name: String, args: List<JsonElement>, index: Int): Action = { state ->
+        state.todo.addLast { s ->
+            if (index == args.lastIndex) {
+                applyOperation(s, name, s.pop(args.size))
+            } else {
+                val numeric = lift(s, listOf(s.stack.last())) {
+                    it.single() is Number || intervalBoundsOrNull(it.single()) != null
+                }
+                branch(s, numeric, numericArguments(name, args, index + 1)) { invalid ->
+                    invalid.pop(index + 1)
+                    invalid.stack.addLast(diagrams.constant(null))
+                }
+            }
+        }
+        state.todo.addLast(eval(args[index]))
+    }
+
+    // The native object constructor stops evaluating actuals at the first invalid
+    // unnamed source. Only schedule the remainder on paths where it is valid.
+    private fun objectArguments(args: List<JsonElement>, index: Int): Action = { state ->
+        if (index == args.size) {
+            applyOperation(state, "object", state.pop(args.size))
+        } else {
+            val label = args[index].asJsonArray[1]
+            val next = objectArguments(args, index + 2)
+            if (!label.isJsonNull || index + 2 == args.size) {
+                state.todo.addLast(next)
+            } else {
+                state.todo.addLast { s ->
+                    val valid = lift(s, listOf(s.stack.last())) { ScadObject.validSource(it.single()) }
+                    branch(s, valid, next) { invalid ->
+                        invalid.pop(index + 2)
+                        invalid.stack.addLast(diagrams.constant(null))
+                    }
+                }
+            }
+            state.todo.addLast(eval(args[index + 1]))
+            state.todo.addLast(eval(args[index]))
+        }
+    }
+
+    // Gson object equality ignores key order. Preserve order in observable diagnostics.
+    private class EchoArguments(val json: JsonArray)
+
     private fun recordEcho(state: MachineState, source: JsonElement, args: List<JsonArray>) {
         if ("$#echoBindingOrder" in state.env) {
             state.source = source
@@ -562,12 +629,12 @@ private class Executor(
         }
         val events = requireNotNull(echoEvents)
         val values = lift(state, state.pop(args.size)) { leaves ->
-            JsonArray().apply {
+            EchoArguments(JsonArray().apply {
                 for ((i, value) in leaves.withIndex()) add(JsonObject().apply {
                     add("name", args[i][0])
                     add("value", ValueOperations.echoValue(value))
                 })
-            }
+            })
         }
         if (diagrams.cardinality(state.path) > (maxEchoRecords - events.size()).toBigInteger()) {
             throw DiagramBudgetExceeded("Echo output exceeds $maxEchoRecords event/input records")
@@ -579,7 +646,7 @@ private class Executor(
                 })
                 add("choices", JsonArray().apply { model.forEach { add(it) } })
                 add("source", source)
-                add("arguments", diagrams.evaluate(values, model) as JsonArray)
+                add("arguments", (diagrams.evaluate(values, model) as EchoArguments).json)
             })
         }
     }
@@ -637,7 +704,7 @@ private class Executor(
         branch(state, matches, { live ->
             if (representative is FunctionValue) {
                 val fn = functions[representative.key]?.asJsonObject
-                val actuals = if (echoEvents == null || fn == null) args else {
+                val actuals = if (echoEvents == null || fn == null || fn.has("modernArity")) args else {
                     val formals = fn.getAsJsonArray("params").map { it.asJsonArray[0].text() }
                     val positional = formals.iterator()
                     val retained = linkedMapOf<String, JsonArray>()
@@ -655,7 +722,8 @@ private class Executor(
                 val labels = actuals.map { if (it[0].isJsonNull) null else it[0].text() }
                 live.todo.addLast {
                     call(it, representative.key, labels,
-                        representative.captured.bind(representative.key, diagrams.constant(representative)))
+                        representative.captured.bind(representative.key, diagrams.constant(representative)),
+                        representative.receiver)
                 }
                 if (echoEvents != null && fn?.get("effectfulDefaults")?.asBoolean == true) {
                     val outer = live.env
@@ -667,22 +735,43 @@ private class Executor(
         }, { other -> other.todo.addLast(invokeClosure(target, args)) })
     }
 
-    private fun call(state: MachineState, name: String, names: List<String?>, captures: Environment = emptyMap()) {
+    private fun call(
+        state: MachineState, name: String, names: List<String?>, captures: Environment = emptyMap(),
+        receiver: ScadObject? = null, tailFrame: Int? = null,
+    ) {
         val fn = functions[name]?.asJsonObject
         if (fn == null) return stop(state, "Unresolved call: $name")
-        if (state.depth >= maxCallDepth) return stop(state, "Call-depth budget exceeded", "budget_exhausted")
+        val function = fn["sourceFunction"]?.asBoolean == true
+        val reuse = tailFrame != null && function
+        if (!reuse && state.depth >= maxCallDepth) return stop(state, "Call-depth budget exceeded", "budget_exhausted")
         val params = fn.getAsJsonArray("params").map { it.asJsonArray }
         val paramNames = params.map { it[0].text() }
         val supplied = mutableMapOf<String, SymbolicValue>()
         val arguments = state.pop(names.size)
+        val arity = fn["modernArity"]?.asInt
+        val named = mutableSetOf<String>()
         var positional = 0
         for ((i, argName) in names.withIndex()) {
+            if (arity != null) {
+                if (argName != null) {
+                    named.add(argName)
+                    if (argName !in paramNames && !argName.startsWith('$')) {
+                        return stop(state, "Unknown closure parameter: $argName")
+                    }
+                    supplied[argName] = arguments[i]
+                } else {
+                    while (positional < arity && paramNames[positional] in named) positional++
+                    if (positional < arity) supplied[paramNames[positional++]] = arguments[i]
+                }
+                continue
+            }
             val param = argName ?: paramNames.getOrNull(positional++)
             if (param == null || (param !in paramNames && argName?.startsWith('$') != true) ||
                 (supplied.put(param, arguments[i]) != null && (argName != null || paramNames.count { it == param } < 2))) {
                 return stop(state, "Unsupported argument binding for $name")
             }
         }
+        if (receiver != null) supplied["this"] = diagrams.constant(receiver)
         val caller = state.env
         val oldSource = state.source
         // A closure retains lexical slots of its defining activation. User
@@ -696,37 +785,48 @@ private class Executor(
             }
         }
         state.source = fn["source"] ?: oldSource
-        state.depth++
-        depthReached = maxOf(depthReached, state.depth)
-        val mark = diagrams.nodeCount
-        val fileSlots = state.fileValues.size
-        state.todo.addLast {
-            // New file slots persist and may reference local handles. All older
-            // slots and caller operands predate mark. Never rewind a closure.
-            if (reclaimCalls && it.fileValues.size == fileSlots) {
-                it.stack.addLast(diagrams.releaseFrame(mark, it.pop()))
+        if (reuse) {
+            // Only lexical/source restoration actions can separate a tail call
+            // from its return. Keep the outer return, including its reclaim mark.
+            while (state.todo.size > requireNotNull(tailFrame)) state.todo.removeLast()
+        } else {
+            state.depth++
+            depthReached = maxOf(depthReached, state.depth)
+            val mark = diagrams.nodeCount
+            val fileSlots = state.fileValues.size
+            state.todo.addLast {
+                // New file slots persist and may reference local handles. All older
+                // slots and caller operands predate mark. Never rewind a closure.
+                if (reclaimCalls && it.fileValues.size == fileSlots) {
+                    it.stack.addLast(diagrams.releaseFrame(mark, it.pop()))
+                }
+                it.env = caller
+                it.source = oldSource
+                it.depth--
             }
-            it.env = caller
-            it.source = oldSource
-            it.depth--
         }
-        state.todo.addLast(eval(fn["body"]))
-        // OpenSCAD evaluates all defaults in the definition scope, even for
-        // overridden parameters. Formal arguments become visible together in the body.
+        state.todo.addLast(eval(fn["body"], tailFrame = if (function) state.todo.size else null))
+        // Only 2021 evaluates overridden defaults and exposes special defaults
+        // while evaluating the remaining ones. In 2026 defaults see the definition scope.
         state.todo.addLast { s ->
             val defaults = s.pop(params.size)
             s.env = s.env.extend {
-                for (i in paramNames.indices) put(paramNames[i], defaults[i])
+                val indices = if (arity == null) paramNames.indices else paramNames.indices.reversed()
+                for (i in indices) put(paramNames[i], defaults[i])
                 putAll(supplied)
             }
         }
-        for (param in params.asReversed()) {
-            val formal = param[0].text()
-            if (formal.startsWith('$')) {
+        val firstIndex = if (arity == null) emptyMap() else paramNames.indices.reversed().associateBy { paramNames[it] }
+        for (i in params.indices.reversed()) {
+            val param = params[i]
+            val formal = paramNames[i]
+            if (arity == null && formal.startsWith('$')) {
                 state.todo.addLast { it.env = it.env.bind(formal, it.stack.last()) }
             }
-            if (param[1].isJsonNull) state.todo.addLast { it.stack.addLast(diagrams.constant(null)) }
-            else state.todo.addLast(eval(param[1]))
+            val skip = arity != null && (formal in supplied || firstIndex[formal] != i)
+            if (param[1].isJsonNull || skip || (receiver != null && formal == "this")) {
+                state.todo.addLast { it.stack.addLast(diagrams.constant(null)) }
+            } else state.todo.addLast(eval(param[1]))
         }
     }
 }

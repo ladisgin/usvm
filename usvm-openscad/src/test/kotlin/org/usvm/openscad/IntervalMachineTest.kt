@@ -108,16 +108,13 @@ class IntervalMachineTest {
     }
 
     @Test
-    fun unsupportedListComparisonsKeepTheirEvaluationOrder() {
+    fun listComparisonsDistinguishClosureIdentityFromMatchingBodies() {
         val span = org.usvm.approximation.RealInterval(4.0, 9.0)
         val closure = FunctionValue("f", emptyMap())
+        val different = FunctionValue("f", emptyMap())
         fun compare(a: List<*>, b: List<*>) = intervalOperation("==", listOf(a, b), IntervalRealTheory, OrderFacts())
-        // The unsupported leaf is before the mismatch; it may only be skipped
-        // if the still unknown prefix is actually unequal.
+        assertEquals(false, compare(listOf(listOf(span, closure)), listOf(listOf(6, different))))
         assertFailsWith<IntervalRefinement> {
-            compare(listOf(listOf(span, closure), 1), listOf(listOf(6, closure), 2))
-        }
-        assertFailsWith<UnsupportedOperationException> {
             compare(listOf(closure, span), listOf(closure, 6))
         }
         assertEquals(false, compare(listOf(span, 1, closure), listOf(6, 2, closure)))

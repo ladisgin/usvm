@@ -53,7 +53,9 @@ internal class GeometryExecution(
     private data class Node(
         val operator: String, val labels: List<*>, val values: List<*>, val call: String?, val children: List<Shape>,
     )
-    private data class Query(val contract: String, val roots: List<Shape>)
+    private val profileId = System.getenv("USVM_OPENSCAD_PROFILE_ID")
+    private val manifold = System.getenv("USVM_OPENSCAD_BACKEND") == "Manifold"
+    private data class Query(val contract: String, val roots: List<Shape>, val profileId: String?)
     private data class Section(val options: String, val children: List<Shape>)
     private data class SectionProbe(val section: Section, val xy: List<RealInterval>)
 
@@ -65,6 +67,13 @@ internal class GeometryExecution(
     private val pointResults = mutableMapOf<Query, Boolean>()
     var pointDecisions = 0
         private set
+    private val measurements = NativeMeasurements(assets) { scadValue(it) }
+    fun measureValue(name: String, operands: List<Any?>): Any? =
+        measurements.evaluate(name, operands, onHit = { cacheHits++ }) {
+            if (evaluations >= maxEvaluations) throw DiagramBudgetExceeded("Geometry evaluation budget exceeded")
+            evaluations++
+        }
+
     private val lineDxf = LineDxf(assets)
     private val validatedSections = mutableSetOf<Section>()
     private val sectionResults = mutableMapOf<SectionProbe, BoxRelation>()
@@ -123,11 +132,24 @@ internal class GeometryExecution(
                 unsupportedGeometry("Invalid CSG argument name")
             }
         }
-        if (name == "import") {
+        if (name == "import" || name == "surface") {
+            val allowed = if (name == "surface") surfaceArguments else importArguments
             val fileIndex = labels.indexOf("file")
-            if (fileIndex < 0 || labels.distinct().size != labels.size || labels.any { it !in importArguments } ||
+            if (fileIndex < 0 || labels.distinct().size != labels.size || labels.any { it !in allowed } ||
                 (values[fileIndex] as? String) !in assets.keys || shapes(operands[3]).isNotEmpty()) {
-                unsupportedGeometry("Expected an embedded DXF asset and supported named import arguments")
+                unsupportedGeometry("Expected an embedded asset and supported named geometry arguments")
+            }
+        }
+        // The first positional parameter in the 2021 extruders doubles as a
+        // deprecated filename. Never let a symbolic string select a host path.
+        if (name == "linear_extrude" || name == "rotate_extrude") {
+            val positional = labels.indexOf(null)
+            for (i in labels.indices) {
+                if (i != positional && labels[i] != "file") continue
+                val value = values[i]
+                if (value is String && (!value.endsWith(".dxf") || value !in assets)) {
+                    unsupportedGeometry("Expected an embedded DXF profile")
+                }
             }
         }
         val argsAreContinuous = values.any(::containsInterval)
@@ -302,7 +324,7 @@ internal class GeometryExecution(
 
     fun check(operands: List<Any?>, proposeCandidate: Boolean): Any {
         val contract = operands[0] as? String ?: unsupportedGeometry("Expected a geometry query string")
-        val query = Query(contract, selectedRoots(operands[1]))
+        val query = Query(contract, selectedRoots(operands[1]), profileId)
         results[query]?.let { cacheHits++; return it }
         val hasIntervals = query.roots.any { it.continuous }
         if (contract.startsWith("csg_complexity:")) {
@@ -327,6 +349,11 @@ internal class GeometryExecution(
             return passed
         }
         val checks = when {
+            manifold -> {
+                if (continuousSearch || hasIntervals) unsupportedGeometry("Manifold geometry requires finite inputs")
+                // The existing bounds enclosures have not been proved on the exported Manifold mesh.
+                null
+            }
             hybrid -> {
                 if (continuousSearch || hasIntervals) unsupportedGeometry("Hybrid checks require finite inputs")
                 try {
@@ -593,9 +620,10 @@ internal class GeometryExecution(
             "cube", "sphere", "cylinder", "polyhedron", "circle", "square", "polygon", "text", "import",
             "union", "difference", "intersection", "hull", "minkowski", "translate", "scale", "rotate",
             "resize", "mirror", "multmatrix", "linear_extrude", "rotate_extrude", "color", "offset",
-            "projection", "render", "background",
+            "projection", "render", "background", "fill", "surface", "roof",
         )
-        val importArguments = setOf("file", "layer", "origin", "scale", "convexity", "\$fn", "\$fa", "\$fs")
+        val surfaceArguments = setOf("file", "center", "invert", "convexity")
+        val importArguments = setOf("file", "width", "height", "center", "id", "dpi", "layer", "origin", "scale", "convexity", "\$fn", "\$fa", "\$fs", "\$fe")
         val identifier = Regex("""\$?[A-Za-z_][A-Za-z_0-9]*""")
 
         fun vector(value: Any?) = value as? List<*> ?: unsupportedGeometry("Expected a CSG vector")
@@ -626,12 +654,12 @@ internal class GeometryExecution(
     }
 }
 
-/** Portable IR embeds DXF content under its digest; no caller-provided filesystem path reaches import(). */
+/** Geometry assets are addressed by digest and a validated extension. Keep the original IR field for compatibility. */
 internal fun readDxfAssets(program: JsonObject): Map<String, ByteArray> {
     val field = program["dxfAssets"] ?: return emptyMap()
     require(field.isJsonObject) { "Expected dxfAssets object" }
     val maxBytes = 16 * 1024 * 1024
-    val filename = Regex("[a-f0-9]{64}\\.dxf")
+    val filename = Regex("[a-f0-9]{64}\\.(dxf|stl|off|svg|3mf|nef3|obj|amf|dat|png|txt|ttf|otf)")
     val digest = MessageDigest.getInstance("SHA-256")
     var remaining = maxBytes
     return field.asJsonObject.entrySet().associate { (name, value) ->
@@ -641,7 +669,7 @@ internal fun readDxfAssets(program: JsonObject): Map<String, ByteArray> {
         val bytes = Base64.getDecoder().decode(encoded)
         require(bytes.isNotEmpty() && bytes.size <= remaining) { "Invalid DXF asset size" }
         val hash = digest.digest(bytes).joinToString("") { "%02x".format(it) }
-        require(name == "$hash.dxf") { "DXF content digest mismatch" }
+        require(name.substringBefore('.') == hash) { "Asset content digest mismatch" }
         remaining -= bytes.size
         name to bytes
     }
@@ -658,7 +686,13 @@ private fun measureGeometry(source: String, contract: String, assets: Map<String
         val dir = Files.createTempDirectory("usvm-csg-").toFile()
         try {
             assets.forEach { (name, bytes) -> dir.resolve(name).writeBytes(bytes) }
-            val model = dir.resolve("model.scad").apply { writeText(source) }
+            val model = dir.resolve("model.scad").apply {
+                writeText(buildString {
+                    assets.keys.filter { it.endsWith(".ttf") || it.endsWith(".otf") }
+                        .forEach { appendLine("use <$it>") }
+                    append(source)
+                })
+            }
             val output = dir.resolve("response")
             val errors = dir.resolve("errors")
             val process = ProcessBuilder(python, "-E", "-S", "-B", kernel, model.path, contract, "--timeout", timeout.toString())

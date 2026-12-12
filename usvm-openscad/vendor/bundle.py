@@ -2,7 +2,7 @@
 
 Pass a Git checkout of https://github.com/BelfrySCAD/openscad_parser followed by
 https://files.pythonhosted.org/packages/source/A/Arpeggio/Arpeggio-2.0.3.tar.gz .
-The bundle applies OpenSCAD 2021.01 token rules and support for positional loop iterators.
+The bundle applies versioned OpenSCAD token rules and support for positional loop iterators.
 """
 import argparse
 import hashlib
@@ -15,6 +15,42 @@ import zipfile
 
 PEG_REV = "086f3463b7a870f6a7d53bee79a5f4eef119b374"
 ARPEGGIO_SHA256 = "9e85ad35cfc6c938676817c7ae9a1000a7c72a34c71db0c687136c460d12b85e"
+
+
+def apply_lexer(files):
+    for name in ("tokens_2021.py", "unicode_16.py", "UNICODE-LICENSE"):
+        files["openscad_parser/" + name] = Path(__file__).with_name(name).read_bytes()
+
+    path = "openscad_parser/grammar.py"
+    grammar = files[path].decode()
+    start, end = grammar.index("def TOK_ID():"), grammar.index("def TOK_DQUOTE():")
+    files[path] = (grammar[:start] + """from .tokens_2021 import identifier_pattern, keyword_pattern, modern, number_pattern
+
+
+def _keyword(name):
+    return _(keyword_pattern(name), str_repr=name) if modern() else Kwd(name)
+
+
+def TOK_ID():
+    return _(identifier_pattern(), str_repr='string')
+
+
+def TOK_NUMBER():
+    return _(number_pattern())
+
+
+""" + grammar[end:].replace("return Kwd(", "return _keyword(")).encode()
+
+    path = "openscad_parser/__init__.py"
+    files[path] = files[path].replace(
+        b"from arpeggio import ParserPython", b"from arpeggio import ParserPython\nfrom .tokens_2021 import whitespace"
+    ).replace(b"memoization=True,", b"ws=whitespace(), memoization=True,")
+    path = "openscad_parser/ast/builder.py"
+    files[path] = files[path].replace(
+        b"from .nodes import *", b"from .nodes import *\nfrom ..tokens_2021 import identifier_name, number_value"
+    ).replace(b"name=str(node.value),", b"name=identifier_name(str(node.value)),").replace(
+        b"val=float(value),", b"val=number_value(str(value)),"
+    )
 
 
 def main():
@@ -39,22 +75,7 @@ def main():
         }
         files["openscad_parser/LICENSE"] = (root / "LICENSE").read_bytes()
 
-    path = "openscad_parser/grammar.py"
-    grammar = files[path].decode()
-    start, end = grammar.index("def TOK_ID():"), grammar.index("def TOK_DQUOTE():")
-    files[path] = (grammar[:start] + """from .tokens_2021 import IDENTIFIER, NUMBER
-
-
-def TOK_ID():
-    return _(IDENTIFIER, str_repr='string')
-
-
-def TOK_NUMBER():
-    return _(NUMBER)
-
-
-""" + grammar[end:]).encode()
-    files["openscad_parser/tokens_2021.py"] = Path(__file__).with_name("tokens_2021.py").read_bytes()
+    apply_lexer(files)
 
     data = args.arpeggio_archive.read_bytes()
     if hashlib.sha256(data).hexdigest() != ARPEGGIO_SHA256:

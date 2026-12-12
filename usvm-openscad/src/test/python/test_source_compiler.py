@@ -55,12 +55,12 @@ class SourceCompilerTest(unittest.TestCase):
         src = self.write("model.scad", "function f()=$fn; assert([for ($fn=[5,6]) f()]==[5,6]);")
         self.assertEqual("no_violation", self.run_model(src)["status"])
         src = self.write("model.scad", "translate([0,0,0], $fn=5) assert($fn==0);")
-        self.assertEqual("unsupported", self.run_model(src)["status"])
+        self.assertEqual("candidate", self.run_model(src)["status"])
 
     def test_builtin_arity_only_affects_reachable_paths(self):
-        src = self.write("model.scad", "x=false; if(x) echo(len([1],3)); assert(true);")
+        src = self.write("model.scad", "x=false; if(x) assert(!is_undef(len([1],3))); assert(true);")
         self.assertEqual("no_violation", self.run_model(src)["status"])
-        self.assertEqual("unsupported", self.run_model(src, {"x": [True]})["status"])
+        self.assertEqual("candidate", self.run_model(src, {"x": [True]})["status"])
 
     def test_independent_lexical_scopes_and_use(self):
         for n, name in ((1, "first"), (2, "second")):
@@ -229,7 +229,7 @@ class SourceCompilerTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual("candidate", self.run_model(self.write("model.scad", text))["status"])
         src = self.write("for.scad", "assert([for(i=0;i<3;i=i+1,i=i+1)i]==[0,2]);")
-        self.assertEqual("unsupported", self.run_model(src)["status"])
+        self.assertEqual("candidate", self.run_model(src)["status"])
 
     def test_parent_module_stack_tracks_calls_and_deferred_children(self):
         src = self.write("stack.scad", "module p(){children();} module q(){"

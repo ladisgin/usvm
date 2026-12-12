@@ -201,14 +201,15 @@ class IntervalGeometryTest {
         assertFailsWith<IntervalRefinement> {
             check("contains_box", common, listOf(1.0, 1.0, 1.0), listOf(4.0, 3.0, 3.0))
         }
-        for (unhandled in listOf(node("rotate", null to 89.99, children = body),
+        for (turned in listOf(node("rotate", null to 89.99, children = body),
                 node("rotate", "a" to 90, "v" to listOf(1, 1, 0), children = body),
                 node("rotate", null to RealInterval(89.0, 91.0), children = body),
-                node("rotate", null to listOf(0, RealInterval(0.0, 90.0), 0), children = body),
-                node("cylinder", "r" to RealInterval(4.0, 5.0)))) {
-            assertFailsWith<UnsupportedOperationException> {
-                check("disjoint_box", unhandled, listOf(10.0, 10.0, 10.0), listOf(11.0, 11.0, 11.0))
-            }
+                node("rotate", null to listOf(0, RealInterval(0.0, 90.0), 0), children = body))) {
+            assertTrue(check("disjoint_box", turned, listOf(10.0, 10.0, 10.0), listOf(11.0, 11.0, 11.0)))
+        }
+        assertFailsWith<UnsupportedOperationException> {
+            check("disjoint_box", node("cylinder", "r" to RealInterval(4.0, 5.0)),
+                listOf(10.0, 10.0, 10.0), listOf(11.0, 11.0, 11.0))
         }
     }
 

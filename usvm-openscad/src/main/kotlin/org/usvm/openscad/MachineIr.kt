@@ -39,6 +39,11 @@ internal fun validateMachineIr(program: JsonObject): IntArray? {
         }
     }
 
+    program["nativeProfileId"]?.let {
+        require(name(it, "nativeProfileId") == System.getenv("USVM_OPENSCAD_PROFILE_ID")) {
+            "IR and runtime OpenSCAD profiles differ"
+        }
+    }
     val inputs = obj(program["inputs"], "inputs")
     for ((key, domain) in inputs.entrySet()) {
         require(key.isNotBlank()) { "Empty input name" }
@@ -115,6 +120,18 @@ internal fun validateMachineIr(program: JsonObject): IntArray? {
             require(key.isNotBlank()) { "Empty function name" }
             val path = "functions.$key"
             val fn = obj(value, path)
+            fn["display"]?.let {
+                require(it.isJsonPrimitive && it.asJsonPrimitive.isString) { "$path: invalid function display" }
+            }
+            fn["sourceFunction"]?.let {
+                require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "$path: expected function flag" }
+            }
+            fn["modernArity"]?.let {
+                require(it.isJsonPrimitive && it.asJsonPrimitive.isNumber &&
+                    it.asString.toIntOrNull() in 0..array(fn["params"], "$path.params").size()) {
+                    "$path: invalid positional arity"
+                }
+            }
             val names = hashSetOf<String>()
             for ((i, declaration) in array(fn["params"], "$path.params").withIndex()) {
                 val p = "$path.params[$i]"
@@ -193,15 +210,29 @@ internal fun validateMachineIr(program: JsonObject): IntArray? {
                 val operands = node.size() - 2
                 val counts = when (op) {
                     "!", "len", "ord", "is_undef", "is_num", "is_string", "is_bool", "is_list", "abs", "floor",
-                    "ceil", "round", "sqrt", "ln", "log", "exp", "sin", "cos", "tan", "asin", "acos", "atan",
-                    "is_function", "norm", "sign", "flatten1", "version_num" -> 1..1
+                    "ceil", "round", "sqrt", "ln", "exp", "sin", "cos", "tan", "asin", "acos", "atan",
+                    "is_function", "norm", "sign", "flatten1", "version_num", "~", "is_object", "each" -> 1..1
                     "==", "!=", "<", "<=", ">", ">=", "&&", "||", "*", "/", "%", "^", "pow",
-                    "atan2", "cross", "lookup", "index", "member", "translate_point", "geom_root", "geom_check" -> 2..2
+                    "atan2", "cross", "lookup", "index", "member", "swizzle", "translate_point", "geom_root", "geom_check",
+                    "&", "|", "<<", ">>", "has_key" -> 2..2
+                    "textmetrics", "fontmetrics", "dxf_dim", "dxf_cross" -> 2..2
                     "geom_node" -> 4..4
-                    "+", "-" -> 1..2
+                    "fragments" -> 4..5
+                    "object" -> {
+                        require(operands % 2 == 0) { "$path: expected object label/value pairs" }
+                        for (i in 2 until node.size() step 2) {
+                            val label = array(node[i], "$path[$i]")
+                            require(label.size() == 2 && name(label[0], path) == "lit" &&
+                                (label[1].isJsonNull || label[1].isJsonPrimitive && label[1].asJsonPrimitive.isString)) {
+                                "$path: expected literal string or null object label"
+                            }
+                        }
+                        0..Int.MAX_VALUE
+                    }
+                    "+", "-", "log" -> 1..2
                     "range" -> 2..3
                     "search" -> 2..4
-                    "rands" -> 3..4
+                    "rands", "rands_dev", "rands_length", "rands_dev_length" -> 3..4
                     "chr", "concat", "str" -> 0..Int.MAX_VALUE
                     "min", "max" -> 1..Int.MAX_VALUE
                     else -> 0..Int.MAX_VALUE

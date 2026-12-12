@@ -12,7 +12,11 @@ import kotlin.math.max
 /** Universal classifications over every point of a fixed spatial probe and every parameter in the current box. */
 internal enum class BoxRelation { INSIDE, OUTSIDE, UNKNOWN }
 
-internal data class GeometryBox(val axes: List<RealInterval>, val translationMagnitude: Double = 0.0)
+internal data class GeometryBox(
+    val axes: List<RealInterval>,
+    val translationMagnitude: Double = 0.0,
+    val distortion: Double = 1.0,
+)
 
 /** Positive-volume subsets of a probe, used only for refuting a point contract. */
 internal fun faceStrips(box: GeometryBox): Sequence<GeometryBox> = sequence {
@@ -269,7 +273,8 @@ internal class QuarterTurns private constructor(private val turns: List<Int>) {
 }
 
 private fun inverseRotation(labels: List<*>, values: List<*>, probe: GeometryBox): GeometryBox {
-    val rotation = QuarterTurns.parse(labels, values) ?: unsupported("expected fixed quarter turns without an axis")
+    val rotation = QuarterTurns.parse(labels, values)
+        ?: return inverseTransform("rotate", labels, values, probe, coordinateLimit, vertexSlack, ::real)
     val axes = rotation.apply(probe.axes, inverse = true) { -it }
     val guard = RealInterval(-vertexSlack, vertexSlack)
     return probe.copy(axes = axes.map { it + guard })
@@ -294,6 +299,8 @@ internal fun classifyGeometry(
     }
     val local = when (name) {
         "rotate" -> inverseRotation(labels, values, probe)
+        "scale", "mirror", "color", "multmatrix" ->
+            inverseTransform(name, labels, values, probe, coordinateLimit, vertexSlack, ::real)
         "translate" -> {
             val args = geometryArguments(labels, values, listOf("v"))
             val offset = vector(args["v"])
@@ -301,7 +308,7 @@ internal fun classifyGeometry(
             if (travel > coordinateLimit) unsupported("combined translation exceeds $coordinateLimit model units")
             GeometryBox(probe.axes.zip(offset).map { (axis, shift) ->
                 (axis - shift) + RealInterval(-vertexSlack, vertexSlack)
-            }, travel)
+            }, travel, probe.distortion)
         }
         "union", "intersection", "difference" -> {
             if (labels.isNotEmpty()) unsupported("unexpected Boolean operator arguments")

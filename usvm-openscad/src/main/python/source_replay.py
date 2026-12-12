@@ -10,7 +10,8 @@ import tempfile
 import time
 
 
-from openscad_parser.tokens_2021 import is_identifier
+from scad_profile import native_command
+from openscad_parser.tokens_2021 import identifier_name, is_identifier
 
 
 _ASSERTION = re.compile(r"ERROR: Assertion .* failed(?:: .*)? in file ([^\n]+), line (\d+)", re.S)
@@ -23,7 +24,7 @@ _LOAD_FAILURE = re.compile(
 def _identifier(value):
     if not is_identifier(value):
         raise ValueError(f"Invalid OpenSCAD identifier: {value!r}")
-    return value
+    return identifier_name(value)
 
 
 def _literal(value):
@@ -118,13 +119,13 @@ def _unconfirmed(reason, diagnostics=()):
 def _count_assertions_at(source, line):
     # OpenSCAD reports a line but no column. When two assertions share a line,
     # native diagnostics alone cannot distinguish their source locations.
-    from peg_machine import TOKEN, read_source
+    from peg_machine import read_source, token_pattern
 
     text = read_source(source)
     lines = text.split("\n")
     start = sum(len(value) + 1 for value in lines[:line-1])
     end = start + len(lines[line-1]) if 1 <= line <= len(lines) else start
-    return sum(token[0] == "assert" and start <= token.start() < end for token in TOKEN.finditer(text))
+    return sum(token[0] == "assert" and start <= token.start() < end for token in token_pattern().finditer(text))
 
 
 def replay(source, inputs, analysis, *, libraries=(), function=None, contract=None, module=None, timeout=30,
@@ -176,7 +177,10 @@ def replay(source, inputs, analysis, *, libraries=(), function=None, contract=No
                 native_input.write_text(f"use <{owner}>\n{action}\n", encoding="utf-8")
 
             depfile = work / "loaded.d"
-            command = ["openscad", *(["--render=true"] if final_render else []), "-o", work / "result.csg", "-d", depfile, *defs, native_input]
+            command = native_command()
+            if final_render:
+                command.append("--render=true")
+            command.extend(["-o", work / "result.csg", "-d", depfile, *defs, native_input])
 
             def invoke(quiet):
                 result = subprocess.run(

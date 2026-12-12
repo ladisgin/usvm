@@ -5,8 +5,6 @@ import org.usvm.approximation.RealInterval
 import org.usvm.approximation.RealTheoryBackend
 import org.usvm.approximation.TrigonometricFunction
 import kotlin.math.abs
-import kotlin.math.ceil
-import kotlin.math.floor
 
 internal class IntervalRefinement(message: String, val split: IntervalSplitHint? = null) : RuntimeException(message)
 
@@ -30,6 +28,7 @@ internal data class IntervalExtremum(
 internal fun containsInterval(value: Any?): Boolean = when (value) {
     is RealInterval, is AffineValue, is IntervalExtremum -> true
     is List<*> -> value.any(::containsInterval)
+    is ScadObject -> value.values.any(::containsInterval)
     else -> false
 }
 
@@ -39,7 +38,7 @@ internal fun intervalTruth(value: RealInterval): Boolean = when {
     else -> throw IntervalRefinement("Interval truth depends on whether its value is zero")
 }
 
-private fun numeric(value: Any?, facts: OrderFacts): RealInterval = when {
+internal fun intervalNumber(value: Any?, facts: OrderFacts): RealInterval = when {
     value is AffineValue -> value.enclose(facts, value.bounds)
     value is RealInterval -> value
     value is Number && value.toDouble().isFinite() -> RealInterval(value.toDouble(), value.toDouble())
@@ -83,6 +82,11 @@ private fun zeroProduct(x: Any?, y: Any?): Boolean {
 private fun intervalListEqual(left: Any?, right: Any?, backend: RealTheoryBackend, facts: OrderFacts): Boolean {
     var pending: RuntimeException? = null
     fun possiblyEqual(a: Any?, b: Any?): Boolean {
+        if (a is ScadObject || b is ScadObject) {
+            if (a === b) return true
+            return a is ScadObject && b is ScadObject && a.keys == b.keys &&
+                a.keys.all { possiblyEqual(a[it], b[it]) }
+        }
         if (a is List<*> || b is List<*>) {
             return a is List<*> && b is List<*> && a.size == b.size &&
                 a.indices.all { possiblyEqual(a[it], b[it]) }
@@ -230,7 +234,7 @@ private fun intervalOperation(
     when (op) {
         "!" -> return !ValueOperations.truth(first)
         "==", "!=" -> {
-            if (first is List<*> || second is List<*>) {
+            if (first is List<*> || second is List<*> || first is ScadObject || second is ScadObject) {
                 val equal = intervalListEqual(first, second, backend, facts)
                 return if (op == "==") equal else !equal
             }
@@ -239,13 +243,13 @@ private fun intervalOperation(
             ) return op == "!="
         }
         "is_num" -> return intervalBoundsOrNull(first) != null || ValueOperations.apply(op, args) == true
-        "is_bool", "is_undef", "is_string", "is_function", "is_list", "len", "concat", "flatten1", "member" ->
+        "object", "is_object", "has_key", "each",
+        "is_bool", "is_undef", "is_string", "is_function", "is_list", "len", "concat", "flatten1", "member", "swizzle" ->
             return ValueOperations.apply(op, args)
-        "index" -> if (!containsInterval(second)) return ValueOperations.apply(op, args)
         "range" -> {
             val endpoints = args.map { value ->
                 if (value is Number) return@map value
-                val span = numeric(value, facts)
+                val span = intervalNumber(value, facts)
                 if (span.lower != span.upper || span.lower == 0.0) {
                     throw IntervalRefinement("Range operands need a fixed binary64 value", DiscreteRangeHints.suggest(value))
                 }
@@ -255,7 +259,7 @@ private fun intervalOperation(
         }
         "min", "max" -> {
             val operands = (args.singleOrNull() as? List<*>) ?: args
-            val ranges = operands.map { numeric(it, facts) }
+            val ranges = operands.map { intervalNumber(it, facts) }
             fun envelope() = if (op == "min") RealInterval(ranges.minOf { it.lower }, ranges.minOf { it.upper })
                 else RealInterval(ranges.maxOf { it.lower }, ranges.maxOf { it.upper })
             // OpenSCAD retains the first argument on a tie.
@@ -287,8 +291,8 @@ private fun intervalOperation(
 
     // Equal bounds or error terms need not represent the same concrete value.
     fun repeatedInput() = (first as? AffineValue)?.input?.takeIf { it == (second as? AffineValue)?.input }
-    fun a() = numeric(first, facts)
-    fun b() = numeric(second, facts)
+    fun a() = intervalNumber(first, facts)
+    fun b() = intervalNumber(second, facts)
     fun linear(bounds: RealInterval): Any {
         val left = AffineValue.of(first) ?: return bounds
         val right = AffineValue.of(second) ?: return bounds
@@ -329,12 +333,36 @@ private fun intervalOperation(
                 throw IntervalRefinement("Overlapping intervals in $op")
             }
             "sin", "cos", "tan" -> backend.enclose(TrigonometricFunction.valueOf(op.uppercase()), AngleUnit.DEGREES, a())
+            "exp" -> IntervalFunctions.exponential(a())
+            "ln" -> IntervalFunctions.logarithm(a())
+            "log" -> if (args.size == 1) IntervalFunctions.logarithm(RealInterval(10.0, 10.0), a())
+                     else IntervalFunctions.logarithm(a(), b())
+            "pow", "^" -> IntervalFunctions.power(a(), b())
+            "%" -> IntervalFunctions.remainder(a(), b())
+            "index" -> IntervalCollections(facts).index(first, second)
+            "cross" -> IntervalCollections(facts).cross(first, second)
+            "lookup" -> IntervalCollections(facts).lookup(first, second)
+            "version_num" -> IntervalCollections(facts).versionNumber(first)
+            "rands", "rands_dev" -> IntervalCollections(facts).random(args, op == "rands_dev")
+            "rands_length", "rands_dev_length" -> IntervalCollections(facts).randomSize(args, op == "rands_dev_length")
+            "chr" -> ValueOperations.apply(op, args.map(IntervalCollections(facts)::character))
+            "str" -> ValueOperations.apply(op, args.map(IntervalCollections(facts)::printable))
+            "~", "&", "|", "<<", ">>" -> ValueOperations.apply(op, args.map(IntervalCollections(facts)::integer))
+            "search" -> {
+                val collections = IntervalCollections(facts)
+                val parameters = args.mapIndexed { i, value -> if (i < 2) value else collections.integer(value) }
+                ValueOperations.search(parameters) { left, right ->
+                    val values = listOf(left, right)
+                    if (values.any(::containsInterval)) intervalOperation("==", values, backend, facts) == true
+                    else ValueOperations.apply("==", values) == true
+                }
+            }
             "sqrt" -> a().sqrt()
             "norm" -> {
                 if (args.size != 1 || first !is List<*>) throw UnsupportedOperationException("norm expects one numeric vector")
                 var squares = RealInterval(0.0, 0.0)
                 for (component in first) {
-                    val x = numeric(component, facts)
+                    val x = intervalNumber(component, facts)
                     val high = maxOf(abs(x.lower), abs(x.upper))
                     if (high == 0.0) continue
                     val low = maxOf(0.0, x.lower, -x.upper)
@@ -358,10 +386,10 @@ private fun intervalOperation(
                     else -> RealInterval(0.0, maxOf(abs(it.lower), it.upper))
                 }
             }
-            "floor", "ceil" -> {
+            "floor", "ceil", "round", "sign" -> {
                 val v = a()
-                val lo = if (op == "floor") floor(v.lower) else ceil(v.lower)
-                val hi = if (op == "floor") floor(v.upper) else ceil(v.upper)
+                val lo = ValueOperations.apply(op, listOf(v.lower)) as Double
+                val hi = ValueOperations.apply(op, listOf(v.upper)) as Double
                 // A fixed integer can participate directly in loop bounds and
                 // facet counts. A strictly one-sided argument also fixes the sign of a zero result.
                 if (lo == hi && (lo != 0.0 || v.lower > 0.0 || v.upper < 0.0)) lo else RealInterval(lo, hi)

@@ -20,7 +20,6 @@ import kotlin.math.atan
 import kotlin.math.atan2
 import kotlin.math.exp
 import kotlin.math.ln
-import kotlin.math.log10
 import kotlin.math.tan
 import kotlin.math.sqrt
 
@@ -77,6 +76,7 @@ object ValueOperations {
         is IntervalExtremum -> intervalTruth(value.bounds)
         is Number -> value.toDouble() != 0.0
         is String -> value.isNotEmpty()
+        is ScadObject -> value.isNotEmpty()
         is List<*> -> value.isNotEmpty()
         else -> true
     }
@@ -85,6 +85,7 @@ object ValueOperations {
         null -> emptyList()
         is List<*> -> value
         is String -> codePoints(value)
+        is ScadObject -> value.keys.toList()
         is Range -> {
             val count = value.elementCount()
             if (count > 100_000) throw UnsupportedOperationException("Range exceeds 100000 elements")
@@ -114,9 +115,17 @@ object ValueOperations {
                 // C pow returns one for 1^NaN and (+/-1)^(+/-infinity).
                 if (x == 1.0 || (x == -1.0 && y.isInfinite())) 1.0 else x.pow(y)
             } else null
+            "~", "&", "|", "<<", ">>" -> bitwise(name, a, b)
+            "fragments" -> circularFragments(args)
+            "object" -> ScadObject.create(args)
+            "is_object" -> a is ScadObject
+            "has_key" -> if (a is ScadObject && b is String) b in a else null
+            // Unlike for(), each treats an object as a single value.
+            "each" -> if (a is ScadObject) listOf(a) else iterate(a)
             "index" -> index(a, b)
-            "member" -> when (a) {
-                is List<*> -> when (b) { "x" -> a.getOrNull(0); "y" -> a.getOrNull(1); "z" -> a.getOrNull(2); else -> null }
+            "member", "swizzle" -> when (a) {
+                is ScadObject -> if (b is String) a[b] else null
+                is List<*> -> vectorMember(a, b, name == "swizzle")
                 is Range -> when (b) { "begin" -> a.start; "step" -> a.step; "end" -> a.end; else -> null }
                 else -> null
             }
@@ -124,6 +133,7 @@ object ValueOperations {
             "len" -> when (a) {
                 is String -> a.codePointCount(0, a.length).toDouble()
                 is List<*> -> a.size.toDouble()
+                is ScadObject -> a.size.toDouble()
                 else -> null
             }
             "ord" -> ordinal(args.singleOrNull() as? String)
@@ -150,7 +160,11 @@ object ValueOperations {
             }
             "sqrt" -> (a as? Number)?.toDouble()?.let(::sqrt)
             "ln" -> (a as? Number)?.toDouble()?.let(::ln)
-            "log" -> (a as? Number)?.toDouble()?.let(::log10)
+            "log" -> when {
+                args.size == 1 && a is Number -> ln(a.toDouble()) / ln(10.0)
+                a is Number && b is Number -> ln(b.toDouble()) / ln(a.toDouble())
+                else -> null
+            }
             "exp" -> (a as? Number)?.toDouble()?.let(::exp)
             "sin", "cos", "tan" -> (a as? Number)?.toDouble()?.let { trigDegrees(name, it) }
             "asin", "acos", "atan" -> (args.singleOrNull() as? Number)?.toDouble()?.let { inverseDegrees(name, it) }
@@ -165,7 +179,8 @@ object ValueOperations {
             "version_num" -> versionNumber(a)
             "lookup" -> lookup(a, b)
             "search" -> search(args)
-            "rands" -> scadRandom(args)
+            "rands", "rands_dev" -> scadRandom(args, name == "rands_dev")
+            "rands_length", "rands_dev_length" -> randomLength(args, name == "rands_dev_length")
             else -> throw UnsupportedOperationException("Unknown OpenSCAD primitive '$name'")
         }
     }
@@ -182,7 +197,9 @@ object ValueOperations {
         if (value !is List<*> || value.size !in 2..3) return null
         if (value.any { it !is Number }) {
             // For invalid pairs OpenSCAD 2021.01 can return different numbers on repeated calls.
-            if (value.size == 2) throw UnsupportedOperationException("Non-numeric version_num pair")
+            if (value.size == 2 && System.getenv("USVM_OPENSCAD_STANDARD") != "2026-dev") {
+                throw UnsupportedOperationException("Non-numeric version_num pair")
+            }
             return null
         }
         val major = (value[0] as Number).toDouble()
@@ -342,6 +359,7 @@ object ValueOperations {
     private fun codePoints(s: String): List<String> = s.codePoints().toArray().map { String(Character.toChars(it)) }
 
     private fun index(value: Any?, key: Any?): Any? {
+        if (value is ScadObject && key is String) return value[key]
         val number = (key as? Number)?.toDouble() ?: return null
         if (!number.isFinite()) return null
         val i = number.toInt()
@@ -354,7 +372,9 @@ object ValueOperations {
     }
 
     private fun equal(a: Any?, b: Any?): Boolean = when {
-        a is FunctionValue && b is FunctionValue -> throw UnsupportedOperationException("Function comparison")
+        a is FunctionValue && b is FunctionValue -> a === b
+        a is ScadObject && b is ScadObject ->
+            a === b || a.keys == b.keys && a.keys.all { equal(a[it], b[it]) }
         a is Number && b is Number -> a.toDouble() == b.toDouble()
         a is Range && b is Range -> {
             val count = a.comparisonCount()
@@ -554,11 +574,11 @@ object ValueOperations {
         }
     }
 
-    private fun search(args: List<Any?>): List<Any?>? {
+    internal fun search(args: List<Any?>, equal: (Any?, Any?) -> Boolean = ::equal): List<Any?>? {
         val needle = args.getOrNull(0)
-        if (needle !is String && needle !is Number && needle !is List<*>) return null
+        if (needle !is String && needle !is Number && needle !is List<*> && intervalBoundsOrNull(needle) == null) return null
         val haystack = args.getOrNull(1)
-        val limit = (args.getOrNull(2) as? Number)?.toInt() ?: 1
+        val limit = if (args.size < 3) 1 else (args[2] as? Number)?.toInt() ?: 0
         val column = (args.getOrNull(3) as? Number)?.toInt() ?: 0
         val values = when (haystack) {
             is List<*> -> haystack
@@ -599,6 +619,18 @@ object ValueOperations {
         return result
     }
 
+    private fun vectorMember(vector: List<*>, key: Any?, swizzle: Boolean): Any? {
+        if (key !is String || key.length !in 1..(if (swizzle) 4 else 1)) return null
+        val alphabet = when {
+            !swizzle -> "xyz"
+            key.first() in "xyzw" -> "xyzw"
+            else -> "rgba"
+        }
+        if (key.any { it !in alphabet }) return null
+        if (key.length == 1) return vector.getOrNull(alphabet.indexOf(key.first()))
+        return key.map { vector.getOrNull(alphabet.indexOf(it)) }
+    }
+
     internal fun echoValue(value: Any?): JsonElement = when (value) {
         null -> JsonNull.INSTANCE
         is String -> JsonPrimitive(value)
@@ -607,14 +639,19 @@ object ValueOperations {
             addProperty("number", render(value))
         }
         is List<*> -> JsonArray().apply { value.forEach { add(echoValue(it)) } }
+        is ScadObject -> JsonObject().apply {
+            add("object", JsonObject().apply { for ((key, field) in value) add(key, echoValue(field)) })
+        }
         is Range -> JsonObject().apply { add("range", echoValue(listOf(value.start, value.step, value.end))) }
-        else -> throw UnsupportedOperationException("Echo of a function or internal value")
+        is FunctionValue -> JsonObject().apply { addProperty("function", render(value)) }
+        else -> throw UnsupportedOperationException("Echo of an internal value")
     }
 
     private val displayPrecision = MathContext(6, RoundingMode.HALF_UP)
 
     fun render(value: Any?): String = when (value) {
-        is FunctionValue -> throw UnsupportedOperationException("Rendering a function value")
+        is FunctionValue -> value.display ?: throw UnsupportedOperationException("Closure lacks printable syntax")
+        is ScadObject -> value.render()
         null -> "undef"
         is List<*> -> value.joinToString(", ", "[", "]") { if (it is String) "\"$it\"" else render(it) }
         is Range -> "[${render(value.start)} : ${render(value.step)} : ${render(value.end)}]"

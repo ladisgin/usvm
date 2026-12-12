@@ -20,13 +20,24 @@ import sys
 import tempfile
 
 
-from openscad_parser.tokens_2021 import IDENTIFIER, NUMBER, is_identifier
+from openscad_parser.tokens_2021 import identifier_name, identifier_pattern, is_identifier, number_pattern, modern as modern_standard
 
 
-TOKEN = re.compile(
-    r'\s+|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|' + NUMBER + '|' + IDENTIFIER + r'|.', re.S
-)
+def token_pattern():
+    return re.compile(
+        r'\s+|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|' + number_pattern() + '|' + identifier_pattern() + r'|.', re.S
+    )
+
+
+def enabled(feature):
+    return feature in os.environ.get("USVM_OPENSCAD_ENABLE", "").split(",")
+
+
 BINARY = dict(
+    BitwiseAndOp="&",
+    BitwiseOrOp="|",
+    BitwiseShiftLeftOp="<<",
+    BitwiseShiftRightOp=">>",
     AdditionOp="+",
     SubtractionOp="-",
     MultiplicationOp="*",
@@ -58,7 +69,17 @@ def read_source(path, snapshot=None):
     raw = path.read_bytes()
     if snapshot is not None:
         snapshot.record(path, raw)
-    return raw.decode("utf-8")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        # Both native lexers accept a standalone Latin-1 NBSP as whitespace.
+        # Do not silently repair malformed strings or transparently recode files.
+        text = raw.decode("utf-8", errors="surrogateescape")
+        if re.search(r"[\udc80-\udc9f\udca1-\udcff]", text):
+            raise
+        if any(token[0].startswith('"') and "\udca0" in token[0] for token in token_pattern().finditer(text)):
+            raise
+        return text.replace("\udca0", "\u00a0")
 
 
 def string_value(raw):
@@ -102,6 +123,88 @@ def pure_value(expr):
     )
 
 
+def _syntax_tokens(text, start=0, end=None):
+    return [token for token in token_pattern().finditer(text, start, len(text) if end is None else end)
+            if not token[0].isspace() and token[0] != "\ufeff" and not token[0].startswith(("//", "/*"))]
+
+
+def _legacy_commas(text):
+    # parser.y 2021 permits extra separators and empty argument prefixes.
+    # A leading comma before a vector element is invalid. Commas by themselves
+    # inside brackets spell an empty vector. Native validation still checks
+    # each production, including disallowed trailing commas in calls.
+    if "," not in text or not re.search(r"[,(\[]\s*,|/[*/]", text):
+        return text
+    tokens = _syntax_tokens(text)
+    chars = list(text)
+    i = 0
+    while i < len(tokens):
+        if tokens[i][0] != ",":
+            i += 1
+            continue
+        start = i
+        while i < len(tokens) and tokens[i][0] == ",":
+            i += 1
+        previous = tokens[start - 1][0] if start else None
+        if previous != "(" and not (previous == "[" and i < len(tokens) and tokens[i][0] == "]"):
+            start += 1
+        for token in tokens[start:i]:
+            chars[token.start()] = " "
+    return "".join(chars)
+
+
+def _parse_nested_vectors(text, origin):
+    """Retry deep singleton vector chains without raising Python's recursion limit."""
+    from openscad_parser.ast import getASTfromString
+    from openscad_parser.ast.nodes import ASTNode, ListComprehension
+
+    tokens = _syntax_tokens(text)
+    stack, closing = [], {}
+    for i, token in enumerate(tokens):
+        if token[0] == "[":
+            stack.append(i)
+            if len(stack) > 256:
+                raise ValueError(f"Vector nesting exceeds 256 levels in {origin} at offset {token.start()}")
+        elif token[0] == "]" and stack:
+            closing[stack.pop()] = i
+    chars = list(text)
+    chains = {}
+    for start in sorted(closing):
+        if closing[start] == closing.get(start - 1, -1) - 1:
+            continue
+        end = start
+        while closing.get(end + 1) == closing[end] - 1:
+            end += 1
+        if end - start < 3:
+            continue
+        # Leave the first bracket (possibly indexing), a wrapper and the
+        # innermost expression intact, including any range or comprehension.
+        chain = []
+        for i in range(start + 2, end):
+            left, right = tokens[i].start(), tokens[closing[i]].start()
+            chars[left] = chars[right] = " "
+            chain.append((left, right + 1))
+        chains[tokens[start + 1].start()] = chain
+    if not chains:
+        raise ValueError(f"PEG syntax depth exceeded in {origin}")
+    nodes = getASTfromString("".join(chars), origin=origin)
+    pending = list(nodes or [])
+    while pending:
+        node = pending.pop()
+        if isinstance(node, list):
+            pending.extend(node)
+        elif isinstance(node, ASTNode):
+            pending.extend(vars(node).values())
+            if isinstance(node, ListComprehension) and node.position.start_offset in chains:
+                for start, end in reversed(chains.pop(node.position.start_offset)):
+                    position = replace(node.position, line=1 + text.count("\n", 0, start),
+                                       column=start - text.rfind("\n", 0, start), start_offset=start, end_offset=end)
+                    node.elements = [ListComprehension(position=position, elements=node.elements)]
+    if chains:
+        raise ValueError(f"Could not restore nested vector positions in {origin}")
+    return nodes
+
+
 @dataclass
 class Slice:
     origin: str
@@ -128,7 +231,13 @@ class Slice:
 
         # The pinned PEG parser prints syntax diagnostics to stdout.
         with redirect_stdout(sys.stderr):
-            nodes = getASTfromString(self.text[self.start : self.end], origin=self.origin)
+            fragment = self.text[self.start:self.end]
+            if not modern_standard():
+                fragment = _legacy_commas(fragment)
+            try:
+                nodes = getASTfromString(fragment, origin=self.origin)
+            except RecursionError:
+                nodes = _parse_nested_vectors(fragment, self.origin)
         if not isinstance(nodes, list) or len(nodes) != 1:
             raise ValueError(
                 f"PEG could not parse declaration in {self.origin} at offset {self.start}"
@@ -138,11 +247,7 @@ class Slice:
 
 def declarations(text, origin, *, statements=False, start=0, end=None, fragments=None):
     """Yield directives and top-level declarations, ignoring braces inside comments/strings."""
-    tokens = [
-        m
-        for m in TOKEN.finditer(text, start, len(text) if end is None else end)
-        if not m[0].isspace() and not m[0].startswith(("//", "/*"))
-    ]
+    tokens = _syntax_tokens(text, start, end)
     i = 0
     while i < len(tokens):
         first = tokens[i][0]
@@ -182,9 +287,9 @@ def declarations(text, origin, *, statements=False, start=0, end=None, fragments
                 yield from declarations(text, origin, statements=True,
                                         start=tokens[i].end(), end=tokens[j - 1].start(), fragments=fragments)
             elif first in {"function", "module"}:
-                yield first, tokens[i + 1][0], span
+                yield first, identifier_name(tokens[i + 1][0]), span
             elif tokens[i + 1][0] == "=":
-                yield "global", first, span
+                yield "global", identifier_name(first), span
             elif statements:
                 yield "statement", None, span
         i = j
@@ -194,6 +299,8 @@ SYNTAX_ERROR = re.compile(r"ERROR: Parser error: syntax error in file (.+), line
 
 
 def validate_sources(root, paths, search_dirs, *, diagnose_use_errors=False, units=None, missing=None):
+    from scad_profile import native_command
+
     # A use-only probe asks OpenSCAD to parse the entire dependency closure
     # while leaving top-level geometry unevaluated. A parser error in an
     # imported file can produce exit status 0 and still invalidate the input.
@@ -210,7 +317,7 @@ def validate_sources(root, paths, search_dirs, *, diagnose_use_errors=False, uni
         probe.write_text("".join(f"use <{path}>\n" for path in entries), encoding="utf-8")
         options = ["-d", manifest] if compact else []
         run = subprocess.run(
-            ["openscad", "-o", Path(tmp) / "syntax.ast", *options, probe],
+            [*native_command(), "-o", Path(tmp) / "syntax.ast", *options, probe],
             cwd=root, env=os.environ | {"OPENSCADPATH": os.pathsep.join(map(str, search_dirs)), "LC_ALL": "C"},
             capture_output=True, text=True, timeout=60,
         )
@@ -481,6 +588,10 @@ class Compiler:
         literal = literal_expression(n)
         if literal is not None:
             return literal
+        if t.startswith("Bitwise") and not modern_standard():
+            return self.fail(n, "Bitwise operators require OpenSCAD 2026")
+        if t == "BitwiseNotOp":
+            return ["op", "~", self.expr(n.expr, env)]
         if t in BINARY:
             return ["op", BINARY[t], self.expr(n.left, env), self.expr(n.right, env)]
         if t in ("UnaryMinusOp", "LogicalNotOp"):
@@ -500,8 +611,12 @@ class Compiler:
         if t == "PrimaryIndex":
             return ["op", "index", self.expr(n.left, env), self.expr(n.index, env)]
         if t == "PrimaryMember":
-            return ["op", "member", self.expr(n.left, env), lit(n.member.name)]
+            return ["op", "swizzle" if enabled("vector-swizzle") else "member", self.expr(n.left, env), lit(n.member.name)]
         if t == "RangeLiteral":
+            # In 2026 an omitted step is +1 even for descending bounds.
+            # Preserve the original endpoints, including member access.
+            if n.implicit_step and modern_standard():
+                return ["op", "range", self.expr(n.start, env), lit(1), self.expr(n.end, env)]
             args = [n.start, n.end] if n.implicit_step else [n.start, n.step, n.end]
             return ["op", "range", *[self.expr(a, env) for a in args]]
         if t == "ListComprehension":
@@ -536,22 +651,46 @@ class Compiler:
         if self.lib is not None and self.lib.visible(name, self.span.origin):
             self.lib.reference(name)
             return ["call", name, args]
+        def discarded(result, start=0):
+            # 2026 constructs Arguments before the arity check, except is_undef
+            # which receives the AST so that it can handle missing variables.
+            if not modern_standard() or name == "is_undef" or len(args) <= start:
+                return result
+            temps = [[self.fresh("actual"), value] for _, value in args]
+            if start:
+                result = ["op", name, ["var", temps[0][0]]]
+            return ["let", temps, result]
+
         if name == "version_num" and args:
-            # OpenSCAD uses the first actual regardless of its label and never evaluates the rest.
-            return ["op", name, args[0][1]]
+            return discarded(["op", name, args[0][1]], start=1)
         if name in ("ord", "chr"):
             # Both use argument order even when labels are present. A bad ord arity skips evaluation.
             if name == "ord" and len(args) != 1:
-                return lit(None)
+                return discarded(lit(None))
             return ["op", name, *[value for _, value in args]]
         if name == "rands":
             if len(args) not in (3, 4):
-                return self.fail(n, "rands expects three or four arguments")
-            return ["op", name, *[value for _, value in args]]
-        # OpenSCAD's function builtins consume search operands by position, even with labels.
-        if name in BUILTINS and (name == "search" or all(k is None for k, _ in args)):
+                return discarded(lit(None))
+            op = "rands_dev" if os.environ.get("USVM_OPENSCAD_STANDARD") == "2026-dev" else "rands"
+            return ["op", op, *[value for _, value in args]]
+        if name in ("len", "is_undef", "is_list") and len(args) == 1:
+            # Only fold a resolved builtin call. Evaluate each original actual
+            # once; no random draw can change the type or length of this vector.
+            inner = args[0][1]
+            if inner[0] == "op" and inner[1] in ("rands", "rands_dev"):
+                length = ["op", inner[1] + "_length", *inner[2:]]
+                if name == "len":
+                    return length
+                return ["op", "is_num" if name == "is_list" else "is_undef", length]
+        # Ordinary math and type builtins read Arguments by position,
+        # unlike modules and user-defined functions which bind formal names.
+        if name in BUILTINS:
             if name == "search":
+                if not modern_standard():
+                    args = args[:4]
                 valid = 2 <= len(args) <= 4
+            elif name == "log":
+                valid = len(args) in (1, 2)
             elif name in {"atan2", "cross", "lookup", "pow"}:
                 valid = len(args) == 2
             elif name in {"concat", "str"}:
@@ -561,7 +700,7 @@ class Compiler:
             else:
                 valid = len(args) == 1
             if not valid:
-                return self.fail(n, "Unsupported number of arguments to " + name)
+                return discarded(lit(None))
             return ["op", name, *[v for _, v in args]]
         return self.fail(n, "Unknown function or arguments: " + name)
 
@@ -590,27 +729,36 @@ class Compiler:
             initial = []
             for assignment in n.inits:
                 name = assignment.name.name
-                if name in slots or name.startswith("$"):
-                    return self.fail(n, "Repeated or special C-style loop variable")
-                slots[name] = self.fresh(name)
+                if name in slots:
+                    initial.append([self.fresh("discard"), self.expr(assignment.expr, local)])
+                    continue
+                slots[name] = self.loop_key(name)
                 initial.append([slots[name], self.expr(assignment.expr, local)])
                 local[name] = ["var", slots[name]]
             introduced = {}
             for assignment in n.incrs:
                 name = assignment.name.name
                 if name.startswith("$"):
-                    return self.fail(n, "Special C-style loop variable")
+                    if name not in slots:
+                        return self.fail(n, "Uninitialized special C-style loop variable")
+                    continue
                 if name not in slots:
                     slots[name] = self.fresh(name)
                     seen = introduced[name] = self.fresh("assigned")
                     initial.append([seen, lit(False)])
                     local[name] = ["if", ["var", seen], ["var", slots[name]], self.expr(assignment.name, env)]
-            if len({a.name.name for a in n.incrs}) != len(n.incrs):
-                return self.fail(n, "Repeated assignment in a C-style increment")
             updates = []
+            assigned = set()
             for assignment in n.incrs:
                 name = assignment.name.name
-                updates.append([slots[name], self.expr(assignment.expr, local)])
+                if name in assigned:
+                    updates.append([self.fresh("discard"), self.expr(assignment.expr, local)])
+                    continue
+                assigned.add(name)
+                # A 2021 update of a special evaluates the RHS but the initial
+                # dynamic binding remains visible in the next iteration.
+                slot = self.fresh("discard") if name.startswith("$") and not modern_standard() else slots[name]
+                updates.append([slot, self.expr(assignment.expr, local)])
                 if name in introduced:
                     updates.append([introduced[name], lit(True)])
             loop = ["cfor", self.expr(n.condition, local), self.elements(n.body, local), updates]
@@ -632,10 +780,13 @@ class Compiler:
             return ["let", bindings, self.elements(n.body, local)]
         if t == "ListCompEach":
             element = self.fresh("each")
-            item = self.fresh("item")
             # Each value emitted by the body undergoes OpenSCAD iteration. That
             # expands ranges and strings, drops undef, and retains scalar values.
-            expanded = ["for", item, ["var", element], ["var", item]]
+            if modern_standard():
+                expanded = ["op", "each", ["var", element]]
+            else:
+                item = self.fresh("item")
+                expanded = ["for", item, ["var", element], ["var", item]]
             return ["op", "flatten1", ["for", element, self.elements(n.body, env), expanded]]
         return ["vec", self.expr(n, env)]
 
@@ -750,6 +901,7 @@ class SourceProject:
         self.root = Path(source).resolve()
         self.search = library_paths(self.root, libraries)
         self.files = {}
+        self.fonts = {}
         self.scopes = {}
         self.parsed = {}
         self.fragments = set()
@@ -786,6 +938,12 @@ class SourceProject:
                 target = next((item.resolve() for item in paths if item.is_file()), None)
                 if self.snapshot is not None:
                     self.snapshot.lookup(paths, target)
+                # SourceFile::registerUse treats font paths as resources, never as SCAD scopes.
+                if kind == "use" and Path(name).suffix.lower() in (".ttf", ".otf"):
+                    if target is None:
+                        raise ValueError(f"Cannot resolve font <{name}> from {path}")
+                    self.fonts.setdefault(target, path)
+                    continue
                 if target is None:
                     if (kind == "use" and self.diagnose_use_errors and path != self.root
                             and re.fullmatch(r"[a-zA-Z0-9_./ -]+", name)
@@ -868,6 +1026,8 @@ def discover(source, libraries=()):
     project = SourceProject(source, libraries)
     entry = project.scope(project.root)
     result = {"parameters": [], "functions": [], "modules": [], "files": list(map(str, project.files))}
+    if project.fonts:
+        result["fonts"] = list(map(str, project.fonts))
     for name, span in entry.globals.items():
         node = project.node(span)
         result["parameters"].append({"name": name, "default": _fragment(span, node.expr),
@@ -921,6 +1081,8 @@ def may_observe(node):
 
 
 class SourceMachine:
+    ASSET_LIMIT = 16 * 1024 * 1024
+
     def __init__(self, project, overrides, geometry=False, observe_echo=False):
         self.observe_echo = observe_echo
         self.unavailable_calls = []
@@ -929,6 +1091,8 @@ class SourceMachine:
         self.geometry = geometry
         self.dxf_assets = {}
         self.dxf_bytes = 0
+        for path, origin in project.fonts.items():
+            self.snapshot_asset(origin, path, "font")
         self.functions = {}
         self.pending = {}
         self.initializing = set()
@@ -950,6 +1114,10 @@ class SourceMachine:
                                                   for span in target.globals.values())))
 
     def user_arguments(self, args, params, caller, target):
+        if modern_standard():
+            declared = {p.name.name for p in params}
+            extras = sorted({k for k, _ in args if k and not k.startswith("$") and k not in declared})
+            return list(args), extras
         library_globals = target.globals.keys() if target is not caller else set()
         supplied, extras = user_actuals(params, args, library_globals)
         if supplied is None:
@@ -980,6 +1148,8 @@ class SourceMachine:
         return self.binding_arguments(retained, other_bindings=self.binding_effects(params, caller, target)), extras
 
     def binding_arguments(self, args, *, other_bindings=False):
+        if modern_standard():
+            return args
         # Native user calls evaluate defaults before actuals, then bind supplied
         # parameters through an unordered map. Guard only evaluation of the actuals.
         specials = [(i, name, expr) for i, (name, expr) in enumerate(args) if name and name.startswith("$")]
@@ -1007,37 +1177,53 @@ class SourceMachine:
         self.expressions.append(value)
         return ["expr_ref", index]
 
-    def snapshot_dxf(self, origin, filename):
-        if Path(filename).suffix.lower() != ".dxf":
-            raise ValueError("Only constant DXF imports are supported in symbolic geometry")
+    def asset_content(self, origin, filename):
         # Resolve with respect to the declaring SCAD file, including declarations brought in by use/include.
         directory = Path(origin).parent
         path = (directory / filename).resolve(strict=True)
         if not any(path.is_relative_to(root) for root in (directory, *self.project.search)) or not path.is_file():
-            raise ValueError("DXF asset must be a regular file in the model or a configured library")
-        limit = 16 * 1024 * 1024
+            raise ValueError("Asset must be a regular file in the model or a configured library")
+        limit = self.ASSET_LIMIT
         with path.open("rb") as stream:
             content = stream.read(limit + 1)
         if not content or len(content) > limit:
-            raise ValueError("DXF asset must contain between 1 byte and 16 MiB")
+            raise ValueError("Asset must contain between 1 byte and 16 MiB")
         if self.project.snapshot is not None:
             self.project.snapshot.lookup((directory / filename,), path)
             self.project.snapshot.record(path, content)
-        key = hashlib.sha256(content).hexdigest() + ".dxf"
+        return content
+
+    def snapshot_asset(self, origin, filename, module):
+        suffix = Path(filename).suffix.lower()
+        allowed = {".dat", ".png", ".txt"} if module == "surface" else {
+            ".stl", ".off", ".dxf", ".svg", ".3mf", ".nef3", ".obj" if modern_standard() else ".amf"
+        }
+        if module == "font":
+            allowed = {".ttf", ".otf"}
+        if suffix not in allowed:
+            raise ValueError("Unsupported geometry asset extension")
+        content = self.asset_content(origin, filename)
+        key = hashlib.sha256(content).hexdigest() + suffix
         if key not in self.dxf_assets:
-            if self.dxf_bytes + len(content) > limit:
-                raise ValueError("Combined DXF assets exceed 16 MiB")
+            if self.dxf_bytes + len(content) > self.ASSET_LIMIT:
+                raise ValueError("Combined geometry assets exceed 16 MiB")
             self.dxf_assets[key] = base64.b64encode(content).decode("ascii")
             self.dxf_bytes += len(content)
         return key
 
     def native_version(self):
         if not hasattr(self, "_version"):
-            result = subprocess.run(["openscad", "--version"], capture_output=True, text=True, check=True, timeout=15)
-            match = re.search(r"OpenSCAD version (\d+)\.(\d+)(?:\.(\d+))?(?:[^.\d]|$)", result.stderr + result.stdout)
+            from scad_profile import native_executable, version_vector
+
+            result = subprocess.run(
+                [native_executable(), "--version"], capture_output=True, text=True, check=True, timeout=15,
+                env=os.environ | {"LC_ALL": "C"},
+            )
+            match = re.search(r"^OpenSCAD version (\d+\.\d+(?:\.\d+)?)(?:[^.\d]|$)",
+                              result.stderr + "\n" + result.stdout, re.MULTILINE)
             if not match:
                 raise ValueError("Cannot determine the installed OpenSCAD version")
-            self._version = [int(value or 0) for value in match.groups()]
+            self._version = version_vector(match[1])
         return self._version
 
     @staticmethod
@@ -1088,10 +1274,6 @@ class SourceMachine:
         if args is None:
             return ["unsupported", "Extended argument binding with special parameters"]
         if children is not None:
-            if any(label.startswith("$") for label, _ in args):
-                return ["unsupported", "Dynamic argument in a module with children"]
-            if any(param.name.name.startswith("$") for param in node.parameters):
-                return ["unsupported", "Dynamic parameter in a module with children"]
             args.append(["#children", children])
         # Undeclared ordinary labels introduce lexical names in this body.
         # Specialize by names only, keeping values symbolic and defaults in
@@ -1135,6 +1317,9 @@ class SourceMachine:
                     entry["allowRepeatedParameters"] = True
                 env[pname] = ["var", pname]
             env = lexical | env
+            if modern_standard():
+                # Extra names and #children are not positional parameters.
+                entry["modernArity"] = len(node.parameters)
             for extra in extras:
                 entry["params"].append([extra, None])
                 env[extra] = ["var", extra]
@@ -1148,6 +1333,7 @@ class SourceMachine:
                 body = compiler.group(compiler.block(node.children, env))
                 entry["body"] = ["let", [[slot, ["var", "#children"]]], body]
             else:
+                entry["sourceFunction"] = True
                 entry["body"] = compiler.expr(node.expr, env)
         return self.functions
 
@@ -1168,6 +1354,11 @@ class SourceCompiler(Compiler):
         self.scope = scope
         self.child_list = None
         self.local_symbols = {}
+        if enabled("roof"):
+            self.GROUPS = self.GROUPS | {"roof"}
+            self.TESSELLATED = self.TESSELLATED | {"roof"}
+        if enabled("discretization-by-error"):
+            self.FRAGMENT_VARIABLES = (*self.FRAGMENT_VARIABLES, "$fe")
 
     def fresh(self, name):
         return self.machine.fresh(name)
@@ -1223,16 +1414,46 @@ class SourceCompiler(Compiler):
         target = self.scope.resolve("function", name)
         if target is not None:
             return self.machine.call(self.scope, target, "function", name, args)
-        if not n.arguments and name in ("version", "version_num"):
+        if name in ("dxf_dim", "dxf_cross") or (modern_standard() and name in ("fontmetrics", "textmetrics")):
+            args = list(args)
+            if name.startswith("dxf_"):
+                files = [i for i, (label, _) in enumerate(args) if label == "file"]
+                if len(files) != 1:
+                    return self.fail(n, "Expected one named DXF file")
+                i, = files
+                value = args[i][1]
+                if (value[0] != "lit" or not isinstance(value[1], str)
+                        or Path(value[1]).suffix.lower() != ".dxf"):
+                    return self.fail(n, "DXF measurement requires a literal .dxf filename")
+                # OpenSCAD 2021 resolves function paths relative to the document root.
+                origin = self.span.origin if modern_standard() else self.machine.project.root
+                try:
+                    asset = self.machine.snapshot_asset(origin, value[1], name)
+                except (OSError, ValueError, RuntimeError) as error:
+                    return self.fail(n, f"Cannot load {name} asset: {error}")
+                args[i] = ["file", lit(asset)]
+            return ["op", name, lit([key for key, _ in args]), ["vec", *(expr for _, expr in args)]]
+        if modern_standard():
+            if name == "object":
+                return ["op", name, *(item for label, value in args for item in (lit(label), value))]
+            if name in ("is_object", "has_key"):
+                if len(args) != (1 if name == "is_object" else 2):
+                    return self.fail(n, "Invalid arity for " + name)
+                return ["op", name, *[value for _, value in args]]
+            if name in ("import", "fragments"):
+                return self.data_builtin(n, name, args)
+        if name == "version" or (not n.arguments and name == "version_num"):
             version = self.machine.native_version()
-            return lit(version if name == "version" else version[0]*10000 + version[1]*100 + version[2])
+            day = version[2] if len(version) == 3 else 0
+            result = lit(version if name == "version" else version[0]*10000 + version[1]*100 + day)
+            return self.evaluate_args(n.arguments, env, result) if modern_standard() else result
         if name == "parent_module":
             if not n.arguments:
                 index = lit(1)
-            elif len(n.arguments) == 1 and not hasattr(n.arguments[0], "name"):
+            elif len(n.arguments) == 1:
                 index = args[0][1]
             else:
-                return self.fail(n, "Unsupported parent_module arguments")
+                return self.evaluate_args(n.arguments, env, lit(None)) if modern_standard() else lit(None)
             return ["op", "index", ["var", "$#moduleStack"], index]
         missing = self.machine.project.missing_use
         if name not in BUILTINS and (("function", name) in self.scope.unavailable
@@ -1242,6 +1463,37 @@ class SourceCompiler(Compiler):
             self.machine.unavailable_calls.append({"name": name, **self.span.position(n)})
             return lit(None)
         return super().named_call(n, env, args)
+
+    def data_builtin(self, n, name, args):
+        # Evaluate actuals once in source order, even when a later binding wins.
+        formals = ("file", "type") if name == "import" else ("r", "d")
+        bound, bindings = {}, []
+        for label, expr in args:
+            if label is None:
+                label = next((key for key in formals if key not in bound), None)
+            if label not in formals and not (name == "fragments" and label in self.FRAGMENT_VARIABLES):
+                return self.fail(n, "Unsupported argument to " + name)
+            if name == "import":
+                if expr[0] != "lit" or not isinstance(expr[1], str):
+                    return self.fail(n, "JSON import requires a literal filename and type")
+                bound[label] = expr[1]
+            else:
+                slot = self.fresh("fragment")
+                bindings.append([slot, expr])
+                bound[label] = ["var", slot]
+        if name == "import":
+            filename = bound.get("file", "")
+            if bound.get("type") != "json" and (bound.get("type") or Path(filename).suffix.lower() != ".json"):
+                return self.fail(n, "Expected JSON import")
+            try:
+                from scad_data import json_expression
+                return json_expression(self.machine.asset_content(self.span.origin, filename))
+            except (OSError, ValueError, OverflowError, RecursionError) as error:
+                return self.fail(n, f"Cannot import JSON: {error}")
+        radius = ["op", "/", bound["d"], lit(2)] if "d" in bound else bound.get("r", lit(1))
+        values = [bound.get(k, ["dynamic", k]) for k in self.FRAGMENT_VARIABLES]
+        op = ["op", "fragments", radius, *values]
+        return ["let", bindings, op] if bindings else op
 
     def arguments(self, ns, env):
         def actual(node):
@@ -1278,7 +1530,13 @@ class SourceCompiler(Compiler):
             local[name] = ["var", name]
         self.machine.functions[key] = {"params": params, "body": self.expr(node.body, local),
                                        "source": self.span.position(node)}
-        if self.machine.binding_effects(node.parameters, self.scope, self.scope):
+        from scad_function import function_text
+        display = function_text(node, BINARY, string_value, modern_standard())
+        if display is not None:
+            self.machine.functions[key]["display"] = display
+        if modern_standard():
+            self.machine.functions[key]["modernArity"] = len(params)
+        elif self.machine.binding_effects(node.parameters, self.scope, self.scope):
             self.machine.functions[key]["effectfulDefaults"] = True
 
     def echo(self, node, env, body):
@@ -1346,9 +1604,7 @@ class SourceCompiler(Compiler):
         for (kind, name), node in declarations.items():
             compiler.local_symbols[kind, name] = self.fresh(kind + ":" + name)
 
-        if any(isinstance(value, tuple) for value in env.values()) or any(
-            type(node.expr).__name__ == "FunctionLiteral" for node in assignments.values()
-        ):
+        if any(isinstance(value, tuple) for value in env.values()):
             return [], self.fail(next(iter(declarations.values())), "Nested closures capturing a function value")
 
         bindings = []
@@ -1385,15 +1641,40 @@ class SourceCompiler(Compiler):
     def root_group(site, body):
         return ["op", "geom_root", lit(site), body] if site is not None else body
 
-    def selected_children(self, n, env, root_site=None):
-        if not n.arguments:
+    def selected_children(self, n, env, root_site=None, legacy_child=False):
+        if modern_standard() and n.arguments:
+            actuals = self.arguments(n.arguments, env)
+            bindings = [[self.fresh("selector"), expr] for _, expr in actuals]
+            selector = None
+            for (label, _), (key, _) in zip(actuals, list(bindings)):
+                if label == "index" or (label is None and selector is None):
+                    selector = ["var", key]
+                elif label and label.startswith("$"):
+                    bindings.append([label, ["var", key]])
+            return ["let", bindings, self.select_children(selector, root_site)]
+        # 2021 children reads only the first actual irrespective of its label.
+        if self.child_list is None and not legacy_child:
+            return lit([])
+        selector = self.expr(n.arguments[0].expr, env) if n.arguments else None
+        if legacy_child:
+            if self.child_list is None:
+                return self.evaluate_args(n.arguments[:1], env, lit([]))
+            # Deprecated child() falls back to the first child for non-numbers.
+            if selector is None:
+                selector = lit(0)
+            else:
+                key = self.fresh("index")
+                ref = ["var", key]
+                selector = ["let", [[key, selector]], ["if", ["op", "is_num", ref], ref, lit(0)]]
+        return self.select_children(selector, root_site)
+
+    def select_children(self, selector, root_site):
+        if selector is None:
             if self.child_list is None:
                 return lit([])
             child = self.fresh("child")
             items = ["op", "flatten1", ["for", child, self.child_list, ["invoke", ["var", child], []]]]
             return self.root_group(root_site, self.group(items))
-        if len(n.arguments) != 1 or hasattr(n.arguments[0], "name"):
-            return self.fail(n, "Unsupported children selector")
         index = self.fresh("childIndex")
         value = ["var", index]
         truncate = ["if", ["op", "<", value, lit(0)], ["op", "ceil", value], ["op", "floor", value]]
@@ -1408,7 +1689,6 @@ class SourceCompiler(Compiler):
             # Keep the selector as a comparison so an interval can prove or refine it.
             number = ["let", [[rounded, truncate]], ["op", "flatten1", ["for", candidate, indices, child]]]
         select = ["if", ["op", "is_num", value], number, lit([])]
-        selector = self.expr(n.arguments[0].expr, env)
         if not self.machine.geometry:
             return ["op", "flatten1", ["for", index, selector, select]]
         if self.child_list is None:
@@ -1477,12 +1757,13 @@ class SourceCompiler(Compiler):
         special = [arg.name.name for arg in n.arguments if arg.name.name.startswith("$")]
         return bool(special) and len(set(special)) == len(special) and set(special) <= set(self.FRAGMENT_VARIABLES)
 
-    def builtin_arguments(self, n, env):
+    def builtin_arguments(self, n, env, module=None):
+        module = module or n.name.name
         args = self.arguments(n.arguments, env)
-        # Primitive arguments may contain assertions even without echo observation.
-        # Geometry groups use separate binding rules (notably linear_extrude).
-        if not self.machine.observe_echo and (n.name.name not in self.PRIMITIVES or
-                                              not any(k and k.startswith("$") for k, _ in args)):
+        # 2026 eagerly evaluates arguments before Parameters::parse.
+        if modern_standard():
+            return args
+        if not self.machine.observe_echo and module not in self.PRIMITIVES:
             return args
         bound = []
         positional = 0
@@ -1490,7 +1771,7 @@ class SourceCompiler(Compiler):
         for name, value in args:
             if name is None:
                 positional += 1
-                if positional > self.POSITIONAL_COUNTS[n.name.name]:
+                if positional > self.POSITIONAL_COUNTS[module]:
                     continue
             elif name in positions:
                 # Replacing a binding does not reinsert the key in the native map.
@@ -1513,26 +1794,65 @@ class SourceCompiler(Compiler):
 
     def builtin_children(self, n, env, special, bindings):
         block_bindings, children = self.block_contents(n.children, env)
+        if modern_standard():
+            # Child assignments shadow actuals locally without changing the
+            # parent's tessellation or the caller's dynamic environment.
+            return ["let", block_bindings, children] if block_bindings else children
         for key, value in block_bindings:
             # Evaluate local initializers. An explicit special actual
             # retains precedence over a same-named block assignment.
             bindings.append([self.fresh("ignored") if key in special else key, value])
         return children
 
+    @staticmethod
+    def extrusion_arguments(name, refs):
+        # 2026 Parameters::parse skips previously named slots. Normalize the
+        # aliases only after this pass. The native CLI resolves conflicts and
+        # undef values, which are observable on individual input paths.
+        if name == "linear_extrude":
+            slots = ("height", "v", "scale", "center", "twist", "slices", "segments", "convexity", "h")
+        else:
+            slots = ("angle", "start", "convexity", "a")
+        bound = {}
+        for label, value in refs:
+            if label is None:
+                label = next((key for key in slots if key not in bound), None)
+            if label not in slots or label in bound:
+                return refs
+            bound[label] = value
+        canonical, alias = slots[0], slots[-1]
+        if alias in bound and canonical not in bound:
+            bound[canonical] = bound.pop(alias)
+        return list(bound.items())
+
     def geometry_builtin(self, n, env, name):
-        if name == "surface":
-            return self.fail(n, "External geometry file in " + name)
-        if name in self.PRIMITIVES and any(type(child).__name__ not in ("CommentLine", "CommentSpan")
-                                           for child in n.children):
-            return self.fail(n, "Primitive " + name + " does not support child modules")
-        args = self.builtin_arguments(n, env)
-        if name == "linear_extrude" and self.machine.geometry and args:
+        # Primitive children are warned about and skipped by all three CLIs.
+        args = self.builtin_arguments(n, env, name)
+        embedded_profile = False
+        if not modern_standard() and name in ("linear_extrude", "rotate_extrude"):
+            for index, (label, value) in enumerate(args):
+                if label != "file" and not (index == 0 and label is None):
+                    continue
+                if value[0] == "lit" and isinstance(value[1], str):
+                    if not value[1].lower().endswith(".dxf"):
+                        return self.fail(n, "Legacy extrusion requires a DXF file")
+                    # A missing file can re-enable children. Require the snapshot
+                    # even when only child assertions or echo events are observed.
+                    try:
+                        key = self.machine.snapshot_asset(self.span.origin, value[1], "import")
+                    except (OSError, ValueError, RuntimeError) as error:
+                        return self.fail(n, f"Cannot load DXF profile: {error}")
+                    args[index] = [label, lit(key)]
+                    embedded_profile = True
+                elif label == "file" or name == "rotate_extrude":
+                    return self.fail(n, "Expected a literal DXF filename")
+        if name == "linear_extrude" and self.machine.geometry and args and not modern_standard():
             # 2021.01 interprets a numeric argument as height only at source
             # position zero, and evaluates it again in the child scope. Moving
             # special arguments to the end would change the native result.
             if args[0][0] is not None and any(label is None for label, _ in args):
                 return self.fail(n, "Ambiguous positional height after named linear_extrude argument")
-            if args[0][0] is None:
+            if args[0][0] is None and not embedded_profile:
                 height = n.arguments[0].expr
                 local = {child.name.name for child in n.children
                          if type(child).__name__ in ("Assignment", "FunctionDeclaration")}
@@ -1542,41 +1862,60 @@ class SourceCompiler(Compiler):
                           and height.name not in local and len(n.arguments) == 1)
                 if local and type(height).__name__ != "NumberLiteral" and not stable:
                     return self.fail(n, "Positional linear_extrude height may change in child scope")
-        if name == "import":
+        if name in ("import", "surface"):
             # Only a statically selected file can be captured in the portable IR.
+            if name == "import" and os.environ.get("USVM_OPENSCAD_STANDARD") != "2026-dev":
+                aliases = {"filename": "file", "layername": "layer"}
+                args = [(aliases.get(k, k), v) for k, v in args]
             files = [i for i, (label, _) in enumerate(args) if label == "file" or (label is None and i == 0)]
-            optional = {"layer", "origin", "scale", "convexity", *self.FRAGMENT_VARIABLES}
+            optional = ({"center", "invert", "convexity"} if name == "surface" else
+                        {"layer", "origin", "scale", "convexity", "width", "height", "dpi", *self.FRAGMENT_VARIABLES})
+            if modern_standard() and name == "import":
+                optional.update(("id", "center"))
             if len(files) != 1 or any(i not in files and label not in optional for i, (label, _) in enumerate(args)):
-                return self.fail(n, "Expected a constant DXF file and supported named import arguments")
+                return self.fail(n, "Expected a constant asset and supported named arguments")
             i, = files
             value = args[i][1]
             if value[0] != "lit" or not isinstance(value[1], str):
-                return self.fail(n, "Symbolic geometry requires a constant DXF filename")
+                return self.fail(n, "Symbolic geometry requires a constant filename")
+            if n.name.name.startswith("import_") and Path(value[1]).suffix.lower() != "." + n.name.name[7:]:
+                return self.fail(n, "File extension does not match legacy import format")
             try:
-                asset = self.machine.snapshot_dxf(self.span.origin, value[1])
+                asset = self.machine.snapshot_asset(self.span.origin, value[1], name)
             except (OSError, ValueError, RuntimeError) as error:
-                return self.fail(n, f"Cannot import DXF: {error}")
+                return self.fail(n, f"Cannot load {name} asset: {error}")
             args[i] = ["file", lit(asset)]
         special = [label for label, _ in args if label and label.startswith("$")]
-        if len(set(special)) != len(special):
+        if not modern_standard() and len(set(special)) != len(special):
             return self.fail(n, "Repeated special argument to " + name)
-        # Native built-ins bind actuals right-to-left. Earlier arguments see
-        # special variables supplied to their right. Ordinary arguments keep
-        # the caller's lexical scope.
         bindings, refs = [], []
-        for label, expr in reversed(args):
-            if label in special:
-                bindings.append([label, expr])
-            else:
-                key = self.fresh("actual")
-                bindings.append([key, expr])
-                refs.append((label, ["var", key]))
-        args = list(reversed(refs))
+        if modern_standard():
+            # Evaluate actuals in the caller before installing any specials.
+            temps = [[self.fresh("actual"), expr] for _, expr in args]
+            bindings.extend(temps)
+            for (label, _), (key, _) in zip(args, temps):
+                target = bindings if label in special else refs
+                target.append([label, ["var", key]])
+            if name in ("linear_extrude", "rotate_extrude"):
+                refs = self.extrusion_arguments(name, refs)
+        else:
+            # In 2021 earlier arguments see specials supplied to their right.
+            for label, expr in reversed(args):
+                if label in special:
+                    bindings.append([label, expr])
+                else:
+                    key = self.fresh("actual")
+                    bindings.append([key, expr])
+                    refs.append((label, ["var", key]))
+            refs.reverse()
+        args = refs
         children = lit([])
-        if name in self.GROUPS:
+        if not embedded_profile and (name in self.GROUPS or name in ("group", "fill")):
             children = self.builtin_children(n, env, special, bindings)
         if name in self.TESSELLATED:
             args = [*args, *[(label, ["dynamic", label]) for label in self.FRAGMENT_VARIABLES]]
+        if name in ("group", "fill", "union", "difference", "intersection"):
+            return ["let", bindings, self.group(children, "union" if name == "group" else name)]
         result = self.geom_node(name, args, children) if self.machine.geometry else children
         return ["let", bindings, result] if bindings else result
 
@@ -1634,14 +1973,44 @@ class SourceCompiler(Compiler):
                 return self.machine.call(self.scope, target, "module", name, self.arguments(n.arguments, env))
             if name == "children":
                 return self.selected_children(n, env)
-            if name in ("union", "difference", "intersection"):
-                # OpenSCAD 2021.01 evaluates only the children of built-in Boolean modules.
-                return self.group(self.block(n.children, env), name)
+            if not modern_standard():
+                if name in ("import_stl", "import_dxf", "import_off"):
+                    if self.machine.geometry:
+                        return self.geometry_builtin(n, env, "import")
+                    return self.evaluate_args(n.arguments, env, lit([]))
+                if name in ("dxf_linear_extrude", "dxf_rotate_extrude"):
+                    return self.geometry_builtin(n, env, name[4:])
+                if name in ("rotate_extrude", "linear_extrude") and any(
+                    (hasattr(arg, "name") and arg.name.name == "file") or
+                    (idx == 0 and not hasattr(arg, "name") and type(arg.expr).__name__ == "StringLiteral")
+                    for idx, arg in enumerate(n.arguments)
+                ):
+                    return self.geometry_builtin(n, env, name)
+            if not modern_standard() and name == "child":
+                return self.selected_children(n, env, legacy_child=True)
+            if not modern_standard() and name == "assign":
+                # Lexical RHSs use the caller. Earlier specials are visible dynamically.
+                local, bindings = env.copy(), []
+                for label, value in self.arguments(n.arguments, env):
+                    if label is None:
+                        continue
+                    slot = label if label.startswith("$") else self.fresh(label)
+                    bindings.append([slot, value])
+                    local[label] = ["var", slot]
+                body = self.group(self.block(n.children, local))
+                return ["let", bindings, body] if bindings else body
+            if modern_standard() and (name in self.GROUPS or name in ("group", "fill")):
+                return self.geometry_builtin(n, env, name)
+            if name in ("union", "difference", "intersection", "group"):
+                body = self.group(self.block(n.children, env), "union" if name == "group" else name)
+                return body
             if self.machine.geometry and (name in self.PRIMITIVES or name in self.GROUPS):
                 return self.geometry_builtin(n, env, name)
             if name in self.PRIMITIVES or name in self.GROUPS:
                 specials = [arg.name.name for arg in n.arguments
                             if hasattr(arg, "name") and arg.name.name.startswith("$")]
+                if name in ("translate", "mirror", "scale", "rotate", "multmatrix", "color", "resize", "render") and len(specials) == 1:
+                    return self.geometry_builtin(n, env, name)
                 if self.fragment_extrusion(n):
                     return self.geometry_builtin(n, env, name)
                 # The OpenSCAD 2021.01 binding order was checked for one

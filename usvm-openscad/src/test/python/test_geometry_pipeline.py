@@ -616,7 +616,7 @@ cube(4);
             '<rect width="6" height="4"/></svg>')
         self.model.write_text('linear_extrude(2) import("footprint.svg");')
         query = {"kind": "volume", "min": 47.99, "max": 48.01}
-        self.analyze(3, "unsupported", query)
+        self.analyze(0, "no_violation", query)
         self.analyze(0, "no_violation", query, "--geometry-engine", "native")
         (self.work / "footprint.svg").unlink()
         self.analyze(3, "inconclusive", query, "--geometry-engine", "native")

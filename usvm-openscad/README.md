@@ -2,7 +2,7 @@
 
 ## Analyze an OpenSCAD program or library
 
-Build the distribution from the USVM root with JDK 11. Source analysis requires Python 3.11+ and the OpenSCAD CLI on your PATH (tested with 2021.01). The distribution includes the pinned PEG parser, Arpeggio and their licenses. You can move the entire distribution to another directory. Set `USVM_OPENSCAD_PYTHON` to select a Python executable.
+Build the distribution from the USVM root with JDK 11. Source analysis requires Python 3.11+ and OpenSCAD 2021.01 on PATH or an executable selected with the dialect flags below. The distribution includes the pinned PEG parser, Arpeggio and their licenses. You can move the entire distribution to another directory. Set `USVM_OPENSCAD_PYTHON` to select a Python executable.
 
 ```sh
 ./gradlew :usvm-openscad:installDist
@@ -41,6 +41,34 @@ The second command returns `confirmed` and exit code 1. The JSON report gives th
 ```
 
 Paths in `include <…>` and `use <…>` are resolved relative to the importing file, then against the supplied library roots and `OPENSCADPATH`. Repeat `-I` for multiple roots. A project directory is also a search root. Inspecting a file lists visible globals, functions and modules with source locations and defaults.
+
+### Choose the OpenSCAD dialect
+
+Both `inspect` and `analyze` accept `--standard 2021.01` (default), `--standard 2026.11-RC1` and `--standard 2026-dev`. Pass `--openscad PATH` to select the native executable used throughout analysis and replay. The CLI checks the binary version even for the default dialect. For 2026 it also probes dialect-specific behavior. With explicit selection, the JSON `profile` records the selected binary, hash, capabilities and settings. A mismatch stops analysis.
+
+```sh
+"$cli" inspect bushing.scad --standard 2026.11-RC1 --openscad "$OPENSCAD_RC1"
+"$cli" analyze bushing.scad --standard 2026-dev --openscad "$OPENSCAD_DEV" --enable vector-swizzle
+```
+
+Repeat `--enable` for experimental options supported by the selected build. The frontend recognizes `vector-swizzle`, `roof`, `lazy-union` and `discretization-by-error`. With `lazy-union` use native geometry. The default geometry backend is CGAL. Select `--backend Manifold` on a compatible 2026 build.
+
+The 2026 dialects accept Unicode identifiers, hexadecimal literals, bitwise operators, object values and methods, JSON `import`, `fragments`, `textmetrics` and `fontmetrics`. Arguments evaluate in source order before binding. A supplied value skips its default. In 2021.01 defaults are evaluated even for overridden parameters. Named functions can reuse a tail-call frame through conditional branches, assertions and local bindings.
+
+For symbolic geometry use literal filenames for `import` and `surface`. Geometry and font assets are embedded by SHA-256. DXF functions require a named `file` argument. Native measurements need concrete arguments on each diagram leaf. The 2021 profile also recognizes `child`, `assign`, `import_stl`, `import_off`, `import_dxf` and the DXF extrusion aliases.
+
+### Customizer controls and fonts
+
+```sh
+"$cli" inspect bushing.scad --customizer
+"$cli" analyze bushing.scad --customizer --inputs '{"outer":[12,14]}'
+"$cli" analyze bushing.scad -p bushing.json -P Wide
+"$cli" inspect bushing.scad --param-file bushing.param
+```
+
+Opt in with `--customizer` to search visible literal checkboxes, decimal sliders and choice lists in the main file before its first block. `/* [Hidden] */` hides controls until the next group. For `// [-0.1:0.1:0.35]` the last value is 0.3. The default step is one. A slider also retains its initial value if it falls between grid points. Free text, unbounded numbers and vectors keep their defaults. To use exported control descriptions, pass `--param-file` with an OpenSCAD JSON `.param` file. To check a single configuration, select one `parameterSets` row using `-p FILE -P NAME`. The report lists ignored keys. In these modes `--inputs` replaces only the specified domains and the report lists overrides. Omitting all Customizer options preserves the integer slider behavior described below.
+
+`use <name.ttf>` and `use <name.otf>` resolve relative to the declaring file or library roots. `inspect` lists the resolved font paths. The machine embeds the font bytes alongside geometry assets (16 MiB total) and registers them for native measurements in temporary models. System fallback fonts can still affect results.
 
 The source scanner, bundled parser and witness replay recognize 2021.01 identifiers such as `8020_line_up_and_wait`, `3dtri_draw` and `12ptStar`. Decimal and exponent literals retain their numeric meaning.
 
@@ -90,11 +118,11 @@ A missing main-unit dependency or missing `include` remains fatal.
 "$cli" analyze model.scad --observe-echo --inputs '{"x":[0,1]}'
 ```
 
-For finite inputs, `analysis.echoEvents` records each reached expression or module `echo` after evaluating its arguments and before evaluating its expression body or module children. Each record contains the source file, one-based line and column, source offsets, and the arguments in source order with a nullable name and a typed value. JSON null denotes `undef`, an object with `range` gives the three range components, and an object with `number` represents a nonfinite number. Observing a function value is unsupported.
+For finite inputs, `analysis.echoEvents` records each reached expression or module `echo` after evaluating its arguments and before evaluating its expression body or module children. Each record contains the source file, one-based line and column, source offsets, and the arguments in source order with a nullable name and a typed value. JSON null denotes `undef`, an object with `range` gives the three range components, and an object with `number` represents a nonfinite number. A function with a printable representation appears as an object with a `function` field.
 
 Filter the array by `inputs` for one configuration's execution order. The `choices` array gives zero-based indices in input declaration order, distinguishing repeated domain entries. The default budget is 10000 event/input pairs. Set `--max-echo-records` to change it. A completed observation without an assertion or contract returns `observed` (exit 0), including an empty trace. When checking a property the usual property status applies. An early stop can leave a partial trace. A subprocess timeout can leave no trace.
 
-The source compiler reports an unsupported observation if an event occurs in a supplied argument where other parameter bindings can affect evaluation order. Calls combining computed arguments with multiple special bindings or a computed special binding can also report unsupported. For named calls with special parameters, observation accepts literals, lexical variables, vectors and operations composed of these values. When the only special formal has a literal default, omitting the argument or passing it to itself (for example, `$fn=$fn`) retains that default. A sibling argument that reads the same parameter directly also sees this default. For user calls and primitive assertions, both normal analysis and echo observation model the second binding first in a two-argument call with a literal special actual, as observed on the tested build. More complex dependencies can produce `unsupported` in either mode. A compound read such as `x=$fn*2` alongside `$fn=$fn` yields `unsupported` with or without echo observation. The same self-binding on a built-in reads the caller’s value. OpenSCAD 2021.01 uses an unordered map during argument binding for ordinary user calls. The arguments of `echo` itself are evaluated in source order.
+In 2021.01 the source compiler reports an unsupported observation if an event occurs in a supplied argument where other parameter bindings can affect evaluation order. Calls combining computed arguments with multiple special bindings or a computed special binding can also report unsupported. For named calls with special parameters, observation accepts literals, lexical variables, vectors and operations composed of these values. When the only special formal has a literal default, omitting the argument or passing it to itself (for example, `$fn=$fn`) retains that default. A sibling argument that reads the same parameter directly also sees this default. For user calls and primitive assertions, both normal analysis and echo observation model the second binding first in a two-argument call with a literal special actual, as observed on the tested build. More complex dependencies can produce `unsupported` in either mode. A compound read such as `x=$fn*2` alongside `$fn=$fn` yields `unsupported` with or without echo observation. The same self-binding on a built-in reads the caller’s value. OpenSCAD 2021.01 uses an unordered map during argument binding for ordinary user calls. The arguments of `echo` itself are evaluated in source order.
 
 ## Running the symbolic machine
 
@@ -119,7 +147,7 @@ The interpreter uses USVM's exploration loop and depth-first path selector. A st
 
 The source frontend supports nested functions and modules, lexical captures, function arguments, dynamic configuration variables and C-style list comprehensions with sequential updates. A file-level variable or vector element can hold a callable closure. The closure retains access to the defining file’s variables after the call returns. Range values with concrete bounds on each path expose `.begin`, `.step` and `.end`. Numeric operations include degree-based trigonometry, logarithms, exponentials, cross products and scalar table interpolation with `lookup`. The machine also models defaults, recursion, short-circuit conditions, binary64 arithmetic, vectors, ranges and selected translations of module children. `no_violation` applies to the supplied finite domain and goal. Execution of an unsupported operation gives `unsupported`. `budget_exhausted` reports an incomplete search. The optional `limits` object accepts positive integers for `maxSteps` (default 1000000), `maxNodes` (150000), and `maxCallDepth` (128).
 
-For finite numeric arguments, `rands(min,max,count,seed)` uses the OpenSCAD 2021.01 seed hash and MT19937 stream. The limit is 100000 elements per call. If scaling a draw can change its last bit depending on native multiply-add rounding, the machine checks the installed OpenSCAD executable once to select its rounding behavior. An unseeded draw with a nonconstant result is reported as unsupported, including an unseeded recursive call made by a library.
+For finite numeric arguments, `rands(min,max,count,seed)` uses the OpenSCAD 2021.01 seed hash and MT19937 stream. The limit for materializing a vector is 100000 elements. Direct `len`, `is_list` and `is_undef` observations can evaluate the result shape without drawing values. In 2026-dev a count of 1000000 or more produces `undef`. If scaling a draw can change its last bit depending on native multiply-add rounding, the machine checks the installed OpenSCAD executable once to select its rounding behavior. An unseeded draw with a nonconstant result is reported as unsupported, including an unseeded recursive call made by a library.
 
 ### Continuous numeric inputs
 
@@ -228,7 +256,7 @@ The symbolic engine represents the ordered CSG tree as a value of the finite-dom
 | `disjoint_box`, `contains_box` | 3D axis-aligned box given by positive side lengths between `min` and `max`. Tests whether the intersection or the uncovered part of the box has interior. Contact at a face, edge or point alone has zero volume. |
 | `all` | Nonempty array `checks` of properties of the same dimension. Each measurement appears in the witness report. |
 
-Pass `--geometry @property.json` for a compound check. The result describes OpenSCAD's faceted geometry at the model's `$fn`, `$fa` and `$fs`. The backend measures OpenSCAD's exported DXF coordinates for planar boundaries and uses CGAL Nef for 3D Booleans. For a single PolySet, OpenSCAD 2021.01 can require a binary STL intermediate with float32 vertices. Allow for export precision when choosing thresholds.
+Pass `--geometry @property.json` for a compound check. The result describes OpenSCAD's faceted geometry at the model's `$fn`, `$fa` and `$fs`. The backend measures OpenSCAD's exported DXF coordinates for planar boundaries and by default uses CGAL Nef for 3D Booleans. Manifold uses the exported binary STL with float32 vertices, supports finite domains and measures geometry natively even in hybrid mode. For a single PolySet, OpenSCAD 2021.01 can require a binary STL intermediate with float32 vertices. Allow for export precision when choosing thresholds.
 
 For 3D `empty` and `nonempty` checks, a marked bounded CGAL Nef volume
 establishes nonempty interior even when the boundary is nonmanifold.

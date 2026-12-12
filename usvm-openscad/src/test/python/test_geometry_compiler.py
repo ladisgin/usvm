@@ -79,13 +79,10 @@ class GeometryCompilerTest(unittest.TestCase):
         self.volume("$x=4;cube(size=$x,$x=3);", 27, 27)
         self.volume("$x=4;cube($x=3,size=$x);", 64, 64)
 
-    def test_primitive_with_children_reports_unsupported_at_the_call(self):
-        for source in ("cube()assert(false);", "cube(){s=3;}"):
+    def test_primitive_ignores_child_modules_and_block_initializers(self):
+        for source in ("cube()assert(false);", "cube(){s=assert(false) 3;}"):
             with self.subTest(source=source):
-                result = self.run_model("\n" + source, {"kind": "nonempty", "dimension": 3})
-                self.assertEqual("unsupported", result["status"], result)
-                self.assertIn("does not support child modules", result["reason"])
-                self.assertEqual(2, result["source"]["line"])
+                self.volume(source, 1, 1)
         self.volume("cube(){ /* comment */ }", 1, 1)
 
     def test_call_to_function_from_local_vector(self):
