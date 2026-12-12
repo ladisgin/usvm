@@ -9,6 +9,10 @@ Build the distribution from the USVM root with JDK 11. Source analysis requires 
 cli="$PWD/usvm-openscad/build/install/usvm-openscad/bin/usvm-openscad"
 ```
 
+For scalar sine and cosine, `analyze` uses the system math library through the selected Python interpreter. One helper process starts on demand within the analysis timeout. It receives reduced binary64 angles in radians and returns pairs of values. The JVM keeps the last 4096 pairs. Angle reduction, special angles, intervals, path selection and geometry stay in the machine. Failure to communicate with this helper makes the affected operation unsupported. The system library can still differ from the one used to build OpenSCAD.
+
+Standalone `machine` runs use JVM math by default. To reproduce the source frontend's scalar math for a saved IR, set `USVM_OPENSCAD_MATH_PYTHON` to the same Python executable and run under an external timeout. A difference of one unit in the last place can affect predicates and integer rounding.
+
 For a first run, save this model as `bushing.scad`. The integer Customizer annotation supplies the search domain for `hole`.
 
 ```openscad

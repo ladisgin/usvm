@@ -59,7 +59,7 @@ fun main(args: Array<String>) {
             exitProcess(1)
         }
         val result = try {
-            CorpusMachine.analyze(program)
+            ScalarTrig.withSourceMath { CorpusMachine.analyze(program) }
         } catch (error: IllegalArgumentException) {
             System.err.println("Invalid machine program in $input: ${error.message}")
             exitProcess(1)

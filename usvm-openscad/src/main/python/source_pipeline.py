@@ -209,7 +209,8 @@ def run_machine(program, timeout):
         file = Path(tmp) / "model.json"
         file.write_text(json.dumps(program, allow_nan=False, separators=(",", ":")), encoding="utf-8")
         env = os.environ | {"USVM_OPENSCAD_GEOMETRY_KERNEL": str(Path(__file__).with_name("geometry_kernel.py").resolve()),
-                            "USVM_OPENSCAD_PYTHON": sys.executable, "USVM_OPENSCAD_GEOMETRY_TIMEOUT": str(timeout)}
+                            "USVM_OPENSCAD_PYTHON": sys.executable, "USVM_OPENSCAD_MATH_PYTHON": sys.executable,
+                            "USVM_OPENSCAD_GEOMETRY_TIMEOUT": str(timeout)}
         with subprocess.Popen([exe, "machine", file], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True, env=env, start_new_session=os.name == "posix") as result:
             try:

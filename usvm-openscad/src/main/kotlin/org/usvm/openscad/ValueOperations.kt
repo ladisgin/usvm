@@ -12,11 +12,9 @@ import java.math.RoundingMode
 import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.ceil
-import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.pow
 import kotlin.math.round
-import kotlin.math.sin
 import kotlin.math.asin
 import kotlin.math.atan
 import kotlin.math.atan2
@@ -227,8 +225,10 @@ object ValueOperations {
             30.0 -> if (sine) 0.5 else sqrt(0.75)
             45.0 -> sqrt(0.5)
             60.0 -> if (sine) sqrt(0.75) else 0.5
-            else -> if (sine == (acute < 45.0)) sin(Math.toRadians(if (sine) acute else 90.0 - acute))
-                    else cos(Math.toRadians(if (sine) 90.0 - acute else acute))
+            else -> ScalarTrig.reduced(
+                sine == (acute < 45.0),
+                Math.toRadians(if (acute < 45.0) acute else 90.0 - acute)
+            )
         }
         val negative = (phase >= 180.0) xor (!sine && half > 90.0)
         return if (negative) -magnitude else magnitude

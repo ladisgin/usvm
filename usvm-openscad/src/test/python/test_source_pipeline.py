@@ -642,6 +642,32 @@ function check(s) = let(x=rands(0,1,2,seed_value=s))
         source.write_text("function check(s) = rands(0,1,1)[0] >= 0;")
         self.run_cli(3, "unsupported", *args)
 
+    def test_reduced_trig_matches_native_radius_rounding(self):
+        definition = "function width(a) = ceil(norm(3*[cos(a),sin(a)]));\n"
+        source = self.write("radius.scad", definition + "echo([for (i=[0:90]) width(i)]);")
+        output = self.root / "radius.echo"
+        subprocess.run(["openscad", "-o", output, source], check=True, timeout=30)
+        widths = json.loads(output.read_text().strip().removeprefix("ECHO: "))
+        self.assertEqual(91, len(widths))
+        angles = json.dumps({"angle": list(range(91))})
+        source.write_text(definition + f"angle=0; widths={json.dumps(widths)}; assert(width(angle)==widths[angle]);")
+        self.run_cli(0, "no_violation", "analyze", source, "--inputs", angles)
+        source.write_text(definition + "angle=0; cube([width(angle),1,1]);")
+        query = {"kind": "bounds", "min": [0, 0, 0], "max": [3, 1, 1], "tolerance": 0.001}
+        bad = [i for i, w in enumerate(widths) if w != 3]
+        code, status = (1, "confirmed") if bad else (0, "no_violation")
+        report = self.run_cli(code, status, "analyze", source, "--inputs", angles,
+                              "--geometry-engine", "hybrid", "--geometry", json.dumps(query))
+        self.assertEqual(0, report["analysis"]["metrics"]["geometryEvaluations"])
+        if bad:
+            self.assertIn(report["analysis"]["inputs"]["angle"], bad)
+
+    def test_machine_opens_math_helper_only_when_required(self):
+        with patch.dict(os.environ, {"USVM_OPENSCAD_MATH_PYTHON": str(self.root / "missing-python")}):
+            for angle, status in ((30, "no_violation"), (27, "unsupported")):
+                ir = {"inputs": {"a": [angle]}, "goal": ["op", ">", ["op", "sin", ["var", "a"]], ["lit", 0]]}
+                self.run_cli(0, status, "machine", self.write("angle.json", json.dumps(ir)))
+
     def test_continuous_trig_can_find_an_interior_witness(self):
         source = self.write("check.scad", "function check(x) = sin(180*x) <= 0.99;")
         args = ("analyze", source, "--contract", "check")
