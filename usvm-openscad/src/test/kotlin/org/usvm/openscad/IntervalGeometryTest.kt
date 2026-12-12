@@ -203,6 +203,28 @@ class IntervalGeometryTest {
     }
 
     @Test
+    fun crossedRectanglesNeedStableArmsAndRespectConcaveCorners() {
+        fun square(x: Any, y: Any) = node("square", "size" to listOf(x, y), "center" to true)
+        val vertical = square(RealInterval(1.3, 1.7), RealInterval(4.025, 4.075))
+        val horizontal = square(RealInterval(4.1, 4.3), RealInterval(1.4, 1.6))
+        for (section in listOf(vertical + horizontal, node("union", children = horizontal + vertical))) {
+            val shape = node("linear_extrude", "height" to 4, children = section)
+            assertTrue(check("contains_box", shape, listOf(-0.1, 1.8, 1.0), listOf(0.1, 2.0, 2.0)))
+            assertTrue(check("contains_box", shape, listOf(1.98, -0.01, 1.0), listOf(2.02, 0.01, 2.0)))
+            assertTrue(check("disjoint_box", shape, listOf(1.0, 1.0, 1.0), listOf(1.9, 1.9, 2.0)))
+            assertFailsWith<IntervalRefinement> {
+                check("contains_box", shape, listOf(0.7, 0.7, 1.0), listOf(0.8, 0.8, 2.0))
+            }
+        }
+        // The horizontal arm can vanish as its width crosses the vertical bar's width.
+        val unstable = node("linear_extrude", "height" to 4, children = vertical + square(1.5, 1))
+        assertFailsWith<UnsupportedOperationException> {
+            check("contains_box", unstable, listOf(-0.1, -0.1, 1.0), listOf(0.1, 0.1, 2.0))
+        }
+        assertEquals(0, kernel.evaluations)
+    }
+
+    @Test
     fun rectangularSectionsRespectCenteringAndUncertainEdges() {
         val section = node("square", "size" to listOf(RealInterval(4.0, 6.0), 8), "center" to true)
         val shape = node("linear_extrude", "height" to RealInterval(3.0, 5.0), children = section)

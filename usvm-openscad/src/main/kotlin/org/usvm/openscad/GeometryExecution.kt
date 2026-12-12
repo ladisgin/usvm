@@ -358,18 +358,26 @@ internal class GeometryExecution(
                     unsupportedGeometry("Unresolved finite CSG leaf")
                 if (node.operator == "linear_extrude") {
                     val child = node.children.singleOrNull()?.let { nodes[it.handle] }
-                    if (child != null && (child.operator == "square" && child.children.isEmpty() ||
-                            child.operator == "difference" && child.children.size == 2 &&
-                            child.children.all { nodes[it.handle].operator == "square" && nodes[it.handle].children.isEmpty() })) {
-                        visits += 1 + child.children.size
-                        if (visits > maxNodes || depth + (if (child.children.isEmpty()) 1 else 2) > 128)
+                    // Two direct squares form an implicit union. Charge the extra
+                    // operator only when the source actually supplies one.
+                    val group = child?.takeIf { (it.operator == "union" || it.operator == "difference") &&
+                        it.children.size == 2 }
+                    val leaves = group?.children ?: node.children
+                    if (leaves.size in 1..2 && leaves.all {
+                            val leaf = nodes[it.handle]
+                            leaf.operator == "square" && leaf.children.isEmpty()
+                        }) {
+                        val extra = if (group == null) 0 else 1
+                        visits += leaves.size + extra
+                        if (visits > maxNodes || depth + 1 + extra > 128)
                             throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
-                        val loops = child.children.map {
+                        val loops = leaves.map {
                             val leaf = nodes[it.handle]
                             BoundsNode(leaf.operator, leaf.labels, leaf.values, emptyList())
                         }
-                        val section = BoundsNode(child.operator, child.labels, child.values, loops)
-                        val prism = BoundsNode(node.operator, node.labels, node.values, listOf(section))
+                        val sections = if (group == null) loops else
+                            listOf(BoundsNode(group.operator, group.labels, group.values, loops))
+                        val prism = BoundsNode(node.operator, node.labels, node.values, sections)
                         prismRelation(prism, box)?.let { return it }
                     }
                     if (child?.operator == "import" && child.children.isEmpty() &&

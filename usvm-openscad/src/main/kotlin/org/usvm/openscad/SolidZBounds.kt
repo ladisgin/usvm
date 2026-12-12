@@ -110,17 +110,41 @@ private fun prism(node: BoundsNode, position: List<RealInterval>, travel: Double
     return Prism(exterior, opening.take(2))
 }
 
+// The arms must protrude on both sides along opposite axes. This keeps
+// the twelve corners separated on the planar grid for the entire domain.
+// A box spanning both arms may remain unknown even if their union covers it.
+private fun crossedPrisms(node: BoundsNode, travel: Double): List<List<EndPlanes>>? {
+    val group = node.children.singleOrNull()
+    if (group != null && (group.operator != "union" || group.labels.isNotEmpty() || group.values.isNotEmpty()))
+        return null
+    val arms = group?.children ?: node.children
+    if (arms.size != 2) return null
+    val planes = arms.map {
+        prismPlanes(node.copy(children = listOf(it)), List(3) { origin }, travel) ?: return null
+    }
+    fun spans(a: EndPlanes, b: EndPlanes) =
+        b.low.lower - a.low.upper >= 0.03125 && a.high.lower - b.high.upper >= 0.03125
+    val (a, b) = planes
+    return planes.takeIf {
+        spans(a[0], b[0]) && spans(b[1], a[1]) || spans(b[0], a[0]) && spans(a[1], b[1])
+    }
+}
+
 internal fun prismRelation(node: BoundsNode, probe: GeometryBox): BoxRelation? {
     if (node.operator != "linear_extrude") return null
+    fun classify(axes: List<EndPlanes>) = intersectRelations(axes.mapIndexed { axis, plane ->
+        slab(probe.axes[axis], plane.low, plane.high)
+    })
     val planes = try {
+        if (node.children.size == 2 || node.children.singleOrNull()?.operator == "union") {
+            val arms = crossedPrisms(node, probe.translationMagnitude) ?: return null
+            return unionRelations(arms.map(::classify))
+        }
         prism(node, List(3) { origin }, probe.translationMagnitude)
     } catch (_: UnsupportedOperationException) {
         // Other extrusion options can still use a fixed native section.
         null
     } ?: return null
-    fun classify(axes: List<EndPlanes>) = intersectRelations(axes.mapIndexed { axis, plane ->
-        slab(probe.axes[axis], plane.low, plane.high)
-    })
     val outer = classify(planes.exterior)
     val inner = planes.opening?.let(::classify) ?: return outer
     return when {

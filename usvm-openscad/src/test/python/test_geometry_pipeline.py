@@ -388,6 +388,27 @@ union() {
         report = self.analyze(0, "no_violation", query, *hybrid)
         self.assertEqual(1, report["analysis"]["metrics"]["geometryFallbacks"])
 
+    def test_crossed_rectangles_in_one_interval_and_near_coincident_edges(self):
+        self.model.write_text("""
+fit=0.2;
+translate([0,0,-0.001]) linear_extrude(height=4.002) {
+    square([1.1+fit*2,4+fit/4],center=true);
+    square([4+fit,1.3+fit],center=true);
+}
+""")
+        query = {"kind": "all", "checks": [
+            {"kind": "contains_box", "min": [2.06,-0.01,1.05], "max": [2.07,0.01,1.17]},
+            {"kind": "disjoint_box", "min": [-0.01,2.06,1.05], "max": [0.01,2.07,1.17]}]}
+        result = self.analyze(0, "no_violation", query, "--inputs", '{"fit":{"real":[0.18,0.3]}}',
+                              "--trig-mode", "interval", "--interval-max-boxes", "1")
+        metrics = result["analysis"]["metrics"]
+        self.assertEqual((1, 0, 0), (metrics["boxesChecked"], metrics["pointsChecked"], metrics["geometryEvaluations"]))
+        self.analyze(0, "no_violation", query, "--inputs", '{"fit":[0.18,0.3]}', "--geometry-engine", "native")
+        # At 2.89 each horizontal arm projects just 0.005 beyond the vertical bar.
+        center = {"kind": "contains_box", "min": [-0.1,-0.1,1], "max": [0.1,0.1,2]}
+        result = self.analyze(0, "no_violation", center, "--inputs", '{"fit":[2.89]}', "--geometry-engine", "hybrid")
+        self.assertEqual(1, result["analysis"]["metrics"]["geometryFallbacks"])
+
     def test_continuous_rectangular_frame_and_replay(self):
         self.model.write_text("""
 t=1;
