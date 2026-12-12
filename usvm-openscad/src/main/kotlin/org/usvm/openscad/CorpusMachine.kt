@@ -166,6 +166,7 @@ private class Executor(
     }
     private val reclaimCalls = program["reclaimCallNodes"]?.asBoolean == true
     private val smallBranchFirst = program["smallBranchFirst"]?.asBoolean == true
+    private val mergeLiteralIf = program["mergeLiteralIf"]?.asBoolean == true
     private val maxNodes = limit("maxNodes", 150_000)
     private val maxSteps = stepBudget ?: limit("maxSteps", 1_000_000)
     private val maxCallDepth = limit("maxCallDepth", 128)
@@ -452,7 +453,17 @@ private class Executor(
                 stop(state, node[1].text())
             }
             "if" -> {
-                state.todo.addLast { branch(it, it.pop(), eval(node[2]), eval(node[3])) }
+                // Only literal numbers are safe to read without interpreting the
+                // chosen arm. Calls, assertions and all other expressions stay lazy.
+                val yes = if (mergeLiteralIf) node[2].numericLiteral() else null
+                val no = if (yes != null) node[3].numericLiteral() else null
+                if (yes != null && no != null) {
+                    state.todo.addLast { s ->
+                        s.stack.addLast(lift(s, listOf(s.pop())) { if (ValueOperations.truth(it.single())) yes else no })
+                    }
+                } else {
+                    state.todo.addLast { branch(it, it.pop(), eval(node[2]), eval(node[3])) }
+                }
                 state.todo.addLast(eval(node[1]))
             }
             "echo" -> {
@@ -714,6 +725,13 @@ private class Executor(
             else state.todo.addLast(eval(param[1]))
         }
     }
+}
+
+private fun JsonElement.numericLiteral(): Double? {
+    val node = asJsonArray
+    if (node[0].asString != "lit") return null
+    val value = node[1]
+    return if (value.isJsonPrimitive && value.asJsonPrimitive.isNumber) value.asDouble else null
 }
 
 private fun JsonArray.getOrNull(index: Int): JsonElement? = if (index < size()) get(index) else null

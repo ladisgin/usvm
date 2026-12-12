@@ -527,3 +527,13 @@ assignments costs time and a failing input can be on the larger path.
 This option can change the first witness, including whether native replay
 confirms it. An unsuccessful replay still returns `unconfirmed`. Use
 finite machine queries without echo observation.
+
+### Selecting numeric literals on a diagram
+
+`analyze --merge-literal-if` (IR `"mergeLiteralIf": true`) evaluates
+`condition ? 5 : 2` on the reachable diagram leaves without forking.
+Both arms must be numeric literals. The condition runs once and all
+other conditionals retain lazy branching. Only finite machine queries
+without echo observation support this mode. The first candidate can
+change from DFS order to input order, and native replay still checks
+only the first candidate. The option is off by default.

@@ -73,10 +73,12 @@ internal fun validateMachineIr(program: JsonObject) {
         require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "observeEcho: expected a Boolean" }
         require(!it.asBoolean || !program.has("continuousInputs")) { "observeEcho requires finite inputs" }
     }
-    program["smallBranchFirst"]?.let {
-        require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "smallBranchFirst: expected a Boolean" }
-        require(!it.asBoolean || !program.has("continuousInputs") && program["observeEcho"]?.asBoolean != true) {
-            "smallBranchFirst requires finite inputs without echo observation"
+    for (flag in listOf("smallBranchFirst", "mergeLiteralIf")) {
+        program[flag]?.let {
+            require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "$flag: expected a Boolean" }
+            require(!it.asBoolean || !program.has("continuousInputs") && program["observeEcho"]?.asBoolean != true) {
+                "$flag requires finite inputs without echo observation"
+            }
         }
     }
     program["observation"]?.let {
