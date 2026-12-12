@@ -254,6 +254,17 @@ Supply a real domain and use `--trig-mode interval` or `taylor` with the default
 
 The interpreter bounds the position of the entire 3D probe relative to each solid over the current parameter box. It supports `cube`, `cylinder`, three-coordinate `translate`, fixed quarter-turn `rotate`, `union`, `intersection` and ordered `difference` for `contains_box`, `disjoint_box` and their conjunction (`all`). For spatial probes, a scalar angle rotates about Z and a vector supplies up to three Euler angles in X, Y, Z order. Each angle must be a multiple of 90 degrees within ±4096 degrees. Explicit rotation axes (`v`) and variable angles are outside this profile. Cylinder bounds enclose the faceted polygon and require a fixed integer `$fn` from 3 to 256. For positive end radii (`r1` and `r2`, or `d1` and `d2`), the interpreter encloses the radius over the guarded probe height and tests the polygon edge normals. This also handles equal radii. A zero-radius apex remains outside this profile. The numeric profile limits dimensions, probe coordinates and accumulated translation to 4096 model units and leaves a guard band around facets. Contact, small features and operations outside the profile may leave a check unresolved. A passing box discharges all parameter values inside it. An undecided box can be subdivided or probed at concrete values. A witness is replayed on the original source. The continuous report counts analytic geometry queries in `geometryBoxChecks` and concrete kernel evaluations in `geometryEvaluations`. The separate witness replay appears under `replay`.
 
+The cylinder check also tests separation along the probe's X and Y axes
+using the extreme vertices of the two end rings. For example, a triangle
+with radius 10 reaches Y = 5√3, so a wide probe starting at Y = 9 can
+be excluded even when no single facet separates it from the triangle.
+
+For `contains_box` on a union of two cubes, each optionally translated
+once, the interpreter can split the probe inside their overlap. It tries
+up to eight cuts per axis within the remaining traversal budget. Both
+closed parts must be covered, including the cut. If this fails the usual
+refinement or native fallback applies.
+
 When a continuous search checks a concrete input, a terminal spatial
 contract can be refuted by proving the opposite relation on a whole
 positive-volume strip of the probe. Up to six strips are tried, from
@@ -308,6 +319,11 @@ The cache separates drawings by fragment count.
 For other straight extrusions of a fixed planar profile, height may vary over a real interval. This profile requires positive height above the vertex guard, zero twist, unit scale and one slice. OpenSCAD measures the bounded nonempty cross-section on an auxiliary extrusion of height 2. USVM caches the XY classification and combines it with the Z bounds for the entire height interval, including centered extrusions. `geometrySectionEvaluations` is the subset of `geometryEvaluations` spent on fixed-section measurements. Both kinds of evaluation consume the native geometry budget.
 
 #### Attained coordinate bounds on a continuous domain
+
+For a group under a shared translation the analyzer checks gaps between
+children in local coordinates before shifting the group's extrema. An
+uncertain offset then widens the outer bounds once. The entire transform
+chain still contributes to the coordinate and depth limits.
 
 Use a three-dimensional `bounds` contract, setting coordinates that you wish to omit to `null`. For example, this query checks the left face, top and bottom of `cube([width, 4, 12]);` for every width between 1 and 3. Declare `width = 1;` at file scope in `part.scad`.
 

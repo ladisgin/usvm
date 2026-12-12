@@ -135,6 +135,14 @@ private fun cylinderRelation(args: Map<String, Any?>, probe: GeometryBox): BoxRe
     }
     if (z == BoxRelation.OUTSIDE || radial != BoxRelation.UNKNOWN) return intersectRelations(listOf(z, radial))
 
+    // A wide probe may miss the polygon along a box axis without lying
+    // beyond any single facet. +X was covered by the outer square above.
+    // The bound includes both end rings, so it also encloses a taper.
+    val guard = 3 * vertexSlack
+    val (minX, maxY) = radialExtrema(radius, fn.toInt())
+    if (xy[0].upper < minX.lower - guard || xy[1].lower > maxY.upper + guard || xy[1].upper < -maxY.upper - guard)
+        return BoxRelation.OUTSIDE
+
     // Enlarge Z before normalizing: a small vertex shift can change the
     // cross-section substantially on a steep wall. For a centered body,
     // z/h + 1/2 avoids treating the base and the height as independent.
@@ -149,7 +157,6 @@ private fun cylinderRelation(args: Map<String, Any?>, probe: GeometryBox): BoxRe
     val last = radiusAt(t.upper.coerceIn(0.0, 1.0))
     val apothem = StrictMath.cos(Math.PI / fn)
     val (minSupport, maxSupport) = longitudeSupports(xy[0], xy[1], fn.toInt())
-    val guard = 3 * vertexSlack
     return when {
         minSupport > apothem * maxOf(first.upper, last.upper) + guard -> BoxRelation.OUTSIDE
         z == BoxRelation.INSIDE && maxSupport < apothem * minOf(first.lower, last.lower) - guard -> BoxRelation.INSIDE

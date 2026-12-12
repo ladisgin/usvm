@@ -26,15 +26,17 @@ private data class EndPlanes(val low: RealInterval, val high: RealInterval)
 
 // OpenSCAD 2021.01 primitives.cc places vertices at longitude 2*pi*j/n.
 // For odd n, -X is between vertices. Y uses the nearest vertex to pi/2.
-// Trigonometry is only applied to fixed angles. Even at 64 units the angular
-// rounding error is below 1e-10, covered by the native end-plane guard.
-private fun radialPlanes(radius: RealInterval, n: Int, position: List<RealInterval>): List<EndPlanes> {
+// Return (min X, max Y). Max X is r, min Y is -max Y. The caller must
+// include a guard for native vertex conversion and fixed-angle rounding.
+internal fun radialExtrema(radius: RealInterval, n: Int): Pair<RealInterval, RealInterval> {
     val west = if (n % 2 == 0) 1.0 else StrictMath.cos(Math.PI / n)
     val north = StrictMath.cos(2 * Math.PI * abs(n / 4.0 - Math.rint(n / 4.0)) / n)
-    val xMin = -(radius * RealInterval(west, west))
-    val y = radius * RealInterval(north, north)
-    return listOf(EndPlanes(xMin + position[0] + planeSlack, radius + position[0] + planeSlack),
-                  EndPlanes(-y + position[1] + planeSlack, y + position[1] + planeSlack))
+    return -(radius * RealInterval(west, west)) to radius * RealInterval(north, north)
+}
+
+private fun radialPlanes(radius: RealInterval, n: Int): List<EndPlanes> {
+    val (xMin, y) = radialExtrema(radius, n)
+    return listOf(EndPlanes(xMin + planeSlack, radius + planeSlack), EndPlanes(-y + planeSlack, y + planeSlack))
 }
 
 private fun validResolution(args: Map<String, Any?>): Boolean =
@@ -58,16 +60,15 @@ internal fun facetedSphere(labels: List<*>, values: List<*>, travel: Double): Fa
     return FacetedSphere(r, facets.toInt())
 }
 
-private fun spherePlanes(node: BoundsNode, position: List<RealInterval>, travel: Double): List<EndPlanes>? {
+private fun spherePlanes(node: BoundsNode, travel: Double): List<EndPlanes>? {
     val sphere = facetedSphere(node.labels, node.values, travel) ?: return null
     // Ring centres are offset by half a latitude step. Only odd counts reach the equator.
     val z = sphere.radius * RealInterval(sphere.pole, sphere.pole)
     val widest = if (sphere.rings % 2 == 0) z else sphere.radius
-    return radialPlanes(widest, sphere.facets, position) +
-        EndPlanes(-z + position[2] + planeSlack, z + position[2] + planeSlack)
+    return radialPlanes(widest, sphere.facets) + EndPlanes(-z + planeSlack, z + planeSlack)
 }
 
-private fun prismPlanes(node: BoundsNode, position: List<RealInterval>, travel: Double): List<EndPlanes>? {
+private fun prismPlanes(node: BoundsNode, travel: Double): List<EndPlanes>? {
     val section = node.children.singleOrNull() ?: return null
     if (section.operator != "square" || section.children.isNotEmpty()) return null
     val args = geometryArguments(node.labels, node.values, listOf("height"), setOf("center", "\$fn", "\$fa", "\$fs"))
@@ -86,7 +87,7 @@ private fun prismPlanes(node: BoundsNode, position: List<RealInterval>, travel: 
         val centered = if (i == 2) centeredZ else centeredXY
         val high = if (centered) length * half else length
         val low = if (centered) -high else origin
-        EndPlanes(low + position[i] + planeSlack, high + position[i] + planeSlack)
+        EndPlanes(low + planeSlack, high + planeSlack)
     }
 }
 
@@ -96,11 +97,11 @@ private data class Prism(val exterior: List<EndPlanes>, val opening: List<EndPla
 // planes. Keep both rings separated across the entire parameter box. The
 // minimum wall exceeds 2000 cells of the 2^-16 planar Clipper grid, so
 // truncation and polygon cleanup cannot merge the loops or lose a corner.
-private fun prism(node: BoundsNode, position: List<RealInterval>, travel: Double): Prism? {
+private fun prism(node: BoundsNode, travel: Double): Prism? {
     val section = node.children.singleOrNull() ?: return null
-    if (section.operator != "difference") return prismPlanes(node, position, travel)?.let { Prism(it) }
+    if (section.operator != "difference") return prismPlanes(node, travel)?.let { Prism(it) }
     if (section.labels.isNotEmpty() || section.children.size != 2) return null
-    fun loop(index: Int) = prismPlanes(node.copy(children = listOf(section.children[index])), position, travel)
+    fun loop(index: Int) = prismPlanes(node.copy(children = listOf(section.children[index])), travel)
     val exterior = loop(0) ?: return null
     val opening = loop(1) ?: return null
     for (i in 0..1) {
@@ -120,7 +121,7 @@ private fun crossedPrisms(node: BoundsNode, travel: Double): List<List<EndPlanes
     val arms = group?.children ?: node.children
     if (arms.size != 2) return null
     val planes = arms.map {
-        prismPlanes(node.copy(children = listOf(it)), List(3) { origin }, travel) ?: return null
+        prismPlanes(node.copy(children = listOf(it)), travel) ?: return null
     }
     fun spans(a: EndPlanes, b: EndPlanes) =
         b.low.lower - a.low.upper >= 0.03125 && a.high.lower - b.high.upper >= 0.03125
@@ -140,7 +141,7 @@ internal fun prismRelation(node: BoundsNode, probe: GeometryBox): BoxRelation? {
             val arms = crossedPrisms(node, probe.translationMagnitude) ?: return null
             return unionRelations(arms.map(::classify))
         }
-        prism(node, List(3) { origin }, probe.translationMagnitude)
+        prism(node, probe.translationMagnitude)
     } catch (_: UnsupportedOperationException) {
         // Other extrusion options can still use a fixed native section.
         null
@@ -154,15 +155,15 @@ internal fun prismRelation(node: BoundsNode, probe: GeometryBox): BoxRelation? {
     }
 }
 
-private fun endPlanes(node: BoundsNode, position: List<RealInterval>, travel: Double): List<EndPlanes?>? {
-    if (node.operator == "linear_extrude") return prism(node, position, travel)?.exterior
+private fun endPlanes(node: BoundsNode, travel: Double): List<EndPlanes?>? {
+    if (node.operator == "linear_extrude") return prism(node, travel)?.exterior
     if (node.children.isNotEmpty()) return null
     val args: Map<String, Any?>
     val sizes: List<RealInterval?>
     val extent: Double
     var radial: List<EndPlanes>? = null
     when (node.operator) {
-        "sphere" -> return spherePlanes(node, position, travel)
+        "sphere" -> return spherePlanes(node, travel)
         "cube" -> {
             args = geometryArguments(node.labels, node.values, listOf("size", "center"))
             val size = args.getOrDefault("size", 1)
@@ -188,7 +189,7 @@ private fun endPlanes(node: BoundsNode, position: List<RealInterval>, travel: Do
             if (radii.any { it.lower <= facets * 0.03125 }) return null
             val widest = RealInterval(radii.maxOf { it.lower }, radii.maxOf { it.upper })
             extent = maxOf(height.upper, widest.upper)
-            if (extent + travel <= 64) radial = radialPlanes(widest, facets.toInt(), position)
+            if (extent + travel <= 64) radial = radialPlanes(widest, facets.toInt())
         }
         else -> return null
     }
@@ -198,7 +199,7 @@ private fun endPlanes(node: BoundsNode, position: List<RealInterval>, travel: Do
         radial?.getOrNull(axis) ?: size?.let {
             val high = if (centered) it * half else it
             val low = if (centered) -high else origin
-            EndPlanes(low + position[axis] + planeSlack, high + position[axis] + planeSlack)
+            EndPlanes(low + planeSlack, high + planeSlack)
         }
     }
 }
@@ -246,36 +247,39 @@ private fun separatedUnion(parts: List<List<EndPlanes?>>, budget: PairBudget): L
 
 internal fun solidAxisBounds(roots: List<BoundsNode>, axis: Int): Pair<RealInterval, RealInterval>? {
     val budget = PairBudget()
-    fun bounds(nodes: List<BoundsNode>, position: List<RealInterval>, travel: Double, transforms: Int): List<EndPlanes?>? {
+    fun bounds(nodes: List<BoundsNode>, travel: Double, transforms: Int): List<EndPlanes?>? {
         val parts = nodes.map { node ->
             when (node.operator) {
                 "union" -> {
                     if (node.labels.isNotEmpty()) return null
-                    bounds(node.children, position, travel, transforms)
+                    bounds(node.children, travel, transforms)
                 }
                 "translate" -> {
                     val args = geometryArguments(node.labels, node.values, listOf("v"))
                     val vector = triple(args["v"]) ?: return null
                     val moved = travel + vector.maxOf { it.magnitude() }
                     if (transforms == 8 || moved > 64) return null
-                    bounds(node.children, position.zip(vector, RealInterval::plus), moved, transforms + 1)
+                    // Check separation in the local frame. A shared uncertain shift
+                    // cancels in every gap. The leaf guard still covers the whole
+                    // transform chain and each interval addition rounds outwards.
+                    val local = bounds(node.children, moved, transforms + 1) ?: return null
+                    local.mapIndexed { i, plane ->
+                        plane?.let { EndPlanes(it.low + vector[i], it.high + vector[i]) }
+                    }
                 }
                 "rotate" -> {
                     if (transforms == 8) return null
                     val rotation = QuarterTurns.parse(node.labels, node.values) ?: return null
-                    // Express outer translations in child coordinates. The signed
-                    // permutation preserves the travel budget and plane guard.
-                    val local = rotation.apply(position, inverse = true) { -it }
-                    val planes = bounds(node.children, local, travel, transforms + 1) ?: return null
+                    val planes = bounds(node.children, travel, transforms + 1) ?: return null
                     rotation.apply(planes, inverse = false) { plane ->
                         plane?.let { EndPlanes(-it.high, -it.low) }
                     }
                 }
-                else -> endPlanes(node, position, travel)
+                else -> endPlanes(node, travel)
             } ?: return null
         }
         return separatedUnion(parts, budget)
     }
-    val extent = bounds(roots, List(3) { origin }, 0.0, 0)?.get(axis) ?: return null
+    val extent = bounds(roots, 0.0, 0)?.get(axis) ?: return null
     return extent.low to extent.high
 }
