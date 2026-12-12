@@ -43,7 +43,7 @@ BINARY = dict(
     GreaterThanOrEqualOp=">=",
 )
 BUILTINS = set(
-    "abs ceil floor round sqrt exp ln log pow sin cos tan asin acos atan atan2 sign min max len str norm "
+    "abs ceil floor round sqrt exp ln log pow sin cos tan asin acos atan atan2 sign min max len str norm version_num "
     "is_undef is_bool is_num is_string is_list is_function concat lookup search rands ord chr cross parent_module".split()
 )
 
@@ -532,6 +532,9 @@ class Compiler:
         if self.lib is not None and self.lib.visible(name, self.span.origin):
             self.lib.reference(name)
             return ["call", name, args]
+        if name == "version_num" and args:
+            # OpenSCAD uses the first actual regardless of its label and never evaluates the rest.
+            return ["op", name, args[0][1]]
         if name in ("ord", "chr"):
             # Both use argument order even when labels are present. A bad ord arity skips evaluation.
             if name == "ord" and len(args) != 1:

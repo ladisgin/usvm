@@ -143,10 +143,40 @@ object ValueOperations {
             "cross" -> cross(a, b)
             "norm" -> (a as? List<*>)?.let { dot(it, it, DotKernel.NORM) }?.let(::sqrt)
             "sign" -> (a as? Number)?.toDouble()?.let { if (it > 0) 1.0 else if (it < 0) -1.0 else 0.0 }
+            "version_num" -> versionNumber(a)
             "lookup" -> lookup(a, b)
             "search" -> search(args)
             "rands" -> scadRandom(args)
             else -> throw UnsupportedOperationException("Unknown OpenSCAD primitive '$name'")
+        }
+    }
+
+    // Use cancellation to distinguish separate products from contraction of the first product.
+    private val fusedVersionNumber by lazy {
+        probeFusedRounding(
+            "a=version_num([0.2345,-23.45]); b=version_num([0.2345,-23.45,0]); " +
+                "echo(a==0 && b==0, a==-1.376676550535194e-13 && b==a);"
+        )
+    }
+
+    private fun versionNumber(value: Any?): Double? {
+        if (value !is List<*> || value.size !in 2..3) return null
+        if (value.any { it !is Number }) {
+            // For invalid pairs OpenSCAD 2021.01 can return different numbers on repeated calls.
+            if (value.size == 2) throw UnsupportedOperationException("Non-numeric version_num pair")
+            return null
+        }
+        val major = (value[0] as Number).toDouble()
+        val minor = (value[1] as Number).toDouble()
+        val patch = (value.getOrNull(2) as? Number)?.toDouble() ?: 0.0
+        val separate = major * 10000.0 + minor * 100.0 + patch
+        val fused = Math.fma(major, 10000.0, minor * 100.0) + patch
+        if (separate.toBits() == fused.toBits() &&
+            separate.toBits() == (Math.fma(minor, 100.0, major * 10000.0) + patch).toBits()) return separate
+        return when (fusedVersionNumber) {
+            true -> fused
+            false -> separate
+            null -> throw UnsupportedOperationException("Cannot determine native version_num rounding")
         }
     }
 

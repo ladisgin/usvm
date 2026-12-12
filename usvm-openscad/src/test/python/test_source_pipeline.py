@@ -537,6 +537,40 @@ function check(n) = let(r=[n:-2:1], v=[n,2,3])
         source.write_text("function check(n)=let(r=[n:-2:1]) r.begin!=5;")
         self.assertEqual({"n": 5}, self.run_cli(1, "confirmed", *args)["analysis"]["inputs"])
 
+    def test_version_num_vectors_and_symbolic_witness(self):
+        source = self.write("versions.scad", """
+n=1;
+assert(version_num()==version_num(version()));
+assert(version_num(foo=[1,2], version=assert(false) 0)==10200);
+assert(version_num([-1,2,3])==-9797 && version_num([1.25,2.25,3.25])==12728.25);
+assert(is_undef(version_num([])) && is_undef(version_num([1])) && is_undef(version_num([1,2,3,4])));
+assert(is_undef(version_num([1,"2",3])) && is_undef(version_num(123)));
+assert(version_num([1,n,3])!=10203);
+""")
+        args = ("analyze", source, "--inputs")
+        self.run_cli(0, "no_violation", *args, '{"n":[1,3]}')
+        report = self.run_cli(1, "confirmed", *args, '{"n":[1,2,3]}')
+        self.assertEqual({"n": 2}, report["analysis"]["inputs"])
+        self.assertEqual("confirmed", report["replay"]["status"])
+
+    def test_version_num_rounding_agrees_with_native(self):
+        expression = "[version_num([0.58,-58])==0, version_num([0.58,-58,0])==0]"
+        source = self.write("rounding.scad", f"echo({expression});")
+        output = self.root / "rounding.echo"
+        subprocess.run(["openscad", "-o", output, source], check=True, timeout=30)
+        expected = json.loads(output.read_text().strip().removeprefix("ECHO: "))
+        self.assertEqual(2, len(expected))
+        source.write_text(f"assert({expression}=={json.dumps(expected)});")
+        self.run_cli(0, "no_violation", "analyze", source)
+
+    def test_version_num_rejects_unreliable_non_numeric_pair(self):
+        source = self.write("bad-version.scad", "assert(is_undef(version_num([true,2])));")
+        self.run_cli(3, "unsupported", "analyze", source)
+
+    def test_user_defined_version_num_takes_precedence(self):
+        source = self.write("override.scad", "function version_num(v)=v[0]; assert(version_num([1,2,3])==1);")
+        self.run_cli(0, "no_violation", "analyze", source)
+
     def test_unicode_character_functions(self):
         src = self.write("unicode.scad", """
 function check(n) = chr() == "" && is_undef(ord()) && is_undef(ord("", assert(false) 0))
