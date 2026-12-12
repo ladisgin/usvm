@@ -198,10 +198,11 @@ private class MachineState(
     val fileValues: MutableMap<Int, SymbolicValue> = mutableMapOf(),
     var tailDefaults: Map<String, List<SymbolicValue>>? = null,
     var bindingGuard: BindingGuard? = null,
+    var randomPosition: SymbolicValue? = null,
 ) {
     fun fork(mask: Int) = MachineState(
         mask, env, ArrayDeque(todo), ArrayDeque(stack), depth, source, orderFacts, fileValues.toMutableMap(),
-        tailDefaults, bindingGuard,
+        tailDefaults, bindingGuard, randomPosition,
     )
     fun pop(): SymbolicValue = stack.removeLast()
     fun pop(count: Int): List<SymbolicValue> = List(count) { pop() }.asReversed()
@@ -558,6 +559,26 @@ private class Executor(
         typeTest: String? = null,
     ) {
         try {
+            if (name == "rands" || name == "rands_dev" || name == "rands_length" || name == "rands_dev_length") {
+                // Legacy bindings need not run in source order. Neither the
+                // current draw nor the next stream position can be assumed.
+                if ("$#echoBindingOrder" in state.env)
+                    return stop(state, "rands in arguments with unspecified binding order")
+                val prior = state.randomPosition ?: diagrams.constant(null)
+                val result = lift(state, args + prior) { tuple ->
+                    val values = tuple.dropLast(1)
+                    if (intervalBackend != null && values.any(::containsInterval)) {
+                        // The number of draws may depend on unresolved endpoints.
+                        RandomResult(intervalOperation(name, values, intervalBackend, state.orderFacts), null)
+                    } else {
+                        randomCall(values, name.startsWith("rands_dev"), name.endsWith("_length"),
+                            tuple.last() as RandomPosition?)
+                    }
+                }
+                state.randomPosition = lift(state, listOf(result)) { (it.single() as RandomResult).next }
+                state.stack.addLast(lift(state, listOf(result)) { (it.single() as RandomResult).value })
+                return
+            }
             state.stack.addLast(lift(state, args) { values ->
                 if (typeTest != null && intervalBackend != null && values.any(::containsInterval)) {
                     intervalTypeProbe(typeTest, requireNotNull(name), values, state.orderFacts)?.let { return@lift it }
@@ -750,9 +771,29 @@ private class Executor(
                     val operands = inner.asList().drop(2)
                     state.todo.addLast { s -> applyOperation(s, op, s.pop(operands.size), typeTest = name) }
                     for (operand in operands.asReversed()) state.todo.addLast(eval(operand))
+                } else if (intervalBackend != null && (name == "member" || name == "swizzle") &&
+                    args[0].asJsonArray.let { it.size() == 5 && it[0].text() == "op" && it[1].text() == "range" }) {
+                    // Explicit [a:s:b] retains its three operands verbatim.
+                    // Evaluate all of them, including any embedded assertions,
+                    // without demanding a single concrete step for the box.
+                    val operands = args[0].asJsonArray.asList().drop(2) + listOf(args[1])
+                    state.todo.addLast { s ->
+                        s.stack.addLast(lift(s, s.pop(4)) { values ->
+                            if ((0..2).any { values[it] !is Number && intervalBoundsOrNull(values[it]) == null })
+                                return@lift null
+                            when (values[3]) {
+                                "begin" -> values[0]
+                                "step" -> values[1]
+                                "end" -> values[2]
+                                else -> null
+                            }
+                        })
+                    }
+                    for (operand in operands.asReversed()) state.todo.addLast(eval(operand))
                 } else if (name == "object") {
                     state.todo.addLast(objectArguments(args, 0))
-                } else if ((name == "rands" || name == "rands_length" || name == "log" && args.size == 2) &&
+                } else if ((name == "rands" || name == "rands_length" || name == "log" && args.size == 2 ||
+                        (name == "min" || name == "max") && args.size > 1) &&
                     (System.getenv("USVM_OPENSCAD_STANDARD") ?: "2021.01") == "2021.01") {
                     state.todo.addLast(numericArguments(name, args, 0))
                 } else if (name == "&&" || name == "||") {
@@ -922,7 +963,8 @@ private class Executor(
                 // iteration. Drop the loop variable before reusing its handle.
                 s.env = outer
                 val item = s.pop()
-                val value = if (reclaimCalls && s.fileValues.size == fileSlots && s.tailDefaults == null)
+                val value = if (reclaimCalls && s.fileValues.size == fileSlots && s.tailDefaults == null &&
+                    (s.randomPosition ?: -1) < mark)
                     diagrams.releaseFrame(mark, item) else item
                 val next = lift(s, listOf(acc, value)) { Item(it[0] as Item?, it[1]) }
                 s.todo.addLast(iteration(name, body, sequence, index + 1, next, outer))
@@ -993,7 +1035,9 @@ private class Executor(
                 val formals = fn?.takeUnless { it.has("modernArity") }
                     ?.getAsJsonArray("params")?.map { it.asJsonArray[0].text() }
                 val special = formals?.any { it.startsWith('$') } == true
-                val actuals = if (formals == null || (echoEvents == null && !special)) args else {
+                // Legacy closures discard overwritten and excess arguments
+                // before evaluation, including calls that would reseed rands.
+                val actuals = if (formals == null) args else {
                     val positional = formals.iterator()
                     val retained = linkedMapOf<String, JsonArray>()
                     for (arg in args) {
@@ -1096,7 +1140,8 @@ private class Executor(
             state.todo.addLast {
                 // New file slots persist and may reference local handles. All older
                 // slots and caller operands predate mark. Never rewind a closure.
-                if (reclaimCalls && it.fileValues.size == fileSlots && it.tailDefaults == null) {
+                if (reclaimCalls && it.fileValues.size == fileSlots && it.tailDefaults == null &&
+                    (it.randomPosition ?: -1) < mark) {
                     it.stack.addLast(diagrams.releaseFrame(mark, it.pop()))
                 }
                 it.env = caller

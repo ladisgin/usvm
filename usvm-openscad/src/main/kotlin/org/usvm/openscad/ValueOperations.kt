@@ -131,6 +131,10 @@ object ValueOperations {
             "ord" -> ordinal(args.singleOrNull() as? String)
             "chr" -> buildString { args.forEach { appendCharacters(it) } }
             "range" -> makeRange(args)
+            // An identity list comprehension emits nothing when the native
+            // range count reaches MAX_LIST_COMPREHENSION_STEPS. Keep the
+            // separate materialization limit for actual iteration.
+            "range_length" -> (a as? Range)?.elementCount()?.takeIf { it < 1_000_000 } ?: 0.0
             "concat" -> args.flatMap { if (it is List<*>) it else listOf(it) }
             "flatten1" -> (a as? List<*>)?.flatMap { if (it is List<*>) it else listOf(it) }
             "str" -> args.joinToString("") { render(it) }
@@ -512,9 +516,14 @@ object ValueOperations {
         }
     }
 
+    // OpenSCAD 2021 compares list elements as values. Newer min_max_arguments
+    // validates every element before selecting a number, even for a singleton.
+    internal val numericExtrema = (System.getenv("USVM_OPENSCAD_STANDARD") ?: "2021.01") != "2021.01"
+
     private fun extremum(name: String, args: List<Any?>): Any? {
         val values = if (args.size == 1 && args[0] is List<*>) args[0] as List<*>
         else if (args.all { it is Number }) args else return null
+        if (numericExtrema && values.any { it !is Number }) return null
         var best = values.firstOrNull()
         val op = if (name == "min") "<" else ">"
         for (i in 1 until values.size) if (relation(op, values[i], best) == true) best = values[i]

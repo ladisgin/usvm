@@ -121,7 +121,17 @@ class IntervalBuiltinsTest {
         assertEquals("v=[1]", op("str", "v=", listOf(RealInterval(1.0, Math.nextUp(1.0)))))
         assertFailsWith<UnsupportedOperationException> { op("str", listOf(i)) }
         assertFailsWith<IntervalRefinement> { op("chr", RealInterval(65.0, 66.0)) }
-        assertFailsWith<IntervalRefinement> { op("index", listOf(2, 3), RealInterval(0.5, 1.0)) }
+        assertFailsWith<IntervalRefinement> { op("index", listOf(2, "3"), RealInterval(0.5, 1.0)) }
+    }
+
+    @Test
+    fun varyingNumericSelectorsCoverTheWholeImage() {
+        assertEquals(RealInterval(2.0, 3.0), op("index", listOf(2, 3), RealInterval(0.5, 1.0)))
+        assertEquals(RealInterval(-8.0, 5.0), op("index", listOf(2, RealInterval(-8.0, 5.0), 2),
+            RealInterval(-0.5, 2.0)))
+        assertFailsWith<IntervalRefinement> { op("index", listOf(2, 3), RealInterval(0.5, 2.0)) }
+        assertFailsWith<IntervalRefinement> { op("index", listOf(2, Double.NaN), RealInterval(0.5, 1.0)) }
+        assertFailsWith<IntervalRefinement> { op("index", List(66) { 1 }, RealInterval(0.0, 65.0)) }
     }
 
     @Test

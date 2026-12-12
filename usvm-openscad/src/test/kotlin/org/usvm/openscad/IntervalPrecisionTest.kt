@@ -85,6 +85,32 @@ class IntervalPrecisionTest {
         assertFailsWith<IntervalRefinement> { op("==", op("/", op("+", a, b), 2), a) }
         val huge = AffineValue.input("x", RealInterval(1.0, Double.MAX_VALUE))
         assertFailsWith<IntervalRefinement> { op("+", huge, huge) }
+        assertFailsWith<IntervalRefinement> { op("*", huge, 2) }
+        for (input in listOf(a, AffineValue.input("sub", RealInterval(Double.MIN_VALUE, 1e-310)))) {
+            assertEquals(input, op("*", input, 1))
+            assertEquals(input, op("*", 1, input))
+            assertEquals(input, op("/", op("*", input, 2), 2))
+            assertEquals(input, op("/", op("*", 2, input), 2))
+        }
+        assertFailsWith<IntervalRefinement> { op("==", op("/", op("*", a, 3), 3), a) }
+    }
+
+    @Test
+    fun floorKeepsOnlyTheInputAndStrictBoundsKnownOnThisPath() {
+        val a = AffineValue.input("x", RealInterval(1.0, 2.0))
+        val b = AffineValue.input("y", a.bounds)
+        val down = op("floor", a)
+        assertEquals(true, op("<=", down, a))
+        assertEquals(true, op(">=", a, down))
+        assertEquals(false, op(">", down, a))
+        assertEquals(false, op("<", a, down))
+        assertFailsWith<IntervalRefinement> { op("<=", down, b) }
+        assertFailsWith<IntervalRefinement> { op("<", down, a) }
+        val facts = OrderFacts()
+        val split = assertFailsWith<OrderSplit> { facts.compare("<", a, 2.0) }
+        fun rounded(less: Boolean) = intervalOperation("floor", listOf(a), IntervalRealTheory, facts.assume(split, less))
+        assertEquals(1.0, rounded(true))
+        assertEquals(2.0, rounded(false))
     }
 
     @Test

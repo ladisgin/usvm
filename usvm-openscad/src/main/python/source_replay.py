@@ -120,16 +120,23 @@ def _unconfirmed(reason, diagnostics=(), *, checked=False):
     return result
 
 
-def _count_assertions_at(source, line):
-    # OpenSCAD reports a line but no column. When two assertions share a line,
-    # native diagnostics alone cannot distinguish their source locations.
-    from peg_machine import read_source, token_pattern
+def _unique_assertion(source, line, offset):
+    # OpenSCAD reports no column. A second assertion on the same line
+    # cannot be responsible if it has exactly one argument, literal true.
+    # Keep every other possible site, including repeated identical calls.
+    from peg_machine import read_source, _syntax_tokens
 
-    text = read_source(source)
+    text = read_source(source, allow_invalid_strings=True)
     lines = text.split("\n")
     start = sum(len(value) + 1 for value in lines[:line-1])
     end = start + len(lines[line-1]) if 1 <= line <= len(lines) else start
-    return sum(token[0] == "assert" and start <= token.start() < end for token in token_pattern().finditer(text))
+    tokens = _syntax_tokens(text)
+    sites = [i for i, token in enumerate(tokens) if token[0] == "assert" and start <= token.start() < end]
+    if len(sites) <= 1:
+        return bool(sites)
+    possible = [tokens[i].start() for i in sites if
+                [t[0] for t in tokens[i+1:i+4]] != ["(", "true", ")"]]
+    return possible == [offset]
 
 
 def replay(source, inputs, analysis, *, libraries=(), function=None, contract=None, module=None, timeout=30,
@@ -242,7 +249,7 @@ def replay(source, inputs, analysis, *, libraries=(), function=None, contract=No
                 return _unconfirmed("Native assertion location differs or is ambiguous", diagnostics, checked=True)
             if reason == "postcondition":
                 return {"status": "confirmed", "reason": "postcondition", "observed": False}
-            if _count_assertions_at(expected, line) != 1:
+            if not _unique_assertion(expected, line, pos.get("startOffset")):
                 return _unconfirmed("Native line does not uniquely identify the assertion", diagnostics, checked=True)
             return {"status": "confirmed", "reason": "assertion", "source": {"origin": str(expected), "line": line},
                     "diagnostics": [diagnostic]}

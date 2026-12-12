@@ -78,6 +78,22 @@ internal class IntervalCollections(private val facts: OrderFacts) {
         // Avoid relying on platform-specific out-of-range unsigned casts.
         if (span.lower < Int.MIN_VALUE || span.upper > Int.MAX_VALUE)
             throw IntervalRefinement("Index outside supported integer range")
+        val first = span.lower.toInt()
+        val last = span.upper.toInt()
+        fun numeric(v: Any?) = if (v is Number) v.toDouble().isFinite() else intervalBoundsOrNull(v) != null
+        if (value is List<*> && first >= 0 && last < value.size && last - first in 1..64 &&
+            (first..last).all { numeric(value[it]) }) {
+            // Enclose all possible numeric elements, including interior
+            // indices. Even equal endpoints need not denote the same value.
+            var low = Double.POSITIVE_INFINITY
+            var high = Double.NEGATIVE_INFINITY
+            for (i in first..last) {
+                val range = bounds(value[i])
+                low = minOf(low, range.lower)
+                high = maxOf(high, range.upper)
+            }
+            return RealInterval(low, high)
+        }
         return ValueOperations.apply("index", listOf(value, integer(key)))
     }
 

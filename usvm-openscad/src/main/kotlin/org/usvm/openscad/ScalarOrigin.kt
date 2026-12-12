@@ -8,6 +8,7 @@ import kotlin.math.ceil
  * range hint, this must survive interning as part of the value itself. */
 internal sealed interface ScalarOrigin {
     data class Doubled(val input: RealInput) : ScalarOrigin
+    data class Floor(val input: RealInput) : ScalarOrigin
     data class Square(val input: RealInput) : ScalarOrigin
     data class Quotient(val input: RealInput, val step: Double) : ScalarOrigin
     data class Ceiling(val quotient: Quotient) : ScalarOrigin

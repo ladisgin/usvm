@@ -44,10 +44,7 @@ internal class GeometryExecution(
     private val hybrid: Boolean = false,
     private val measure: (String, String) -> Boolean = { source, contract -> measureGeometry(source, contract, assets) },
 ) {
-    private data class Root(val site: String, val handle: Int, val continuous: Boolean, val conflict: Boolean = false) {
-        fun followedBy(other: Root?): Root =
-            if (other == null || conflict || (!other.conflict && site == other.site)) this else copy(conflict = true)
-    }
+    private data class Root(val site: String, val handle: Int, val continuous: Boolean)
 
     private data class Shape(val handle: Int, val continuous: Boolean, val root: Root? = null)
     private data class Node(
@@ -103,16 +100,16 @@ internal class GeometryExecution(
         it as? Shape ?: unsupportedGeometry("Expected a CSG child")
     }
 
-    private fun firstRoot(children: List<Shape>): Root? = children.fold(null as Root?) { first, child ->
-        first?.followedBy(child.root) ?: child.root
-    }
+    // OpenSCAD selects the first marked node in preorder. Traversal is
+    // independent of evaluation: later arguments and assertions still run.
+    private fun firstRoot(children: List<Shape>): Root? = children.firstNotNullOfOrNull { it.root }
 
     fun markRoot(operands: List<Any?>): List<Any> {
         val site = operands[0] as? String ?: unsupportedGeometry("Expected a root modifier site")
         val children = shapes(operands[1])
         if (children.isEmpty()) return emptyList()
         val shape = children.singleOrNull() ?: unsupportedGeometry("Root modifier requires one CSG node")
-        return listOf(shape.copy(root = Root(site, shape.handle, shape.continuous).followedBy(shape.root)))
+        return listOf(shape.copy(root = Root(site, shape.handle, shape.continuous)))
     }
 
     fun node(operands: List<Any?>, facts: OrderFacts? = null): List<Any> {
@@ -177,7 +174,6 @@ internal class GeometryExecution(
     private fun selectedRoots(value: Any?): List<Shape> {
         val children = shapes(value)
         val root = firstRoot(children)
-        if (root?.conflict == true) unsupportedGeometry("More than one Root Modifier (!)")
         return if (root == null) children else listOf(Shape(root.handle, root.continuous))
     }
 

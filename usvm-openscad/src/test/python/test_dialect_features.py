@@ -52,6 +52,67 @@ class DialectFeatures(unittest.TestCase):
         self.check("child(assert(false)0);\ncube();", "confirmed",
                    "--geometry", '{"kind":"nonempty","dimension":3}')
 
+    def random_sequence(self):
+        self.check("a=rands(0,1,1,42); b=rands(0,1,1); assert(b[0]==rands(0,1,2,42)[1]);")
+        self.check("a=rands(0,1,1,42); b=rands(0,1,1); assert(b[0]!=rands(0,1,2,42)[1]);", "confirmed")
+        self.check("""
+            n=len(rands(0,1,2,42));
+            a=rands(2,2,7);
+            b=rands(0,1,1);
+            c=rands(0,1,0,42);
+            d=rands(0,1,1);
+            expected=rands(0,1,3,42);
+            assert(n==2 && b[0]==expected[2] && d[0]==expected[0]);
+        """)
+        self.check("""
+            p=1;
+            a=p==1 ? rands(0,1,1,10) : rands(0,1,2,20);
+            b=rands(0,1,1);
+            expect=rands(0,1,3,p*10);
+            assert(b[0]==expect[p]);
+        """, "no_violation", "--inputs", '{"p":[1,2]}')
+
+    def test_legacy_sequence(self):
+        self.random_sequence()
+
+    def test_legacy_random_binding_order(self):
+        for source in (
+            "function f(x,y)=x; b=f(rands(0,1,1),rands(0,1,1));",
+            "f=function(x,y)x; b=f(rands(0,1,1),rands(0,1,1));",
+            "function f(x,y=rands(0,1,1))=x; b=f(rands(0,1,1));",
+            "f=function(x,y=rands(0,1,1))x; b=f(rands(0,1,1));",
+        ):
+            with self.subTest(source=source):
+                self.check("a=rands(0,1,0,42); " + source + " assert(b==rands(0,1,1,42));",
+                           "unsupported", "--inputs", "{}")
+
+    def test_legacy_skipped_draws(self):
+        self.check("""
+            a=rands(0,1,0,42);
+            p=min(false,rands(0,1,1,1)[0]);
+            q=max(1,"x",rands(0,1,1,2)[0]);
+            f=function(x)x;
+            c=f(1,rands(0,1,1,3));
+            b=rands(0,1,1);
+            assert(b==rands(0,1,1,42));
+        """)
+
+    def test_legacy_transform_arguments_do_not_reseed_on_discard(self):
+        for statement in (
+            "translate([0,0,0],rands(0,1,0,42)) cube();",
+            "translate(v=rands(0,1,2,42),v=[1,2]) cube();",
+        ):
+            with self.subTest(statement=statement):
+                self.check("a=rands(0,1,0,1); " + statement +
+                           " assert(rands(0,1,1)==rands(0,1,1,42));", "confirmed")
+        self.check("""
+            rotate(rands(0,1,1,1)[0],[0,0,rands(0,1,1,42)[0]])
+                let(b=rands(0,1,1)) assert(b[0]==rands(0,1,2,42)[1]);
+        """, "unsupported", "--inputs", "{}")
+
+    def test_legacy_extrema(self):
+        self.check("assert(max([false,-15,-12])==false && min([3,false,1])==1);")
+
     def test_legacy(self):
         self.duplicates()
         self.check("x=1; linear_extrude(height=2,$fn=8){ $fn=3; f=function() x+$fn; x=2; assert(f()==5); square(1); }",
@@ -112,6 +173,14 @@ class DialectFeatures(unittest.TestCase):
     def modern(self, standard, key):
         self.exe = os.environ[key]
         self.options = ["--standard", standard, "--openscad", self.exe]
+        self.random_sequence()
+        self.check("cube(size=assert(false) 1,size=2); assert(true);", "confirmed")
+        self.check("cube(1,false,assert(false) 0); assert(true);", "confirmed")
+        self.check("assert(is_undef(max([false,-15,-12])) && is_undef(min([3,false,1])));")
+        self.check("assert(is_undef(max([[1]])) && min([3,-2,1])==-2);")
+        self.check("assert(!is_undef(max([false,-15,-12])));", "confirmed")
+        self.check("x=1; assert(is_undef(min([x,false])));", "no_violation",
+                   "--inputs", '{"x":{"real":[1,2]}}', "--trig-mode", "interval")
         self.duplicates()
         self.check("""
             fs=[for(i=0;i<3;i=i+1) function()i];

@@ -15,8 +15,33 @@ internal fun randomLength(args: List<Any?>, dev: Boolean): Double? {
     return requested.toInt().toDouble()
 }
 
+// A diagram leaf holds an immutable position, never a shared mutable generator.
+// A new seed resets the sequence even when the returned vector is empty.
+internal data class RandomPosition(val seed: Double, val draws: Long = 0)
+internal data class RandomResult(val value: Any?, val next: RandomPosition?)
+
+internal fun randomCall(
+    args: List<Any?>, dev: Boolean, lengthOnly: Boolean, previous: RandomPosition?,
+): RandomResult {
+    val count = randomLength(args, dev) ?: return RandomResult(null, previous)
+    val start = if (args.size == 4) RandomPosition((args[3] as Number).toDouble()) else previous
+    val lo = (args[0] as Number).toDouble()
+    val hi = (args[1] as Number).toDouble()
+    val value = if (lengthOnly) count else scadRandom(args, dev, start)
+    // For a non-finite distribution the native bounds may be replaced.
+    // Never infer the new position from those inputs.
+    val next = when {
+        !lo.isFinite() || !hi.isFinite() -> null
+        lo == hi || count == 0.0 -> start
+        else -> start?.copy(draws = start.draws + count.toLong())
+    }
+    return RandomResult(value, next)
+}
+
 /** The rands builtin reads argument values in call-site order, even when named. */
-internal fun scadRandom(args: List<Any?>, dev: Boolean = false): List<Double>? {
+internal fun scadRandom(
+    args: List<Any?>, dev: Boolean = false, position: RandomPosition? = null,
+): List<Double>? {
     val size = randomLength(args, dev)?.toInt() ?: return null
     val values = args.map { (it as Number).toDouble() }
     if (values.any { !it.isFinite() }) throw UnsupportedOperationException("rands requires finite arguments")
@@ -26,10 +51,18 @@ internal fun scadRandom(args: List<Any?>, dev: Boolean = false): List<Double>? {
     val upper = if (reversed) values[0] else values[1]
     if (size > 100_000) throw UnsupportedOperationException("rands exceeds 100000 elements")
     if (size == 0 || lower == upper) return List(size) { lower }
-    val seed = values.getOrNull(3) ?: throw UnsupportedOperationException("rands requires an explicit seed")
+    val seed = values.getOrNull(3) ?: position?.seed
+        ?: throw UnsupportedOperationException("rands requires an explicit seed")
+    if (!seed.isFinite()) throw UnsupportedOperationException("rands requires a finite seed")
+    val skip = if (args.size == 4) 0L else position?.draws ?: 0L
+    if (skip > 100_000) throw UnsupportedOperationException("rands replay exceeds 100000 prior draws")
     val width = upper - lower
     if (!width.isFinite()) throw UnsupportedOperationException("rands range spans more than binary64 can represent")
     val generator = MersenneTwister(seedHash(seed))
+    repeat(skip.toInt()) {
+        generator.nextWord()
+        generator.nextWord()
+    }
     return List(size) {
         // generate_canonical<double,53> consumes two 32-bit words, least significant first.
         val lowWord = generator.nextWord().toDouble()

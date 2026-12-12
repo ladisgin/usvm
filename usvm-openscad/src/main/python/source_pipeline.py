@@ -98,7 +98,7 @@ def slider_domains(source):
     from openscad_parser.tokens_2021 import modern
     from peg_machine import declarations, is_identifier, read_source
 
-    text = read_source(source)
+    text = read_source(source, allow_invalid_strings=True)
     domains = {}
     if "//" not in text:
         return domains

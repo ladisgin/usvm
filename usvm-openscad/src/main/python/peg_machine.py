@@ -64,7 +64,10 @@ def lit(value):
     return ["lit", value]
 
 
-def read_source(path, snapshot=None):
+_BAD_BYTE = re.compile(r"[\udc80-\udcff]")
+
+
+def read_source(path, snapshot=None, *, allow_invalid_strings=False):
     # OpenSCAD keeps a literal CR inside a quoted string and drops LF.
     # Universal newline translation would change the program before parsing.
     raw = path.read_bytes()
@@ -76,11 +79,77 @@ def read_source(path, snapshot=None):
         # Both native lexers accept a standalone Latin-1 NBSP as whitespace.
         # Do not silently repair malformed strings or transparently recode files.
         text = raw.decode("utf-8", errors="surrogateescape")
-        if re.search(r"[\udc80-\udc9f\udca1-\udcff]", text):
-            raise
-        if any(token[0].startswith('"') and "\udca0" in token[0] for token in token_pattern().finditer(text)):
-            raise
-        return text.replace("\udca0", "\u00a0")
+        tokens = []
+        for match in token_pattern().finditer(text):
+            token = match[0]
+            if token.startswith('"') and _BAD_BYTE.search(token):
+                # Keep every byte for position tracking and the ord-only
+                # check after lexical names have been resolved.
+                if not allow_invalid_strings or not token.endswith('"') or re.search(r'[\\\n\r\x00]', token):
+                    raise
+            else:
+                token = token.replace("\udca0", "\u00a0")
+                if _BAD_BYTE.search(token):
+                    raise
+            tokens.append(token)
+        return "".join(tokens)
+
+
+def _ord_characters(text):
+    """Split an invalid literal as g_utf8_next_char does during SCAD iteration."""
+    raw = text.encode("utf-8", "surrogateescape")
+    result = []
+    offset = 0
+    while offset < len(raw):
+        lead = raw[offset]
+        width = 1 if lead < 0xc0 or lead >= 0xfe else 8 - (lead ^ 255).bit_length()
+        end = offset + width
+        if end > len(raw):
+            raise ValueError("Truncated UTF-8 sequence in string iterator")
+        try:
+            result.append(raw[offset:end].decode("utf-8"))
+        except UnicodeDecodeError:
+            # ord() returns undef for both a malformed group and undef.
+            result.append(None)
+        offset = end
+    return result
+
+
+def _lower_invalid_strings(program):
+    # Native ord validates the entire byte string. An invalid literal can
+    # stand for undef only if every consumer is that resolved builtin.
+    invalid_globals = set()
+    other_reads = set()
+    replacements = {}
+    pending = [(program, [])]
+    while pending:
+        node, parent = pending.pop()
+        if isinstance(node, dict):
+            pending.extend((item, []) for item in node.values())
+        elif isinstance(node, (list, tuple)) and node:
+            if len(node) == 2 and node[0] == "var" and isinstance(node[1], str) and parent[:2] != ["op", "ord"]:
+                other_reads.add(node[1])
+            if len(node) == 2 and node[0] == "lit" and isinstance(node[1], str) and _BAD_BYTE.search(node[1]):
+                if (len(parent) == 4 and parent[0] == "for" and parent[2] is node
+                        and parent[3] == ["vec", ["op", "ord", ["var", parent[1]]]]):
+                    value = _ord_characters(node[1])
+                elif parent[:2] == ["op", "ord"]:
+                    value = None
+                elif len(parent) == 2 and isinstance(parent[0], str) and parent[0].startswith("$#global:"):
+                    invalid_globals.add(parent[0])
+                    value = None
+                else:
+                    raise ValueError("Invalid UTF-8 string outside ord()")
+                if replacements.setdefault(id(node), (node, value))[1] != value:
+                    raise ValueError("Invalid UTF-8 string with conflicting uses")
+            else:
+                pending.extend((item, node) for item in node)
+        elif isinstance(node, str) and _BAD_BYTE.search(node):
+            raise ValueError("Invalid UTF-8 outside an ord() operand")
+    if invalid_globals & other_reads:
+        raise ValueError("Invalid UTF-8 global used outside ord()")
+    for node, value in replacements.values():
+        node[1] = value
 
 
 def string_value(raw):
@@ -117,6 +186,9 @@ def pure_value(expr):
     """The unused result of these operations cannot conceal a call or a check."""
     if expr[0] in ("lit", "var"):
         return True
+    # Even a discarded seed or a length-only observation advances rands.
+    if expr[0] == "op" and expr[1] in ("rands", "rands_dev", "rands_length", "rands_dev_length"):
+        return False
     # A conditional is independent of special bindings only when its
     # condition and BOTH branches are safe, including the untaken one.
     return expr[0] in ("op", "vec", "if") and all(
@@ -763,6 +835,15 @@ class Compiler:
             # Only fold a resolved builtin call. Evaluate each original actual
             # once; no random draw can change the type or length of this vector.
             inner = args[0][1]
+            # len([for (i = range) i]): count the original range once.
+            # Other bodies can filter, flatten, call functions or assert.
+            if name == "len" and len(inner) == 3 and inner[:2] == ["op", "concat"]:
+                group = inner[2]
+                if len(group) == 3 and group[:2] == ["op", "flatten1"]:
+                    loop = group[2]
+                    if (loop[0] == "for" and loop[2][:2] == ["op", "range"]
+                            and loop[3] == ["vec", ["var", loop[1]]]):
+                        return ["op", "range_length", loop[2]]
             if inner[0] == "op" and inner[1] in ("rands", "rands_dev"):
                 length = ["op", inner[1] + "_length", *inner[2:]]
                 if name == "len":
@@ -995,7 +1076,8 @@ def library_paths(source, libraries=()):
 
 
 class SourceProject:
-    def __init__(self, source, libraries, *, diagnose_use_errors=False, snapshot=None, deadline=None, validator=None):
+    def __init__(self, source, libraries, *, diagnose_use_errors=False, snapshot=None, deadline=None, validator=None,
+                 allow_invalid_strings=False):
         self.snapshot = snapshot
         self.root = Path(source).resolve()
         self.search = library_paths(self.root, libraries)
@@ -1005,6 +1087,8 @@ class SourceProject:
         self.parsed = {}
         self.parsers = {}
         self.fragments = set()
+        self.allow_invalid_strings = allow_invalid_strings
+        self.invalid_strings = False
         self.diagnose_use_errors = diagnose_use_errors
         self.missing_use = None
         entry = self.scope(self.root)
@@ -1043,7 +1127,9 @@ class SourceProject:
             chain = " -> ".join(map(str, (*ancestors, path)))
             raise ValueError(f"Cyclic OpenSCAD include: {chain}")
         if path not in self.files:
-            text = read_source(path, self.snapshot)
+            text = read_source(path, self.snapshot, allow_invalid_strings=self.allow_invalid_strings)
+            if _BAD_BYTE.search(text):
+                self.invalid_strings = True
             self.files[path] = list(declarations(text, str(path), statements=True, fragments=self.fragments))
         for kind, name, span in self.files[path]:
             if kind in ("include", "use"):
@@ -1235,6 +1321,7 @@ class SourceMachine:
         self.pending_lambdas = {}
         self.tail_keys = {}
         self.order_guards = []
+        self.has_random = False
         self.extrusion_orders = {}
         self.has_variable_tail_default = False
         self.expressions = []
@@ -1346,7 +1433,9 @@ class SourceMachine:
         return ["expr_ref", index]
 
     def asset_content(self, origin, filename):
-        # Resolve with respect to the declaring SCAD file, including declarations brought in by use/include.
+        if _BAD_BYTE.search(os.fspath(filename)):
+            raise ValueError("Invalid UTF-8 in asset filename")
+        # Each caller supplies the source file that anchors this kind of asset.
         self.project.finish_validation()
         directory = Path(origin).parent
         path = (directory / filename).resolve(strict=True)
@@ -1684,6 +1773,8 @@ class SourceCompiler(Compiler):
         target = self.scope.resolve("function", name)
         if target is not None:
             return self.machine.call(self.scope, target, "function", name, args)
+        if name == "rands":
+            self.machine.has_random = True
         if name in ("dxf_dim", "dxf_cross") or (modern_standard() and name in ("fontmetrics", "textmetrics")):
             args = list(args)
             if name.startswith("dxf_"):
@@ -2137,8 +2228,8 @@ class SourceCompiler(Compiler):
         if module == "linear_extrude":
             # Its positional aliases and evaluation order are resolved together.
             return args
-        if not self.machine.observe_echo and module not in self.PRIMITIVES:
-            return args
+        # Skipped arguments must not advance the random stream, even when
+        # only assertions are observed. Keep the same binding rules for groups.
         bound = []
         positional = 0
         positions = {}
@@ -2233,9 +2324,27 @@ class SourceCompiler(Compiler):
             bound[canonical] = bound.pop(alias)
         return list(bound.items())
 
+    def geometry_asset(self, n, origin, name, value):
+        # Keep the conditional in the IR. Only the selected branch may raise
+        # an asset error, and no run-time value can name an arbitrary host file.
+        if value[0] == "if":
+            return ["if", value[1], *(self.geometry_asset(n, origin, name, v) for v in value[2:])]
+        if value[0] != "lit" or not isinstance(value[1], str):
+            return self.fail(n, "Symbolic geometry requires a constant filename on each branch")
+        filename = value[1]
+        if n.name.name.startswith("import_") and Path(filename).suffix.lower() != "." + n.name.name[7:]:
+            return self.fail(n, "File extension does not match legacy import format")
+        try:
+            return lit(self.machine.snapshot_asset(origin, filename, name))
+        except (OSError, ValueError, RuntimeError) as error:
+            return self.fail(n, f"Cannot load {name} asset: {error}")
+
     def geometry_builtin(self, n, env, name):
         # Primitive children are warned about and skipped by all three CLIs.
         args = self.builtin_arguments(n, env, name)
+        # In 2021 an include shares its translation unit's directory. A use
+        # starts a new unit. Modern geometry uses the declaring file instead.
+        origin = self.span.origin if modern_standard() else self.scope.path
         legacy_linear = not modern_standard() and name == "linear_extrude"
         if legacy_linear and any(k is None for k, _ in args) and any(k == "file" for k, _ in args):
             return self.fail(n, "Conflicting legacy extrusion file arguments")
@@ -2250,7 +2359,7 @@ class SourceCompiler(Compiler):
                     # A missing file can re-enable children. Require the snapshot
                     # even when only child assertions or echo events are observed.
                     try:
-                        key = self.machine.snapshot_asset(self.span.origin, value[1], "import")
+                        key = self.machine.snapshot_asset(origin, value[1], "import")
                     except (OSError, ValueError, RuntimeError) as error:
                         return self.fail(n, f"Cannot load DXF profile: {error}")
                     args[index] = [label, lit(key)]
@@ -2258,7 +2367,7 @@ class SourceCompiler(Compiler):
                 elif label == "file" or name == "rotate_extrude":
                     return self.fail(n, "Expected a literal DXF filename")
         if name in ("import", "surface"):
-            # Only a statically selected file can be captured in the portable IR.
+            # Capture a finite set of assets at compile time.
             if name == "import" and os.environ.get("USVM_OPENSCAD_STANDARD") != "2026-dev":
                 aliases = {"filename": "file", "layername": "layer"}
                 args = [(aliases.get(k, k), v) for k, v in args]
@@ -2269,28 +2378,24 @@ class SourceCompiler(Compiler):
                 return self.fail(n, "Expected a constant asset and supported named arguments")
             i, = files
             value = args[i][1]
-            if value[0] != "lit" or not isinstance(value[1], str):
-                return self.fail(n, "Symbolic geometry requires a constant filename")
-            if modern_standard() and name == "import":
+            if name == "import":
+                # Pass these names to the native importer. For instance,
+                # 2021 centers SVG paths, but ignores center for STL and
+                # imports the entire SVG even when id is present.
                 optional.update(("id", "center"))
-            elif name == "import" and Path(value[1]).suffix.lower() == ".svg":
-                # OpenSCAD 2021.01 centers the imported paths by their bounds.
+                if os.environ.get("USVM_OPENSCAD_STANDARD") == "2026-dev":
+                    optional.add("layername")
+            if name == "import" and not modern_standard():
                 # builtin_arguments collapses duplicate legacy names. Replaying
                 # that call would silently lose the diagnostic on the source.
                 labels = [a.name.name for a in n.arguments if hasattr(a, "name")]
                 positional = len(n.arguments) - len(labels)
-                if "center" in labels and (len(set(labels)) != len(labels) or positional != int(args[i][0] is None)):
-                    return self.fail(n, "Ambiguous SVG import arguments")
-                optional.add("center")
+                if ({"center", "id"}.intersection(labels)
+                        and (len(set(labels)) != len(labels) or positional != int(args[i][0] is None))):
+                    return self.fail(n, "Ambiguous import arguments")
             if any(j != i and label not in optional for j, (label, _) in enumerate(args)):
                 return self.fail(n, "Expected a constant asset and supported named arguments")
-            if n.name.name.startswith("import_") and Path(value[1]).suffix.lower() != "." + n.name.name[7:]:
-                return self.fail(n, "File extension does not match legacy import format")
-            try:
-                asset = self.machine.snapshot_asset(self.span.origin, value[1], name)
-            except (OSError, ValueError, RuntimeError) as error:
-                return self.fail(n, f"Cannot load {name} asset: {error}")
-            args[i] = ["file", lit(asset)]
+            args[i] = ["file", self.geometry_asset(n, origin, name, value)]
         special = [label for label, _ in args if label and label.startswith("$")]
         if not modern_standard() and len(set(special)) != len(special):
             return self.fail(n, "Repeated special argument to " + name)
@@ -2300,6 +2405,10 @@ class SourceCompiler(Compiler):
             temps = [[self.fresh("actual"), expr] for _, expr in args]
             bindings.extend(temps)
             for (label, _), (key, _) in zip(args, temps):
+                if name == "import" and label == "layername":
+                    # The development build evaluates but ignores this
+                    # removed alias. RC1 already normalized it to "layer".
+                    continue
                 target = bindings if label in special else refs
                 target.append([label, ["var", key]])
             if name in ("linear_extrude", "rotate_extrude"):
@@ -2400,7 +2509,7 @@ class SourceCompiler(Compiler):
                 if name in ("import_stl", "import_dxf", "import_off"):
                     if self.machine.geometry:
                         return self.geometry_builtin(n, env, "import")
-                    return self.evaluate_args(n.arguments, env, lit([]))
+                    name = "import"
                 if name in ("dxf_linear_extrude", "dxf_rotate_extrude"):
                     return self.geometry_builtin(n, env, name[4:])
                 if name == "linear_extrude" or name == "rotate_extrude" and any(
@@ -2441,7 +2550,7 @@ class SourceCompiler(Compiler):
                 if (name == "offset" and len(n.arguments) <= 2
                         and len(specials) == 1 and specials[0] in self.FRAGMENT_VARIABLES):
                     return self.geometry_builtin(n, env, name)
-                args = self.builtin_arguments(n, env)
+                args = self.builtin_arguments(n, env, name)
                 slots = [[self.fresh("arg"), expr] for _, expr in args]
                 if name in self.PRIMITIVES:
                     return ["let", slots, lit([])] if slots else lit([])
@@ -2482,10 +2591,13 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
     # declarations. Preserve native failures even if lowering also failed.
     with ThreadPoolExecutor(max_workers=1) as validator:
         project = SourceProject(source, libraries, diagnose_use_errors=diagnose_use_errors, snapshot=snapshot,
-                                validator=validator)
+                                validator=validator, allow_invalid_strings=True)
         try:
-            return _lower_project(project, source, domains, function, module, contract, geometry,
-                                  observe_echo, inspect_faces, inspect_complexity, ideal_z, build_csg, preset_keys)
+            program = _lower_project(project, source, domains, function, module, contract, geometry,
+                                     observe_echo, inspect_faces, inspect_complexity, ideal_z, build_csg, preset_keys)
+            if project.invalid_strings:
+                _lower_invalid_strings(program)
+            return program
         finally:
             project.finish_validation()
 
@@ -2541,8 +2653,8 @@ def _lower_project(project, source, domains, function, module, contract, geometr
     config = [["$#moduleStack", lit([])], *[[key, lit(value)] for key, value in defaults.items()]]
     program = {"inputs": domains, "functions": machine.definitions(), "goal": ["let", config, goal]}
     # Only after lowering all reachable functions do we know whether argument
-    # order can be observed through a default cache in another function.
-    if not observe_echo and not machine.has_variable_tail_default:
+    # order can be observed through a default cache or the random stream.
+    if not observe_echo and not machine.has_variable_tail_default and not machine.has_random:
         for guard in machine.order_guards:
             guard[:] = guard[2]
     if project.syntax_errors or project.missing_use:

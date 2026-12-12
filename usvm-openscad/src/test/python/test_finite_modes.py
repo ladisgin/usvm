@@ -39,6 +39,13 @@ class FiniteModesTest(unittest.TestCase):
         self.assertEqual({"x": 0}, result["analysis"]["inputs"])
         self.assertEqual("unconfirmed", result["replay"]["status"])
 
+    def test_only_failing_site_on_line(self):
+        code, result = self.analyze("x=1; assert(true); assert(x<2); assert(/*always*/true);")
+        self.assertEqual((1, "confirmed"), (code, result["status"]), result)
+        self.assertEqual({"x": 2}, result["analysis"]["inputs"])
+        code, result = self.analyze("x=1; assert(true && x<2); assert(x>0);")
+        self.assertEqual((3, "unconfirmed"), (code, result["status"]), result)
+
     def test_modes_reject_echo_observation(self):
         for flag in ("--merge-literal-if", "--small-branch-first"):
             code, result = self.analyze("x=1; echo(x);", flag, "--observe-echo")

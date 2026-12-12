@@ -626,8 +626,8 @@ cube(4);
         self.model.write_text("include <part.scad>\ninclude <part.scad>\n")
         (self.work / "part.scad").write_text("!cube(2);")
         query = {"kind": "nonempty", "dimension": 3}
-        self.analyze(3, "unsupported", query)
-        self.analyze(3, "inconclusive", query, "--geometry-engine", "native")
+        self.analyze(0, "no_violation", query)
+        self.analyze(0, "no_violation", query, "--geometry-engine", "native")
         self.model.write_text("!cube(2); assert(false);")
         self.assertEqual("assertion", self.analyze(1, "confirmed", query)["replay"]["reason"])
 
@@ -671,12 +671,13 @@ cube(4);
                 self.assertEqual(default[side], observation[side])
         self.model.write_text('import("shift.svg",center=false,center=true);')
         report = self.analyze(3, "unsupported", centered, "--inputs", "{}")
-        self.assertIn("Ambiguous SVG import arguments", report["analysis"]["reason"])
-        for source in ('import("shift.svg", id="unavailable");', 'import("missing.stl", center=true);',
-                       'import_dxf("missing.dxf", center=true);'):
+        self.assertIn("Ambiguous import arguments", report["analysis"]["reason"])
+        self.model.write_text('linear_extrude(1) import("shift.svg", id="unavailable");')
+        self.analyze(0, "no_violation", default, "--inputs", "{}")
+        for source in ('import("missing.stl", center=true);', 'import_dxf("missing.dxf", center=true);'):
             self.model.write_text(source)
             report = self.analyze(3, "unsupported", centered, "--inputs", "{}")
-            self.assertIn("supported named arguments", report["analysis"]["reason"])
+            self.assertIn("Cannot load import asset", report["analysis"]["reason"])
 
     def test_native_import_keeps_model_directory(self):
         (self.work / "footprint.svg").write_text(

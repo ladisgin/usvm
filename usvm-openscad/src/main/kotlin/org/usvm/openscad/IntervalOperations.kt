@@ -271,6 +271,9 @@ private fun intervalOperation(
         }
         "min", "max" -> {
             val operands = (args.singleOrNull() as? List<*>) ?: args
+            if (ValueOperations.numericExtrema && operands.any { it !is Number && intervalBoundsOrNull(it) == null }) {
+                return null
+            }
             val ranges = operands.map { intervalNumber(it, facts) }
             fun envelope() = if (op == "min") RealInterval(ranges.minOf { it.lower }, ranges.minOf { it.upper })
                 else RealInterval(ranges.maxOf { it.lower }, ranges.maxOf { it.upper })
@@ -314,9 +317,15 @@ private fun intervalOperation(
             "+" -> repeatedInput()?.let { ScalarOrigin.Doubled(it) }
             "/" -> if (second is Number && second.toDouble() > 0.0)
                 left.input?.let { ScalarOrigin.Quotient(it, second.toDouble()) } else null
-            "*" -> (left.origin as? ScalarOrigin.Ceiling)?.quotient?.takeIf {
-                second is Number && second.toDouble() == it.step
-            }?.let { ScalarOrigin.Multiple(it) }
+            "*" -> when {
+                second is Number && second.toDouble() == 2.0 && left.input != null ->
+                    ScalarOrigin.Doubled(left.input)
+                first is Number && first.toDouble() == 2.0 && right.input != null ->
+                    ScalarOrigin.Doubled(right.input)
+                else -> (left.origin as? ScalarOrigin.Ceiling)?.quotient?.takeIf {
+                    second is Number && second.toDouble() == it.step
+                }?.let { ScalarOrigin.Multiple(it) }
+            }
             else -> null
         }
         return if (origin == null) result else result.copy(origin = origin)
@@ -333,6 +342,8 @@ private fun intervalOperation(
                     if (unroundedProduct || operand.lower <= 0.0 || result.lower == 0.0 || result.lower == result.upper) result
                     else ScalarOrigin.Square(requireNotNull(repeatedInput())).enclose(result)
                 }
+                first is AffineValue && second is Number && second.toDouble() == 1.0 -> first
+                second is AffineValue && first is Number && first.toDouble() == 1.0 -> second
                 first is AffineValue && second is Number && second.toDouble() == -1.0 -> first.negated()
                 second is AffineValue && first is Number && first.toDouble() == -1.0 -> second.negated()
                 !unroundedProduct && second is Number && intervalBoundsOrNull(first) != null ->
@@ -343,8 +354,8 @@ private fun intervalOperation(
             }
             "/" -> when {
                 repeatedInput()?.let(facts::excludesZero) == true -> 1.0
-                // A finite sum x+x doubles the exponent exactly, including
-                // subnormal inputs. The original addition checked overflow.
+                // x+x and 2*x double exactly, including subnormal inputs.
+                // The original operation already checked for overflow.
                 first is AffineValue && first.origin is ScalarOrigin.Doubled &&
                         second is Number && second.toDouble() == 2.0 ->
                     first.origin.input.let { AffineValue.input(it.name, it.domain) }
@@ -361,6 +372,12 @@ private fun intervalOperation(
                 val left = AffineValue.of(first)
                 val right = AffineValue.of(second)
                 if (left != null && right != null) {
+                    if (left.origin is ScalarOrigin.Floor && left.origin.input == right.input) {
+                        if (op == "<=" || op == ">") return op == "<="
+                    }
+                    if (right.origin is ScalarOrigin.Floor && right.origin.input == left.input) {
+                        if (op == ">=" || op == "<") return op == ">="
+                    }
                     val multiple = when (op) {
                         ">=", "<" -> (left.origin as? ScalarOrigin.Multiple)?.takeIf { it.quotient.input == right.input }
                         "<=", ">" -> (right.origin as? ScalarOrigin.Multiple)?.takeIf { it.quotient.input == left.input }
@@ -451,11 +468,19 @@ private fun intervalOperation(
             "floor", "ceil", "round", "sign" -> {
                 val v = a()
                 val lo = ValueOperations.apply(op, listOf(v.lower)) as Double
-                val hi = ValueOperations.apply(op, listOf(v.upper)) as Double
+                // OrderFacts keeps endpoints closed. A strict upper bound
+                // excludes the integer at a floor discontinuity. Only a
+                // direct binary64 input can use this predecessor rule.
+                val excludeUpper = op == "floor" && first is AffineValue && first.input != null &&
+                    v.lower < v.upper && facts.compare("<", first, v.upper, split = false) == true
+                val upper = if (excludeUpper) Math.nextDown(v.upper) else v.upper
+                val hi = ValueOperations.apply(op, listOf(upper)) as Double
                 // A fixed integer can participate directly in loop bounds and
                 // facet counts. A strictly one-sided argument also fixes the sign of a zero result.
                 if (lo == hi && (lo != 0.0 || v.lower > 0.0 || v.upper < 0.0)) return lo
                 val range = RealInterval(lo, hi)
+                if (op == "floor" && first is AffineValue && first.input != null)
+                    return ScalarOrigin.Floor(first.input).enclose(range)
                 if (op == "ceil" && first is AffineValue && first.origin is ScalarOrigin.Quotient)
                     ScalarOrigin.Ceiling(first.origin).enclose(range)
                 else range

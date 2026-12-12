@@ -100,9 +100,27 @@ class _WrongDimension(ValueError):
 _MODERN_GEOMETRY_WARNING = re.compile(
     r'WARNING: (?:(?:Specified both "(?:height" and "h|angle" and "a)"'
     r'|Ignoring "delta" argument as "r" is defined too\.'
+    r'|Ignoring radius argument "r" as diameter "d" is defined too\.'
     r'|sphere\(style="[^"\r\n]*"\) is not "orig" or "octa", using "orig") in file .+, line [0-9]+'
     r'|text: "size" ignored when "em" is set)'
 )
+
+# In 2021 the DXF extruder uses unit scale for undef. The two modern builds
+# use different spellings for ignored arguments. In dev an invalid scalar
+# component of a two-element translation yields the identity transform.
+_COMPONENT = r'(?:undef|false|true|"[^"\r\n]*"|-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)'
+_PROFILE_WARNINGS = {
+    "2021.01": re.compile(r'WARNING: (?:variable [a-zA-Z_][a-zA-Z_0-9]* not specified as parameter'
+                          r"|Ignoring radius variable 'r' as diameter 'd' is defined too\."
+                          r'|linear_extrude\(\.\.\., scale=undef\) could not be converted)'
+                          r' in file .+, line [0-9]+'),
+    "2026.11-RC1": re.compile(r'WARNING: variable "[a-zA-Z_][a-zA-Z_0-9]*" not specified as parameter'
+                              r' in file .+, line [0-9]+'),
+    "2026-dev": re.compile(r'WARNING: (?:unexpected argument "[a-zA-Z_][a-zA-Z_0-9]*"'
+                           rf'|Unable to convert translate\(\[{_COMPONENT}, {_COMPONENT}\]\)'
+                           r' parameter to a vec3 or vec2 of numbers)'
+                           r' in file .+, line [0-9]+'),
+}
 
 
 def _render(source, output, *, env, deadline, definitions=(), preset_args=(), fmt=None, nef=False, csg_warnings=None):
@@ -127,6 +145,8 @@ def _render(source, output, *, env, deadline, definitions=(), preset_args=(), fm
     # 2021.01 also returns success after evaluation and CGAL errors. Only
     # permit diagnostics with known evaluation semantics. An unlisted named
     # argument is handled by OpenSCAD itself on both the CSG and source replay.
+    standard = env.get("USVM_OPENSCAD_STANDARD", "2021.01")
+    profile_warning = _PROFILE_WARNINGS.get(standard)
     for line in log:
         if line.lstrip().startswith("Status:") and line.split(":", 1)[1].strip() != "NoError":
             raise ValueError(line[:1500])
@@ -136,13 +156,14 @@ def _render(source, output, *, env, deadline, definitions=(), preset_args=(), fm
             csg_warnings.add(line)
             if re.fullmatch(r"WARNING: ord\(\) argument undef is not of type string in file .+, line \d+", line):
                 continue
-        if (env.get("USVM_OPENSCAD_STANDARD") in ("2026.11-RC1", "2026-dev") and
-                _MODERN_GEOMETRY_WARNING.fullmatch(line)):
+        if standard in ("2026.11-RC1", "2026-dev") and _MODERN_GEOMETRY_WARNING.fullmatch(line):
             continue
         if re.match(r"(?:ERROR:|WARNING:|EXPORT-(?:WARNING|ERROR):|CGAL (?:error|warning):|Can't open|Can't parse)", line, re.I):
             if line.startswith("WARNING:") and " was overwritten in file " in line:
                 continue
-            if re.fullmatch(r"WARNING: variable [a-zA-Z_][a-zA-Z_0-9]* not specified as parameter in file .+, line \d+", line):
+            if profile_warning and profile_warning.fullmatch(line):
+                continue
+            if re.fullmatch(r"WARNING: More than one Root Modifier \(!\) in file .+, line [0-9]+", line):
                 continue
             if line == "WARNING: Scaling a 2D object with 0 - removing object":
                 continue

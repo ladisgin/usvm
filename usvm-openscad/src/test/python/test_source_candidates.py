@@ -123,7 +123,8 @@ class RetryPipelineTest(unittest.TestCase):
                 self.assertEqual(order[0] == 2, "search" in result)
 
     def test_real_series_excludes_rejected_candidate_only_in_current_row(self):
-        self.model.write_text("p=0;\nassert(p!=0); assert(true);\nassert(p!=1);")
+        # Both assertions on line 2 must be possible failure sites for replay.
+        self.model.write_text("p=0;\nassert(p!=0); assert(p>=0);\nassert(p!=1);")
         for flags in ([], ["--reuse-ir", "--reuse-jvm"]):
             report, code = self.analyze("--series", '[{"p":[0,1]},{"p":[0,2]}]', "--assertion-coverage", *flags)
             first, second = report["results"]

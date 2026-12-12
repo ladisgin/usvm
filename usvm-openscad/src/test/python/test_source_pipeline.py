@@ -114,6 +114,30 @@ class InstalledPipelineTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "validation failed"):
             SourceProject(source, [])
 
+    def test_invalid_utf8_ord_and_iteration_are_checked_in_original_source(self):
+        source = self.root / "bytes.scad"
+        source.write_bytes(b's="\xff";assert(is_undef(ord(s)));\n'
+                           b'assert(is_undef(ord("A\xff")));\n'
+                           b'echo([for(c="A\xa4\xc4\xd6\xdc\xdfZ")ord(c)]);')
+        report = self.run_cli(0, "no_violation", "analyze", source, "--observe-echo")
+        self.assertEqual([65, None, None, None, 90], report["analysis"]["echoEvents"][0]["arguments"][0]["value"])
+        source.write_bytes(b's="\xff";assert(!is_undef(ord(s)));')
+        report = self.run_cli(1, "confirmed", "analyze", source)
+        self.assertEqual(6, report["analysis"]["source"]["startOffset"])
+        self.assertEqual(1, report["replay"]["source"]["line"])
+        self.run_cli(0, "no_violation", "analyze", source, "--inputs", '{"s":["ÿ"]}')
+
+    def test_invalid_utf8_cannot_escape_ordinal_use(self):
+        from peg_machine import compile_source
+        source = self.root / "bytes.scad"
+        for data in (b's="\xff";assert(is_undef(s));', b'echo("\xff");',
+                     b'assert(len("\xff")==1);', b'assert([for(c="\xff")c]==[]);',
+                     b'function ord(x)=x; assert(is_undef(ord("\xff")));'):
+            with self.subTest(source=data):
+                source.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, "Invalid UTF-8"):
+                    compile_source(source, {}, observe_echo=True)
+
     def test_fragment_includes_require_standalone_validation(self):
         from peg_machine import SourceProject
         source = self.write("root.scad", "include <fragment.scad> cube();")
