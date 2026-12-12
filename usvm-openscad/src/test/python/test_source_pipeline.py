@@ -1,5 +1,6 @@
 """End-to-end tests of the installed usvm-openscad application."""
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -842,6 +843,42 @@ function check(s) = let(x=rands(0,1,2,seed_value=s))
                                   "--trig-mode", "interval", "--trig-check", "dreal",
                                   "--inputs", '{"a":{"real":[-180,180]}}')
         self.assertEqual({"DELTA_SAT": 1}, report["analysis"]["theoryAnswers"])
+
+    def test_signed_zero_singletons_match_finite_angles(self):
+        source = self.write("zero.scad", "x=1; assert(atan2(x,-1)>0);")
+        for mode in ("interval", "taylor"):
+            for value, sign in (("-0.0", -1), ("0.0", 1), ("-0", -1)):
+                with self.subTest(mode=mode, value=value):
+                    inputs = '{"x":{"real":[' + value + ',' + value + ']}}'
+                    args = ("analyze", source, "--inputs", inputs, "--trig-mode", mode, "--interval-trace", "3")
+                    source.write_text(f"x=1; assert(atan2(x,-1)*{sign}>0);")
+                    self.run_cli(0, "no_violation", *args)
+                    source.write_text(f"x=1; assert(atan2(x,-1)*{sign}<0);")
+                    result = self.run_cli(1, "confirmed", *args)
+                    analysis = result["analysis"]
+                    box = analysis["intervalTrace"][0]
+                    self.assertEqual("box", box["kind"])
+                    self.assertEqual([0, 0], box["inputs"]["x"])
+                    for x in (*box["inputs"]["x"], *result["continuousInputs"]["x"], analysis["inputs"]["x"],
+                              analysis["intervalTrace"][-1]["inputs"]["x"]):
+                        self.assertEqual(sign, math.copysign(1, x))
+        for ends in ("[-0.0,0.0]", "[0,-0]"):
+            self.run_cli(2, "error", "analyze", source, "--trig-mode", "interval",
+                         "--inputs", '{"x":{"real":' + ends + '}}')
+
+    def test_negative_zero_in_mixed_and_finite_domains(self):
+        source = self.write("mixed.scad", "x=1; y=1; i=3; assert(atan2(y,-1)>0 || i==0 || x!=0);")
+        finite = '"y":[-0],"i":{"min":-0,"max":1}'
+        for mode in ("point", "interval", "taylor"):
+            with self.subTest(mode=mode):
+                x = '[0]' if mode == "point" else '{"real":[-0,-0]}'
+                report = self.run_cli(1, "confirmed", "analyze", source, "--trig-mode", mode,
+                                      "--inputs", '{"x":' + x + ',' + finite + '}')
+                witness = report["analysis"]["inputs"]
+                self.assertEqual(1, witness["i"])
+                self.assertEqual(-1, math.copysign(1, witness["y"]))
+                self.assertIs(type(report["inputDomains"]["i"]["min"]), int)
+        self.run_cli(2, "error", "analyze", source, "--inputs", '{"i":{"min":-0.0,"max":1}}')
 
     def test_interval_domain_requires_opt_in_and_finite_ordered_ends(self):
         source = self.write("check.scad", "a=0; assert(sin(a)<=1);")

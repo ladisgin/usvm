@@ -81,7 +81,9 @@ def analysis_domains(specs, max_nodes, trig_mode):
             raise InputError(f"{name}: real expects two ordered finite binary64 endpoints")
         # Write a whole-valued double as its exact integer. A shortest exponential
         # spelling can denote a different mathematical integer to the IR reader.
-        continuous[name] = [int(x) if isinstance(x, float) and x.is_integer() else x for x in ends]
+        if ends[0] == ends[1] == 0 and math.copysign(1, ends[0]) != math.copysign(1, ends[1]):
+            raise InputError(f"{name}: a zero singleton must have matching endpoint signs")
+        continuous[name] = [int(x) if isinstance(x, float) and x != 0 and x.is_integer() else x for x in ends]
         # The source compiler needs the name for its formal/global bindings.
         # The interval machine replaces this single IR choice with the current box.
         choices[name] = [ends[0]]
@@ -230,9 +232,9 @@ def run_machine(program, timeout):
     return json.loads(stdout)
 
 
-def read_json_argument(value, *, check_real_bounds=False):
+def read_json_argument(value, *, trig_mode=None):
     text = Path(value[1:]).read_text(encoding="utf-8") if value.startswith("@") else value
-    if check_real_bounds:
+    if trig_mode in ("interval", "taylor"):
         # Inspect the original decimal spelling before the ordinary binary64 JSON decoder
         # erases underflow, the ordering of adjacent endpoints, or an integer precision loss.
         try:
@@ -255,7 +257,15 @@ def read_json_argument(value, *, check_real_bounds=False):
                     raise InputError(f"{name}: real endpoint out of binary64 range or inexact integer")
             if ends[0] < ends[1] and float(ends[0]) == float(ends[1]):
                 raise InputError(f"{name}: distinct real endpoints collapse to one binary64 value")
-    return json.loads(text, object_pairs_hook=distinct_keys)
+    result = json.loads(text, object_pairs_hook=distinct_keys)
+    if trig_mode and isinstance(result, dict) and "-0" in text:
+        # Preserve JSON -0 in value lists and real bounds. Integer range
+        # specifications retain their usual int types, including min=-0.
+        signed = json.loads(text, parse_int=lambda token: -0.0 if token == "-0" else int(token))
+        for name, spec in result.items():
+            if isinstance(spec, list) or (isinstance(spec, dict) and "real" in spec):
+                result[name] = signed[name]
+    return result
 
 
 class GeometryEntry:
@@ -336,7 +346,7 @@ def execute(args):
         specs = slider_domains(source) if mode == "model" else {}
         domain_source = "customizer" if specs else "defaults"
     else:
-        specs = read_json_argument(args.inputs, check_real_bounds=args.trig_mode != "point")
+        specs = read_json_argument(args.inputs, trig_mode=args.trig_mode)
         domain_source = "explicit"
     domains, continuous = analysis_domains(specs, args.max_nodes or 150_000, args.trig_mode)
     if args.taylor_terms is not None and (args.trig_mode != "taylor" or not 1 <= args.taylor_terms <= 12):

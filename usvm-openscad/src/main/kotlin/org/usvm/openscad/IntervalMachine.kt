@@ -29,8 +29,9 @@ internal fun analyzeIntervals(
             it.asBigDecimal
         }
         require(exact[0] <= exact[1]) { "Reversed real interval for $name" }
-        val endpoints = exact.map { decimal ->
-            val binary = decimal.toDouble()
+        val endpoints = exact.mapIndexed { index, decimal ->
+            // BigDecimal validates the spelling but has no representation for negative zero.
+            val binary = value.asJsonArray[index].asDouble
             require(binary.isFinite() && (binary != 0.0 || decimal.signum() == 0) &&
                     (decimal.stripTrailingZeros().scale() > 0 || BigDecimal(binary).compareTo(decimal) == 0)) {
                 "Real endpoint out of binary64 range or inexact integer for $name"
@@ -39,6 +40,10 @@ internal fun analyzeIntervals(
         }
         require(exact[0].compareTo(exact[1]) == 0 || endpoints[0] < endpoints[1]) {
             "Distinct real endpoints collapse to one binary64 value for $name"
+        }
+        require(endpoints[0] != 0.0 || endpoints[1] != 0.0 ||
+                endpoints[0].toRawBits() == endpoints[1].toRawBits()) {
+            "A zero singleton must have matching endpoint signs for $name"
         }
         name to RealInterval(endpoints[0], endpoints[1])
     }
@@ -67,7 +72,12 @@ internal fun analyzeIntervals(
     var points = 0L
     var unresolved: JsonObject? = null
 
-    fun evaluate(values: Map<String, Any>, intervalEvaluation: Boolean): JsonObject {
+    // Neither the affine abstraction nor midpoint arithmetic preserves signed
+    // zero. Only replace axes fixed at zero in the original input domain.
+    val fixedZeros = bounds.filterValues { it.lower == 0.0 && it.upper == 0.0 }.mapValues { it.value.lower }
+
+    fun evaluate(region: Map<String, Any>, intervalEvaluation: Boolean): JsonObject {
+        val values = if (ideal || fixedZeros.isEmpty()) region else region + fixedZeros
         if (steps >= maxSteps) throw IntervalStepLimit()
         if (intervalEvaluation) boxes++ else points++
         var idealZ: JsonObject? = null
@@ -82,7 +92,8 @@ internal fun analyzeIntervals(
         if (trace.size() < traceLimit) trace.add(JsonObject().apply {
             addProperty("kind", if (intervalEvaluation) "box" else "point")
             add("inputs", JsonObject().apply {
-                for ((name, value) in values) {
+                val traceInputs = if (intervalEvaluation) region else values
+                for ((name, value) in traceInputs) {
                     if (value is AffineValue) add(name, JsonArray().apply {
                         add(value.bounds.lower)
                         add(value.bounds.upper)
