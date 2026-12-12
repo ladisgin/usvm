@@ -21,12 +21,19 @@ internal class DecisionDiagrams(
     private val levels = axisOrder?.let { order ->
         IntArray(order.size).also { inverse -> order.forEachIndexed { level, input -> inverse[input] = level } }
     }
+    private val singleton = sizes.all { it == 1 }
     private sealed interface Node
-    private data class Leaf(val value: Any?) : Node
+    private class Leaf(val value: Any?, val hash: Int, var previous: Int = -1) : Node
     private data class Branch(val axis: Int, val children: List<Int>) : Node
 
     private val nodes = mutableListOf<Node>()
-    private val unique = HashMap<Node, Int>()
+    private val branches = HashMap<Branch, Int>()
+    // Each bucket is a stack of leaf handles in allocation order. Rewinding
+    // a frame pops its entries without re-hashing potentially large vectors.
+    private var buckets = IntArray(16) { -1 }
+    private var yes = -1
+    private var no = -1
+    private var undef = -1
     val nodeCount: Int get() = nodes.size
     var peakNodeCount = 0
         private set
@@ -41,14 +48,21 @@ internal class DecisionDiagrams(
         // Older values cannot refer to this frame. New lists may contain
         // closures at arbitrary depths, so fail closed on unknown payloads.
         if (result >= mark && !plainValue(leaf.value)) return result
-        check(sizes.all { it == 1 })
+        check(singleton)
         val previous = nodeCount
         while (nodeCount > mark) {
             val handle = nodes.lastIndex
-            counts.remove(handle)
-            check(unique.remove(nodes.removeAt(handle)) == handle)
+            val removed = nodes.removeAt(handle) as Leaf
+            val slot = removed.hash and buckets.lastIndex
+            check(buckets[slot] == handle)
+            buckets[slot] = removed.previous
         }
-        val restored = constant(leaf.value)
+        // Singleton cardinalities never populate counts. Invalidate the other
+        // handle caches before an escaping result reuses the first free slot.
+        if (yes >= mark) yes = -1
+        if (no >= mark) no = -1
+        if (undef >= mark) undef = -1
+        val restored = if (result < mark) result else constant(leaf.value)
         reclaimedNodes += previous - nodeCount
         return restored
     }
@@ -78,18 +92,54 @@ internal class DecisionDiagrams(
         require(maxNodes > 0) { "maxNodes must be positive" }
     }
 
-    private fun intern(node: Node): Int = unique.getOrPut(node) {
+    private fun append(node: Node): Int {
         if (nodeCount >= maxNodes) throw DiagramBudgetExceeded("Decision diagram exceeds $maxNodes nodes")
         nodes.add(node)
         peakNodeCount = maxOf(peakNodeCount, nodeCount)
-        nodes.lastIndex
+        return nodes.lastIndex
     }
 
-    fun constant(value: Any?): Int = intern(Leaf(value))
+    private fun link(handle: Int, leaf: Leaf) {
+        val slot = leaf.hash and buckets.lastIndex
+        leaf.previous = buckets[slot]
+        buckets[slot] = handle
+    }
+
+    fun constant(value: Any?): Int {
+        // Lazy creation preserves the original node budget and handle order.
+        if (value is Boolean) {
+            val handle = if (value) yes else no
+            if (handle >= 0) return handle
+        } else if (value == null && undef >= 0) return undef
+
+        val raw = value.hashCode()
+        val hash = raw xor (raw ushr 16)
+        var handle = buckets[hash and buckets.lastIndex]
+        while (handle >= 0) {
+            val leaf = nodes[handle] as Leaf
+            // Boxed equality distinguishes signed zeros and preserves identity
+            // for closures and objects, including inside aggregate values.
+            if (hash == leaf.hash && value == leaf.value) return handle
+            handle = leaf.previous
+        }
+        val added = Leaf(value, hash)
+        handle = append(added)
+        if (handle >= buckets.size && buckets.size < (1 shl 30)) {
+            buckets = IntArray(buckets.size * 2) { -1 }
+            for (i in 0 until handle) (nodes[i] as? Leaf)?.let { link(i, it) }
+        }
+        link(handle, added)
+        if (value is Boolean) {
+            if (value) yes = handle else no = handle
+        } else if (value == null) undef = handle
+        return handle
+    }
 
     private fun branch(axis: Int, edges: List<Int>): Int {
         val first = edges.first()
-        return if (edges.all { it == first }) first else intern(Branch(axis, edges))
+        if (edges.all { it == first }) return first
+        val node = Branch(axis, edges)
+        return branches.getOrPut(node) { append(node) }
     }
 
     fun variable(axis: Int, choices: List<Any?>): Int {
@@ -154,7 +204,14 @@ internal class DecisionDiagrams(
         val guardNode = nodes[path]
         if (guardNode is Leaf) {
             if (!ValueOperations.truth(guardNode.value)) return constant(outside)
-            if (args.all { nodes[it] is Leaf }) return constant(op(args.map { (nodes[it] as Leaf).value }))
+            if (singleton || args.all { nodes[it] is Leaf }) {
+                val values = when (args.size) {
+                    0 -> emptyList()
+                    1 -> listOf((nodes[args[0]] as Leaf).value)
+                    else -> args.map { (nodes[it] as Leaf).value }
+                }
+                return constant(op(values))
+            }
         }
         val memo = HashMap<List<Int>, Int>()
         val frames = ArrayDeque<Frame>()
@@ -231,7 +288,6 @@ internal class DecisionDiagrams(
 
     /** The first satisfying assignment in input order. Skipped axes can take any value. */
     fun witness(path: Int): IntArray? {
-        val no = unique[Leaf(false)]
         if (path == no) return null
         if (axisOrder != null && nodes[path] is Branch) return orderedWitness(path, axisOrder)
         val model = IntArray(sizes.size)
@@ -312,6 +368,11 @@ internal class DecisionDiagrams(
 
     /** Counts input assignments rather than leaves. Reduced diagrams may skip many axes. */
     fun cardinality(path: Int): BigInteger {
+        if (singleton) return when (path) {
+            yes -> BigInteger.ONE
+            no -> BigInteger.ZERO
+            else -> error("Expected a Boolean path")
+        }
         fun axisOf(handle: Int) = (nodes[handle] as? Branch)?.axis ?: sizes.size
 
         val pending = ArrayDeque<Int>().apply { addLast(path) }

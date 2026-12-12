@@ -16,6 +16,34 @@ dependencies {
     implementation(Libs.gson)
 }
 
+// On POSIX the source frontend only needs Python. Start the JVM lazily,
+// when the frontend actually has a machine query. Keep Gradle's symlink
+// resolution, Java options and classpath for the machine subcommands.
+tasks.startScripts {
+    doLast {
+        val file = unixScript
+        val script = file.readText()
+        val anchor = "\nCLASSPATH="
+        check(anchor in script) { "Unexpected Gradle launcher layout" }
+        val dispatch = """
+            if [ "${'$'}cygwin" = false ] && [ "${'$'}msys" = false ]; then
+                case "${'$'}1" in
+                    analyze|inspect)
+                        export USVM_OPENSCAD_MACHINE="${'$'}APP_HOME/bin/usvm-openscad"
+                        python=${'$'}(command -v "${'$'}{USVM_OPENSCAD_PYTHON-python3}" 2>/dev/null)
+                        if [ ! -f "${'$'}python" ] || [ ! -x "${'$'}python" ]; then
+                            echo "Set USVM_OPENSCAD_PYTHON to a Python 3.11+ executable." >&2
+                            exit 2
+                        fi
+                        exec "${'$'}python" -E -S -B "${'$'}APP_HOME/python/source_pipeline.py" "${'$'}@"
+                        ;;
+                esac
+            fi
+        """.trimIndent()
+        file.writeText(script.replaceFirst(anchor, "\n$dispatch\n$anchor"))
+    }
+}
+
 tasks.register<Exec>("sourceTest") {
     group = "verification"
     description = "Exercise OpenSCAD source inputs through the installed CLI."

@@ -206,6 +206,67 @@ def _parse_nested_vectors(text, origin):
     return nodes
 
 
+def _literal_table(text, origin):
+    """Recognize an entire data declaration or defer it unchanged to the PEG."""
+    from openscad_parser.ast.nodes import Assignment, Identifier, ListComprehension, NumberLiteral, StringLiteral, UnaryMinusOp
+    from openscad_parser.ast.source_map import SourceMap
+    from openscad_parser.tokens_2021 import number_value
+
+    # The general scanner also skips comments and non-grammar whitespace.
+    # Leave those, escaped strings and nontrivial identifier spelling to PEG.
+    head = re.match(r"([A-Za-z_][A-Za-z_0-9]*)\s*=\s*(?=\[)", text)
+    if not head or not text.endswith(";") or re.search(r"\\|/[*/]|\ufeff|[^\S \r\n\t]", text):
+        return None
+    if head[1] in {"use", "include", "module", "function", "if", "else", "for", "intersection_for",
+                   "let", "assert", "echo", "render", "each", "true", "false", "undef"}:
+        return None
+    positions = SourceMap()
+    positions.add_origin(origin, text)
+    location = positions.get_location
+    tokens = iter(_syntax_tokens(text, head.end()))
+    number = re.compile(number_pattern())
+
+    def vector(opening, depth):
+        # The usual nested-vector retry and its depth diagnostics remain in PEG.
+        if depth > 8:
+            return None
+        items = []
+        token = next(tokens)
+        while token[0] != "]":
+            if token[0] == "[":
+                item = vector(token, depth + 1)
+                if item is None:
+                    return None
+            elif token[0].startswith('"') and len(token[0]) >= 2:
+                item = StringLiteral(position=location(*token.span()), val=token[0][1:-1])
+            else:
+                sign = token if token[0] == "-" else None
+                if sign:
+                    token = next(tokens)
+                if not number.fullmatch(token[0]):
+                    return None
+                item = NumberLiteral(position=location(*token.span()), val=number_value(token[0]))
+                if sign:
+                    item = UnaryMinusOp(position=location(sign.start(), token.end()), expr=item)
+            items.append(item)
+            token = next(tokens)
+            if token[0] == "]":
+                break
+            if token[0] != ",":
+                return None
+            token = next(tokens)
+        return ListComprehension(position=location(opening.start(), token.end()), elements=items)
+
+    try:
+        value = vector(next(tokens), 1)
+        if value is None or next(tokens)[0] != ";" or next(tokens, None) is not None:
+            return None
+    except StopIteration:
+        return None
+    name = Identifier(position=location(*head.span(1)), name=head[1])
+    return Assignment(position=location(0, len(text)), name=name, expr=value)
+
+
 @dataclass
 class Slice:
     origin: str
@@ -227,17 +288,40 @@ class Slice:
             "endOffset": self.start + pos.end_offset,
         }
 
-    def parse(self):
-        from openscad_parser.ast import getASTfromString
+    def parse(self, parsers=None):
+        from openscad_parser import getOpenSCADParser
+        from openscad_parser.ast import SourceMap, getASTfromString, parse_ast
+        from openscad_parser.grammar import _STRICT_COMMAS
 
         # The pinned PEG parser prints syntax diagnostics to stdout.
         with redirect_stdout(sys.stderr):
             fragment = self.text[self.start:self.end]
             if not modern_standard():
                 fragment = _legacy_commas(fragment)
+            if len(fragment) >= 256:
+                table = _literal_table(fragment, self.origin)
+                if table is not None:
+                    return table
             try:
-                nodes = getASTfromString(fragment, origin=self.origin)
+                if parsers is None:
+                    nodes = getASTfromString(fragment, origin=self.origin)
+                else:
+                    # Reuse the grammar only within this project. Arpeggio
+                    # clears its memo tables on parse, but retains comments.
+                    mode = modern_standard(), _STRICT_COMMAS.get()
+                    if mode not in parsers:
+                        parsers[mode] = getOpenSCADParser()
+                    parser = parsers[mode]
+                    positions = SourceMap()
+                    positions.add_origin(self.origin, fragment)
+                    try:
+                        nodes = parse_ast(parser, fragment, source_map=positions)
+                    finally:
+                        parser.comments.clear()
+                        parser.parse_tree = None
             except RecursionError:
+                if parsers is not None:
+                    parsers.clear()
                 nodes = _parse_nested_vectors(fragment, self.origin)
         if not isinstance(nodes, list) or len(nodes) != 1:
             raise ValueError(
@@ -911,7 +995,7 @@ def library_paths(source, libraries=()):
 
 
 class SourceProject:
-    def __init__(self, source, libraries, *, diagnose_use_errors=False, snapshot=None, deadline=None):
+    def __init__(self, source, libraries, *, diagnose_use_errors=False, snapshot=None, deadline=None, validator=None):
         self.snapshot = snapshot
         self.root = Path(source).resolve()
         self.search = library_paths(self.root, libraries)
@@ -919,16 +1003,25 @@ class SourceProject:
         self.fonts = {}
         self.scopes = {}
         self.parsed = {}
+        self.parsers = {}
         self.fragments = set()
         self.diagnose_use_errors = diagnose_use_errors
         self.missing_use = None
         entry = self.scope(self.root)
         if self.missing_use and self.missing_use[0] in entry.included:
             raise ValueError("A missing use in the main translation unit cannot be diagnosed")
-        self.syntax_errors = validate_sources(self.root.parent, list(map(str, self.files)), self.search,
-                                              missing=self.missing_use[1] if self.missing_use else None,
-                                              units=None if self.fragments else list(map(str, self.scopes)),
-                                              diagnose_use_errors=diagnose_use_errors, deadline=deadline)
+        args = self.root.parent, list(map(str, self.files)), self.search
+        options = dict(missing=self.missing_use[1] if self.missing_use else None,
+                       units=None if self.fragments else list(map(str, self.scopes)),
+                       diagnose_use_errors=diagnose_use_errors, deadline=deadline)
+        self.validation = None
+        # Strict validation either succeeds or raises. Diagnostic mode may
+        # change the set of visible declarations, so it must finish first.
+        if validator is not None and not diagnose_use_errors and len(self.files) > 1:
+            self.validation = validator.submit(validate_sources, *args, **options)
+            self.syntax_errors = set()
+        else:
+            self.syntax_errors = validate_sources(*args, **options)
         if self.syntax_errors:
             invalid = {path for path, _ in self.syntax_errors}
             if entry.included & invalid:
@@ -938,6 +1031,11 @@ class SourceProject:
                     if dependency.included & invalid:
                         scope.unavailable.update(dependency.symbols)
                 scope.uses = [dep for dep in scope.uses if not dep.included & invalid]
+
+    def finish_validation(self):
+        if self.validation is not None:
+            self.validation.result()
+            self.validation = None
 
     def expand(self, path, included, ancestors=()):
         included.add(path)
@@ -993,9 +1091,11 @@ class SourceProject:
         return scope
 
     def node(self, span):
+        if self.validation is not None and self.validation.done():
+            self.finish_validation()
         key = span.origin, span.start
         if key not in self.parsed:
-            self.parsed[key] = span.parse()
+            self.parsed[key] = span.parse(self.parsers)
         return self.parsed[key]
 
 
@@ -1223,6 +1323,7 @@ class SourceMachine:
 
     def asset_content(self, origin, filename):
         # Resolve with respect to the declaring SCAD file, including declarations brought in by use/include.
+        self.project.finish_validation()
         directory = Path(origin).parent
         path = (directory / filename).resolve(strict=True)
         if not any(path.is_relative_to(root) for root in (directory, *self.project.search)) or not path.is_file():
@@ -2335,7 +2436,22 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
         or not isinstance(values, list) or not values for name, values in domains.items()
     ):
         raise ValueError("Expected domains mapping OpenSCAD parameter names to nonempty arrays")
-    project = SourceProject(source, libraries, diagnose_use_errors=diagnose_use_errors, snapshot=snapshot)
+    from concurrent.futures import ThreadPoolExecutor
+
+    # Overlap native syntax checking with the Python lowering of the indexed
+    # declarations. Preserve native failures even if lowering also failed.
+    with ThreadPoolExecutor(max_workers=1) as validator:
+        project = SourceProject(source, libraries, diagnose_use_errors=diagnose_use_errors, snapshot=snapshot,
+                                validator=validator)
+        try:
+            return _lower_project(project, source, domains, function, module, contract, geometry,
+                                  observe_echo, inspect_faces, inspect_complexity, ideal_z, build_csg, preset_keys)
+        finally:
+            project.finish_validation()
+
+
+def _lower_project(project, source, domains, function, module, contract, geometry,
+                   observe_echo, inspect_faces, inspect_complexity, ideal_z, build_csg, preset_keys):
     scope = project.scope(project.root)
     name = next((item for item in (function, module, contract) if item is not None), None)
     # Capture command-line inputs in dynamic machine bindings so a formal with
@@ -2411,6 +2527,11 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
         program["dxfAssets"] = machine.dxf_assets
     if name is not None:
         program["source"] = span.position(node)
+        if project.snapshot is not None and not project.diagnose_use_errors:
+            # An included declaration belongs to the translation unit that
+            # exports it. It need not be defined in the file we should use.
+            project.snapshot.lookup((Path(source),), project.root)
+            project.snapshot.entry = project.search, target.path
     return program
 
 

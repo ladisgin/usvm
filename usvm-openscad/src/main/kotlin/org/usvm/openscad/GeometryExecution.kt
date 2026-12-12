@@ -55,6 +55,8 @@ internal class GeometryExecution(
     )
     private val profileId = System.getenv("USVM_OPENSCAD_PROFILE_ID")
     private val manifold = System.getenv("USVM_OPENSCAD_BACKEND") == "Manifold"
+    private val legacyHybrid = hybrid && !manifold &&
+        (System.getenv("USVM_OPENSCAD_STANDARD") ?: "2021.01") == "2021.01"
     private data class Query(val contract: String, val roots: List<Shape>, val profileId: String?)
     private data class Section(val options: String, val children: List<Shape>)
     private data class SectionProbe(val section: Section, val xy: List<RealInterval>)
@@ -379,7 +381,11 @@ internal class GeometryExecution(
             if (pointProbe) pointResults[query]?.let { cacheHits++; return it }
             boxChecks++
             var visits = 0
-            fun classify(shape: Shape, box: GeometryBox, depth: Int): BoxRelation {
+            val holes = legacyHybrid && checks.all { it is IntervalGeometryCheck.Probe && it.required == BoxRelation.OUTSIDE }
+            val roots by lazy { boundsTrees(query.roots) { ++visits } }
+            val contact by lazy { roots.any(::possibleBoreContact) }
+            val clear: () -> Boolean = { !contact }
+            fun classify(shape: Shape, box: GeometryBox, depth: Int, cut: Boolean = false): BoxRelation {
                 if (++visits > maxNodes || depth > 128) throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
                 val node = nodes[shape.handle]
                 if ((hybrid || pointProbe) && node.children.isEmpty() && node.operator !in setOf("cube", "cylinder", "sphere"))
@@ -413,11 +419,28 @@ internal class GeometryExecution(
                         throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
                     return extrusionRelation(node.labels, node.values, box) { xy -> classifySection(node, xy, pointProbe) }
                 }
-                return classifyGeometry(node.operator, node.labels, node.values, node.children.size, box) { index, probe ->
-                    classify(node.children[index], probe, depth + 1)
+                if (holes && cut && node.operator == "hull" && node.labels.isEmpty() &&
+                    node.children.size in 2..8 && node.children.all { partShape ->
+                        val part = nodes[partShape.handle]
+                        part.operator == "translate" && part.children.singleOrNull()?.let {
+                            nodes[it.handle].operator in setOf("cube", "cylinder")
+                        } == true
+                    }
+                ) {
+                    // Validate every operand, including its facet count and transforms.
+                    // The hull may bridge a gap: only another operand of the enclosing
+                    // Boolean operation can prove the result in this case.
+                    node.children.forEach { classify(it, box, depth + 1, cut) }
+                    return BoxRelation.UNKNOWN
+                }
+                // Only consult the additional contact guard when the original
+                // facet-size check would have declined the cylinder.
+                val compact = clear.takeIf { holes && (cut || node.operator != "cylinder") }
+                return classifyGeometry(node.operator, node.labels, node.values, node.children.size, box, compact) { index, probe ->
+                    classify(node.children[index], probe, depth + 1, cut || node.operator == "difference")
                 }
             }
-            val roots by lazy { boundsTrees(query.roots) { ++visits } }
+            val retainedFaces by lazy { if (legacyHybrid) retainedCubeFaces(roots) else null }
             val extrema = mutableMapOf<Int, Pair<RealInterval, RealInterval>>()
             var fallback = false
             var remainingChecks = checks.size
@@ -428,9 +451,9 @@ internal class GeometryExecution(
                         is IntervalGeometryCheck.AxisBounds -> check.check(extrema.getOrPut(check.axis) {
                             boundsChecks++
                             val solid = solidAxisBounds(roots, check.axis)
-                                ?: if (hybrid && (System.getenv("USVM_OPENSCAD_STANDARD") ?: "2021.01") == "2021.01")
-                                    cylinderAxisBounds(roots, check.axis) else null
-                            solid ?: (if (check.axis == 2) symbolicZBounds(roots) else null)
+                                ?: if (legacyHybrid) cylinderAxisBounds(roots, check.axis) else null
+                            solid ?: retainedFaces?.get(check.axis)
+                                ?: (if (check.axis == 2) symbolicZBounds(roots) else null)
                                 ?: run {
                                     onUnresolvedZ?.let { capture -> idealCsgZObservation(roots, check)?.let(capture) }
                                     throw IntervalRefinement("Cannot enclose attained bounds on axis ${check.axis}")
@@ -478,7 +501,9 @@ internal class GeometryExecution(
                 val unresolved = failure is IntervalRefinement || failure is UnsupportedOperationException
                 val fixedHorizontal = continuousSearch && !hasIntervals &&
                     checks.any { it is IntervalGeometryCheck.AxisBounds && it.axis != 2 }
-                if (!unresolved && !(pointProbe && failure is DiagramBudgetExceeded)) throw failure
+                // Optional classification may run out of visits across several
+                // clauses. The native path enforces its own expansion budget.
+                if (!unresolved && !((hybrid || pointProbe) && failure is DiagramBudgetExceeded)) throw failure
                 if (hybrid) {
                     fallback = true
                     geometryFallbacks++

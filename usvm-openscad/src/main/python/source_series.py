@@ -14,6 +14,7 @@ class SourceSnapshot:
     def __init__(self):
         self.files = {}
         self.paths = {}
+        self.entry = None
 
     def record(self, path, contents):
         digest = hashlib.sha256(contents).digest()
@@ -33,6 +34,18 @@ class SourceSnapshot:
             with path.open("rb") as stream:
                 if hashlib.file_digest(stream, "sha256").digest() != expected:
                     raise ValueError(f"Source changed during series: {path}")
+
+    def replay_owner(self, source, libraries):
+        """Reuse resolution of a compiled entry, never the result of its execution."""
+        if self.entry is None:
+            return None
+        from peg_machine import library_paths
+
+        search, owner = self.entry
+        self.check()
+        if library_paths(source, libraries) != search:
+            raise ValueError("Library search path changed before replay")
+        return owner
 
 
 def kill_machine(process):

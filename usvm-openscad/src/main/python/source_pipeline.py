@@ -305,7 +305,7 @@ def read_json_argument(value, *, trig_mode=None):
 class GeometryEntry:
     """Render the original translation unit, or call one exported module in isolation."""
 
-    def __init__(self, source, libraries, module, domains, *, deadline=None, preset=None):
+    def __init__(self, source, libraries, module, domains, *, deadline=None, preset=None, entry_owner=None):
         from peg_machine import SourceProject, library_paths
         from source_replay import _identifier
 
@@ -316,7 +316,11 @@ class GeometryEntry:
         for name in domains:
             if _identifier(name).startswith("$"):
                 raise InputError("Input names must be ordinary OpenSCAD parameter names")
-        if module is not None:
+        if entry_owner is not None:
+            # compile_source has already resolved the module and checked the
+            # argument names against the same snapshot.
+            self.source = entry_owner
+        elif module is not None:
             project = SourceProject(source, libraries, deadline=deadline)
             owner = project.scope(project.root).resolve("module", module)
             if owner is None:
@@ -326,6 +330,7 @@ class GeometryEntry:
             if unknown:
                 raise InputError(f"Unknown parameter(s) for {module}: {', '.join(sorted(unknown))}")
             self.source = owner.path
+        if module is not None:
             if any(c in str(self.source) for c in ">\r\n"):
                 raise InputError("Source path cannot be represented in a use directive")
 
@@ -516,7 +521,13 @@ def execute(args, *, series=None, specs=None):
             entry = GeometryEntry(source, roots, args.module, domains, preset=preset)
             return enumerate_geometry(report, entry, domains, geometry, args.max_steps or 1_000_000, args.timeout)
     compiler = series.compile if series is not None else compile_source
-    program = compiler(source, domains, libraries=roots, geometry=geometry,
+    snapshot = series.snapshot if series is not None else None
+    extra = {}
+    if snapshot is None and mode != "model" and not args.diagnose_use_errors:
+        from source_series import SourceSnapshot
+        snapshot = SourceSnapshot()
+        extra["snapshot"] = snapshot
+    program = compiler(source, domains, libraries=roots, geometry=geometry, **extra,
                        preset_keys=domains.keys() - preset.explicit if preset else (),
                        diagnose_use_errors=args.diagnose_use_errors,
                        observe_echo=args.observe_echo, inspect_faces=args.polyhedron_faces,
@@ -561,9 +572,10 @@ def execute(args, *, series=None, specs=None):
     def confirm(analysis, remaining):
         deadline = time.monotonic() + remaining
         scad_profile.verify_profile(args.profile)
+        owner = snapshot.replay_owner(source, roots) if snapshot else None
         if geometry is not None and analysis.get("reason") == "postcondition":
             try:
-                entry = GeometryEntry(source, roots, args.module, domains, deadline=deadline, preset=preset)
+                entry = GeometryEntry(source, roots, args.module, domains, deadline=deadline, preset=preset, entry_owner=owner)
                 measurement = entry.observe(analysis["inputs"], geometry, max(0, deadline - time.monotonic()))
                 concrete = {"status": "unconfirmed" if measurement["passed"] else "confirmed",
                             "reason": "geometry", "observation": measurement}
@@ -575,7 +587,7 @@ def execute(args, *, series=None, specs=None):
             concrete = replay(source, analysis["inputs"], analysis, libraries=roots,
                               timeout=max(0, deadline - time.monotonic()),
                               final_render=args.polyhedron_faces or (geometry is not None and geometry["kind"] != "csg_complexity"),
-                              use_diagnostics=use_diagnostics, preset=preset, **target)
+                              use_diagnostics=use_diagnostics, preset=preset, entry_owner=owner, **target)
         if args.profile:
             concrete["profileId"] = args.profile["id"]
         return concrete
@@ -655,7 +667,22 @@ def main():
         # on PATH even when no selection flags were supplied.
         active = profile or scad_profile.select_profile(scad_profile.DEFAULT_STANDARD)
         args.profile = profile
-        report, code = execute(args)
+        if getattr(args, "geometry", None) is not None and active["backend"] == "CGAL":
+            # Only the generated probe is reusable. All machine workers and
+            # native replays in this invocation see the same private directory.
+            with tempfile.TemporaryDirectory(prefix="usvm-probes-") as tmp:
+                key = "USVM_OPENSCAD_PROBE_CACHE"
+                previous = os.environ.get(key)
+                os.environ[key] = str(Path(tmp).resolve())
+                try:
+                    report, code = execute(args)
+                finally:
+                    if previous is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = previous
+        else:
+            report, code = execute(args)
         scad_profile.verify_profile(active)
     except (OSError, ValueError, ImportError, RecursionError, subprocess.SubprocessError) as error:
         report, code = {"status": "error", "reason": str(error)}, 2

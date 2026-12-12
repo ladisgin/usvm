@@ -616,10 +616,29 @@ selected build. An unresolved order gives `unsupported`. Analytical satisfaction
 of a spatial property alone does not establish manifoldness or successful
 export of the complete part.
 
+For finite 2021.01 CGAL models, the hybrid engine can also prove that
+portions of extremal faces of boxes survive a subtraction. It uses
+enclosing boxes for the cutters, a 0.02 clearance and a 0.002 end-plane
+guard within 64 units. Detected edge contacts between boxes and possible
+tangencies between a bore and a box face trigger native evaluation.
+For disjoint box probes, compact cylinders within
+a difference can use a smaller facet-size guard. The clearance required
+between the probe and a surface is unchanged. A hull of translated
+primitives remains unresolved unless another operand settles the check.
+
 In `analysis.metrics`, `analyticalDecisions` counts resolved tree/contract
 pairs and `geometryFallbacks` counts fallback attempts. The geometry evaluation
 budget applies to calls of the native kernel. Cache hits and native replay
 are separate from those counts. The default engine is unchanged.
+
+On Unix, `inspect` and `analyze` start the Python frontend directly.
+The machine still runs in the JVM. The frontend shares the parser grammar
+within a project and overlaps strict native validation of dependencies
+with compilation. A failed validation discards the compilation. Replaying
+a named entry verifies the original source snapshot and its library
+resolution before using the compiled choice of translation unit.
+Only the auxiliary CGAL probe box is shared across observations in a CLI
+invocation. Candidate replay still renders the original model.
 
 ### Reclaiming temporary nodes across calls and list iterations
 

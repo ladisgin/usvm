@@ -133,7 +133,7 @@ def _count_assertions_at(source, line):
 
 
 def replay(source, inputs, analysis, *, libraries=(), function=None, contract=None, module=None, timeout=30,
-           final_render=False, use_diagnostics=None, preset=None):
+           final_render=False, use_diagnostics=None, preset=None, entry_owner=None):
     """Replay one candidate. Source positions in analysis use canonical absolute origins."""
     deadline = time.monotonic() + timeout
     if analysis.get("status") != "candidate":
@@ -165,7 +165,7 @@ def replay(source, inputs, analysis, *, libraries=(), function=None, contract=No
                 # A wrapper cannot call a function through transitive use. Load
                 # the translation unit that exports it, preserving include scope.
                 kind = "module" if module is not None else "function"
-                owner = entry_file(source, kind, target, libraries, deadline=deadline)
+                owner = entry_owner or entry_file(source, kind, target, libraries, deadline=deadline)
                 if any(ch in str(owner) for ch in ">\r\n"):
                     return _unconfirmed("Source path cannot be represented in a use directive")
                 args = ",".join(f"{key}={value}" for key, value in overrides.items())

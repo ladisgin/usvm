@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 from decimal import Decimal
+import hashlib
 import json
 import math
 import os
@@ -566,6 +567,33 @@ def _polyhedron_simple(path, query, deadline):
     return {**report, "passed": first is None, "defect": defect, "faceIndices": list(first or ())}
 
 
+def _probe_box(source, target, check, settings):
+    """Save a validated CGAL probe across observations of different bodies."""
+    env = settings["env"]
+    folder = env.get("USVM_OPENSCAD_PROBE_CACHE")
+    profile = env.get("USVM_OPENSCAD_PROFILE_ID")
+    cached = None
+    if folder and profile:
+        key = hashlib.sha256(profile.encode() + b"\0" + source.read_bytes()).hexdigest()
+        cached = Path(folder) / (key + ".nef3")
+    hit = cached is not None and cached.is_file()
+    if hit:
+        target.write_bytes(cached.read_bytes())
+    elif _render(source, target, nef=True, **settings) != "ok":
+        raise ValueError("CGAL could not represent the probe box")
+    has_interior, corners = _nef(target)
+    if (not has_interior or not corners or
+            any(min(col) != a or max(col) != b for col, a, b in
+                zip(zip(*corners), check["min"], check["max"]))):
+        raise ValueError("CGAL could not preserve the probe box extents")
+    if cached is not None and not hit:
+        # Only publish complete files. A cancelled worker must not leave
+        # a partial box for the next request in a series.
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as tmp:
+            tmp.write(target.read_bytes())
+        Path(tmp.name).replace(cached)
+
+
 def observe(source, query, *, libraries=(), definitions=(), timeout=60, preset=None):
     q = validate_query(query)
     backend = os.environ.get("USVM_OPENSCAD_BACKEND", "CGAL")
@@ -711,13 +739,7 @@ def observe(source, query, *, libraries=(), definitions=(), timeout=60, preset=N
                             'translate([-1,-1,-1]) unit();')
                 box_source.write_text('module unit(){union(){cube();cube();}}\n'
                                       f'intersection(){{{forward}{backward}}}\n')
-                if _render(box_source, box_nef, nef=True, **settings) != "ok":
-                    raise ValueError("CGAL could not represent the probe box")
-                has_interior, corners = _nef(box_nef)
-                if (not has_interior or not corners or
-                        any(min(col) != a or max(col) != b for col, a, b in
-                            zip(zip(*corners), check["min"], check["max"]))):
-                    raise ValueError("CGAL could not preserve the probe box extents")
+                _probe_box(box_source, box_nef, check, settings)
                 box = f'import("{box_nef.name}");'
                 solid = f'import("{native.name}");'
                 expr = f"intersection(){{{solid}{box}}}" if kind == "disjoint_box" else f"difference(){{{box}{solid}}}"

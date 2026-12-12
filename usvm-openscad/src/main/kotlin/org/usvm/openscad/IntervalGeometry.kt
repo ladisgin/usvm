@@ -97,7 +97,13 @@ private fun cubeRelation(args: Map<String, Any?>, probe: GeometryBox): BoxRelati
     })
 }
 
-private fun cylinderRelation(args: Map<String, Any?>, probe: GeometryBox): BoxRelation {
+private data class CylinderDimensions(
+    val h: RealInterval, val fn: Double, val bottom: RealInterval, val top: RealInterval, val radius: RealInterval,
+)
+
+private fun cylinderDimensions(
+    args: Map<String, Any?>, travel: Double?, clear: () -> Boolean = { true },
+): CylinderDimensions {
     val h = real(args.getOrDefault("h", 1))
     val fn = (args["\$fn"] as? Number)?.toDouble()
     if (fn == null || fn !in 3.0..256.0 || fn != Math.rint(fn))
@@ -119,9 +125,33 @@ private fun cylinderRelation(args: Map<String, Any?>, probe: GeometryBox): BoxRe
     // Keep each end edge 2*r*sin(pi/n) longer than 16 vertex guards.
     // Concavity on [0, pi/4] gives sin(pi/n) >= 2*sqrt(2)/n for n >= 4.
     // For triangles use the weaker bound 2/n on [0, pi/2].
-    val minRadius = (if (fn >= 4) 3 else 4) * vertexSlack * fn
-    if (radius.lower <= minRadius || h.lower <= 4 * vertexSlack)
+    // In compact finite models the whole vertex path stays within 512 units:
+    // rotations preserve length and sqrt(3) * 256 < 512. Here 16 float32 ulps
+    // fit in 2^-10. Only relax the minimum facet size, not probe clearances.
+    val factor = (if (fn >= 4) 3 else 4) * fn
+    if (h.lower <= 4 * vertexSlack || radius.lower <= factor * vertexSlack &&
+        (travel == null || travel + maxOf(h.upper, radius.upper) > 256.0 ||
+            radius.lower <= factor / 1024 || !clear()))
         unsupported("cylinder too thin for the native facet and vertex guard")
+    return CylinderDimensions(h, fn, bottom, top, radius)
+}
+
+private fun cylinderArguments(labels: List<*>, values: List<*>) =
+    geometryArguments(labels, values, listOf("h", "r1", "r2", "center"),
+        setOf("r", "d", "d1", "d2", "\$fn", "\$fa", "\$fs"))
+
+internal fun cylinderEnvelope(labels: List<*>, values: List<*>, compact: Boolean): List<RealInterval> {
+    val args = cylinderArguments(labels, values)
+    // On a probe the classifier checks the actual path length separately.
+    val dimensions = cylinderDimensions(args, if (compact) 0.0 else null)
+    val radial = dimensions.radius.upper
+    val (lo, hi) = span(dimensions.h, args.centered())
+    return listOf(RealInterval(-radial, radial), RealInterval(-radial, radial), RealInterval(lo.lower, hi.upper))
+}
+
+private fun cylinderRelation(args: Map<String, Any?>, probe: GeometryBox, compact: (() -> Boolean)?): BoxRelation {
+    val travel = probe.translationMagnitude.takeIf { compact != null && probe.distortion == 1.0 }
+    val (h, fn, bottom, top, radius) = cylinderDimensions(args, travel, compact ?: { false })
     val (lo, hi) = span(h, args.centered())
     val z = slab(probe.axes[2], lo, hi)
     // Every regular n-gon contains the disk r*cos(pi/n). Rational lower bounds avoid depending
@@ -283,7 +313,7 @@ private fun inverseRotation(labels: List<*>, values: List<*>, probe: GeometryBox
 /** Interpret a CSG node with the same ordered children as the native renderer. */
 internal fun classifyGeometry(
     name: String, labels: List<*>, values: List<*>, children: Int, probe: GeometryBox,
-    classifyChild: (Int, GeometryBox) -> BoxRelation,
+    compact: (() -> Boolean)? = null, classifyChild: (Int, GeometryBox) -> BoxRelation,
 ): BoxRelation {
     if (name == "sphere") {
         if (children != 0) unsupported("unexpected sphere children")
@@ -294,16 +324,22 @@ internal fun classifyGeometry(
     if (name == "cube" || name == "cylinder") {
         if (children != 0) unsupported("unexpected primitive children")
         return if (name == "cube") cubeRelation(geometryArguments(labels, values, listOf("size", "center")), probe)
-        else cylinderRelation(geometryArguments(labels, values, listOf("h", "r1", "r2", "center"),
-            setOf("r", "d", "d1", "d2", "\$fn", "\$fa", "\$fs")), probe)
+        else cylinderRelation(cylinderArguments(labels, values), probe, compact)
     }
     val local = when (name) {
         "rotate" -> inverseRotation(labels, values, probe)
-        "scale", "mirror", "color", "multmatrix" ->
-            inverseTransform(name, labels, values, probe, coordinateLimit, vertexSlack, ::real)
+        "scale", "mirror", "color", "multmatrix" -> {
+            // 2021.01 ignores the named argument a. Accept an explicit default
+            // opacity only, while still checking the color itself and all children.
+            val names = if (compact != null && name == "color" && labels.size == 2 &&
+                labels.last() == "a" && (values.last() as? Number)?.toDouble() == 1.0
+            ) listOf(labels.first(), "alpha") else labels
+            inverseTransform(name, names, values, probe, coordinateLimit, vertexSlack, ::real)
+        }
         "translate" -> {
             val args = geometryArguments(labels, values, listOf("v"))
-            val offset = vector(args["v"])
+            val v = args["v"]
+            val offset = if (compact != null && v is List<*> && v.size == 2) v.map(::real) + zero else vector(v)
             val travel = probe.translationMagnitude + offset.maxOf(::magnitude)
             if (travel > coordinateLimit) unsupported("combined translation exceeds $coordinateLimit model units")
             GeometryBox(probe.axes.zip(offset).map { (axis, shift) ->

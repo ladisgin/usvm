@@ -111,13 +111,42 @@ private fun literal(value: JsonElement): Any? = when {
 private typealias SymbolicValue = Int
 private typealias Environment = Map<String, SymbolicValue>
 
+// Ordinary let/for bindings typically live for just one expression. Share the
+// immutable parent and bound the lookup chain even in long sequential loops.
+private class LocalBinding(
+    val parent: Environment, val name: String, val value: SymbolicValue,
+) : AbstractMap<String, SymbolicValue>() {
+    val depth: Int = 1 + ((parent as? LocalBinding)?.depth ?: 0)
+
+    override fun get(key: String): SymbolicValue? = if (key == name) value else parent[key]
+    override fun containsKey(key: String): Boolean = get(key) != null
+    override val entries: Set<Map.Entry<String, SymbolicValue>> get() = copyBindings().entries
+}
+
+private fun Environment.copyBindings(): MutableMap<String, SymbolicValue> =
+    if (this is LocalBinding) parent.copyBindings().apply { put(name, value) } else LinkedHashMap(this)
+
+// Overlay a caller's dynamic bindings oldest first, without flattening its
+// lexical bindings. Repeated names have the same last-write semantics as put.
+private fun Environment.copySpecialsTo(target: MutableMap<String, SymbolicValue>) {
+    if (this is LocalBinding) {
+        parent.copySpecialsTo(target)
+        if (name.startsWith('$')) target[name] = value
+    } else {
+        for ((key, value) in this) if (key.startsWith('$')) target[key] = value
+    }
+}
+
 // No mutable builder escapes a binding operation: forks, saved callers and
 // closures may all keep the previous environment alive.
 private inline fun Environment.extend(bind: MutableMap<String, SymbolicValue>.() -> Unit): Environment =
-    if (this is PersistentMap) mutate(bind) else LinkedHashMap(this).apply(bind)
+    if (this is PersistentMap) mutate(bind) else copyBindings().apply(bind)
 
-private fun Environment.bind(name: String, value: SymbolicValue): Environment =
-    if (this is PersistentMap) put(name, value) else this + (name to value)
+private fun Environment.bind(name: String, value: SymbolicValue): Environment = when {
+    this is PersistentMap -> put(name, value)
+    this is LocalBinding && depth >= 8 -> copyBindings().apply { put(name, value) }
+    else -> LocalBinding(this, name, value)
+}
 
 // OpenSCAD compares closures by identity, including a method's bound receiver.
 internal class FunctionValue(
@@ -263,6 +292,7 @@ private class Executor(
     private var needsGeometryReplay = false
     private var sawOuterBoundsMiss = false
     private var alternative: MachineState? = null
+    private val continued = StepResult<MachineState>(emptySequence(), true)
     private var refinementSource: JsonElement? = null
     var candidateBounds: Map<String, RealInterval> = emptyMap()
         private set
@@ -398,7 +428,9 @@ private class Executor(
             }
             throw e
         }
-        return StepResult(listOfNotNull(alternative).asSequence(), state.path != diagrams.constant(false))
+        val alive = state.path != diagrams.constant(false)
+        if (alive && alternative == null) return continued
+        return StepResult(listOfNotNull(alternative).asSequence(), alive)
     }
 
     private fun report(outcome: Outcome) = JsonObject().apply {
@@ -1017,7 +1049,7 @@ private class Executor(
         // A closure retains lexical slots of its defining activation. User
         // special variables and the module call stack belong to the caller.
         state.env = globals.extend {
-            for ((key, value) in caller) if (key.startsWith('$')) put(key, value)
+            caller.copySpecialsTo(this)
             for ((key, value) in captures) {
                 if (!key.startsWith('$') || key.startsWith("$#") && key != "$#moduleStack" && key != "$#echoBindingOrder") {
                     put(key, value)
