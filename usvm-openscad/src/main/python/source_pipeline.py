@@ -230,17 +230,18 @@ def make_parser():
     analyze.add_argument("--max-nodes", type=positive_int)
     analyze.add_argument("--max-call-depth", type=positive_int)
     analyze.add_argument("--timeout", type=positive_int, default=60,
-                         help="seconds for each machine or replay subprocess (default: 60)")
+                         help="seconds for machine execution and native replays per query (default: 60)")
     return parser
 
 
 def machine_environment(timeout):
     return os.environ | {"USVM_OPENSCAD_GEOMETRY_KERNEL": str(Path(__file__).with_name("geometry_kernel.py").resolve()),
                          "USVM_OPENSCAD_PYTHON": sys.executable, "USVM_OPENSCAD_MATH_PYTHON": sys.executable,
-                         "USVM_OPENSCAD_GEOMETRY_TIMEOUT": str(timeout)}
+                         "USVM_OPENSCAD_GEOMETRY_TIMEOUT": str(math.ceil(timeout))}
 
 
 def run_machine(program, timeout):
+    deadline = time.monotonic() + timeout
     exe = os.environ.get("USVM_OPENSCAD_MACHINE")
     if not exe:
         raise InputError("Invoke the installed usvm-openscad launcher")
@@ -251,7 +252,7 @@ def run_machine(program, timeout):
         with subprocess.Popen([exe, "machine", file], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True, env=env, start_new_session=os.name == "posix") as result:
             try:
-                stdout, stderr = result.communicate(timeout=timeout)
+                stdout, stderr = result.communicate(timeout=max(0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
                 from source_series import kill_machine
                 kill_machine(result)
@@ -304,7 +305,7 @@ def read_json_argument(value, *, trig_mode=None):
 class GeometryEntry:
     """Render the original translation unit, or call one exported module in isolation."""
 
-    def __init__(self, source, libraries, module, domains):
+    def __init__(self, source, libraries, module, domains, *, deadline=None):
         from peg_machine import SourceProject, library_paths
         from source_replay import _identifier
 
@@ -315,7 +316,7 @@ class GeometryEntry:
             if _identifier(name).startswith("$"):
                 raise InputError("Input names must be ordinary OpenSCAD parameter names")
         if module is not None:
-            project = SourceProject(source, libraries)
+            project = SourceProject(source, libraries, deadline=deadline)
             owner = project.scope(project.root).resolve("module", module)
             if owner is None:
                 raise InputError(f"No visible module {module} in {source}")
@@ -371,6 +372,7 @@ def execute(args, *, series=None, specs=None):
     from peg_machine import compile_source, discover
     from scad_customizer import customizer_domains
     from source_replay import _identifier, replay
+    from source_candidates import search_candidates
 
     controls = args.customizer or args.param_file is not None or args.preset_file is not None or args.preset is not None
     source, info = choose_source(args)
@@ -547,37 +549,45 @@ def execute(args, *, series=None, specs=None):
     program["limits"] = {key: value for key, value in (("maxSteps", args.max_steps),
                          ("maxGeometryEvaluations", args.max_geometry_evaluations),
                          ("maxEchoRecords", args.max_echo_records), ("maxNodes", args.max_nodes), ("maxCallDepth", args.max_call_depth)) if value is not None}
-    try:
-        run = series.worker.run if series is not None and series.worker else run_machine
-        analysis = run(program, args.timeout)
-    except subprocess.TimeoutExpired:
-        return {**report, "status": "budget_exhausted", "reason": "Symbolic machine timeout"}, 3
-    status = analysis["status"]
-    report.update(status=status, analysis=analysis)
-    if ideal_z:
-        # Ideal CSG outcomes carry no native witness. Never dispatch a replay in this mode.
-        return report, {"ideal_satisfied": 0, "ideal_violated": 1, "ideal_mixed": 1}.get(status, 3)
-    if use_diagnostics and status in ("no_violation", "observed"):
-        return {**report, "status": "unsupported",
-                "reason": "Cannot certify a model with a rejected use dependency"}, 3
-    if status == "candidate":
+
+    def confirm(analysis, remaining):
+        deadline = time.monotonic() + remaining
         scad_profile.verify_profile(args.profile)
         if geometry is not None and analysis.get("reason") == "postcondition":
             try:
-                entry = GeometryEntry(source, roots, args.module, domains)
-                measurement = entry.observe(analysis["inputs"], geometry, args.timeout)
+                entry = GeometryEntry(source, roots, args.module, domains, deadline=deadline)
+                measurement = entry.observe(analysis["inputs"], geometry, max(0, deadline - time.monotonic()))
                 concrete = {"status": "unconfirmed" if measurement["passed"] else "confirmed",
                             "reason": "geometry", "observation": measurement}
+                if measurement["passed"]:
+                    concrete["checked"] = True
             except (OSError, ValueError, RuntimeError, OverflowError, subprocess.SubprocessError) as error:
                 concrete = {"status": "unconfirmed", "reason": str(error)}
         else:
-            concrete = replay(source, analysis["inputs"], analysis, libraries=roots, timeout=args.timeout,
+            concrete = replay(source, analysis["inputs"], analysis, libraries=roots,
+                              timeout=max(0, deadline - time.monotonic()),
                               final_render=args.polyhedron_faces or (geometry is not None and geometry["kind"] != "csg_complexity"),
                               use_diagnostics=use_diagnostics, **target)
         if args.profile:
             concrete["profileId"] = args.profile["id"]
-        report.update(status=concrete["status"], replay=concrete)
-        return report, 1 if concrete["status"] == "confirmed" else 3
+        return concrete
+
+    run = series.worker.run if series is not None and series.worker else run_machine
+    try:
+        report.update(search_candidates(program, run, confirm, args.timeout))
+    except subprocess.TimeoutExpired:
+        return {**report, "status": "budget_exhausted", "reason": "Symbolic machine timeout"}, 3
+    status = report["status"]
+    analysis = report["analysis"]
+    if ideal_z:
+        return report, {"ideal_satisfied": 0, "ideal_violated": 1, "ideal_mixed": 1}.get(status, 3)
+    if use_diagnostics and status in ("no_violation", "observed"):
+        if "assertionCoverage" in analysis:
+            analysis["assertionCoverage"]["complete"] = False
+        return {**report, "status": "unsupported",
+                "reason": "Cannot certify a model with a rejected use dependency"}, 3
+    if "replay" in report:
+        return report, 1 if status == "confirmed" else 3
     if status == "observed":
         return report, 0
     if status == "no_violation":
@@ -617,8 +627,10 @@ def execute_series(args):
     finally:
         if worker:
             worker.close()
+    starts = worker.starts if worker else sum(
+        row["search"]["totals"]["machineRuns"] if "search" in row else 1 for row in results)
     return {"status": "complete", "results": results, "compilations": series.compilations,
-            "machineStarts": worker.starts if worker else len(results)}, code
+            "machineStarts": starts}, code
 
 
 def main():

@@ -51,6 +51,25 @@ internal fun validateMachineIr(program: JsonObject): IntArray? {
         require(!choices.isEmpty) { "inputs.$key: empty domain" }
         choices.forEach { literal(it, "inputs.$key") }
     }
+    program["excludedInputs"]?.let { exclusions ->
+        require(!program.has("observation") && !program.has("idealZContract")) {
+            "excludedInputs requires a property query"
+        }
+        val continuous = program["continuousInputs"]?.let { obj(it, "continuousInputs") }
+        array(exclusions, "excludedInputs").forEachIndexed { i, value ->
+            val path = "excludedInputs[$i]"
+            val point = obj(value, path)
+            require(point.keySet() == inputs.keySet()) { "$path: expected all input names" }
+            for ((name, coordinate) in point.entrySet()) {
+                literal(coordinate, "$path.$name")
+                if (continuous?.has(name) == true) {
+                    require(coordinate.isJsonPrimitive && coordinate.asJsonPrimitive.isNumber) {
+                        "$path.$name: expected a numeric point"
+                    }
+                }
+            }
+        }
+    }
     program["shareBindings"]?.let {
         require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "shareBindings: expected a Boolean" }
     }

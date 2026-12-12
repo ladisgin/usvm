@@ -273,7 +273,20 @@ private class Executor(
         }
         globals = if (program["shareBindings"]?.asBoolean == true) bindings.toPersistentHashMap() else bindings
         val goal = requireNotNull(program["goal"]) { "Missing goal" }
-        val initial = MachineState(diagrams.constant(true), globals)
+        var path = diagrams.constant(true)
+        // A rejected real point does not exclude any enclosing interval.
+        // At a concrete probe, the real coordinates are singleton variables.
+        if (intervalBackend == null && program.has("excludedInputs")) {
+            val variables = axes.map { bindings.getValue(it.name) }
+            for (point in program.getAsJsonArray("excludedInputs")) {
+                val tuple = axes.map { literal(point.asJsonObject[it.name]) }
+                path = diagrams.and(path, diagrams.outsideTuple(variables, tuple))
+                if (path == diagrams.constant(false)) {
+                    return report(Outcome("no_violation", "No remaining input models", null, null))
+                }
+            }
+        }
+        val initial = MachineState(path, globals)
         initial.todo.addLast { state ->
             val result = state.pop()
             if (idealContract != null) {
@@ -330,7 +343,8 @@ private class Executor(
         )
         val outcome = candidate ?: if (!selector.isEmpty()) {
             Outcome("budget_exhausted", "Instruction budget exceeded", selector.peek().source, null)
-        } else incomplete ?: Outcome("no_violation", "All input models satisfy the goal", null, null)
+        } else incomplete ?: Outcome("no_violation", if (program.has("excludedInputs"))
+            "All remaining input models satisfy the goal" else "All input models satisfy the goal", null, null)
         if (idealHeight != null && outcome.status == "no_violation")
             return report(Outcome("ideal_observed", "Evaluated ideal CSG height on the entire box", null, null)).apply {
                 add("idealCsgZ", idealHeight)
@@ -376,7 +390,8 @@ private class Executor(
         val totalModels = axes.fold(BigInteger.ONE) { n, axis -> n * axis.choices.size().toBigInteger() }
         coverage?.let {
             // A counterexample stops the traversal even if some other paths have completed.
-            val complete = outcome.status == "no_violation" || outcome.status == "observed"
+            val complete = (outcome.status == "no_violation" || outcome.status == "observed") &&
+                program.getAsJsonArray("excludedInputs").let { it == null || it.isEmpty }
             add("assertionCoverage", it.report(diagrams, totalModels, complete))
         }
         add("metrics", JsonObject().apply {

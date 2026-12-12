@@ -98,6 +98,24 @@ internal class DecisionDiagrams(
         return branch(level, choices.map(::constant))
     }
 
+    /** Complement of one input tuple. A mismatching choice already admits every
+     * suffix. Read the input leaves directly so equal choices share a rejection
+     * and boxed binary64 values retain their sign of zero, even in vectors. */
+    fun outsideTuple(variables: List<Int>, tuple: List<Any?>): Int {
+        val allow = constant(true)
+        var suffix = constant(false)
+        for (level in sizes.indices.reversed()) {
+            val axis = axisOrder?.get(level) ?: level
+            val variable = nodes[variables[axis]]
+            suffix = branch(level, List(sizes[level]) { choice ->
+                val leaf = if (variable is Branch) nodes[variable.children[choice]] else variable
+                if ((leaf as Leaf).value == tuple[axis]) suffix else allow
+            })
+            if (suffix == allow) break
+        }
+        return suffix
+    }
+
     /** Invoke the primitive only on reachable terminal tuples. Outside the path its value is undef. */
     fun lift(path: Int, args: List<Int>, op: (List<Any?>) -> Any?): Int =
         applyOn(path, args, outside = null, op = op)

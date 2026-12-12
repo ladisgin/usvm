@@ -18,6 +18,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 
 from openscad_parser.tokens_2021 import identifier_name, identifier_pattern, is_identifier, number_pattern, modern as modern_standard
@@ -298,7 +299,7 @@ def declarations(text, origin, *, statements=False, start=0, end=None, fragments
 SYNTAX_ERROR = re.compile(r"ERROR: Parser error: syntax error in file (.+), line ([0-9]+)")
 
 
-def validate_sources(root, paths, search_dirs, *, diagnose_use_errors=False, units=None, missing=None):
+def validate_sources(root, paths, search_dirs, *, diagnose_use_errors=False, units=None, missing=None, deadline=None):
     from scad_profile import native_command
 
     # A use-only probe asks OpenSCAD to parse the entire dependency closure
@@ -319,7 +320,8 @@ def validate_sources(root, paths, search_dirs, *, diagnose_use_errors=False, uni
         run = subprocess.run(
             [*native_command(), "-o", Path(tmp) / "syntax.ast", *options, probe],
             cwd=root, env=os.environ | {"OPENSCADPATH": os.pathsep.join(map(str, search_dirs)), "LC_ALL": "C"},
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True,
+            timeout=60 if deadline is None else min(60, max(0, deadline - time.monotonic())),
         )
         diagnostics = run.stderr + run.stdout
         failures = [line for line in diagnostics.splitlines() if line.startswith(("ERROR:", "WARNING: Can't open"))]
@@ -339,7 +341,7 @@ def validate_sources(root, paths, search_dirs, *, diagnose_use_errors=False, uni
                 if loaded - {probe.resolve()} != expected:
                     # Preserve full validation for incomplete or unfamiliar
                     # dependency manifests. Never reuse results between runs.
-                    return validate_sources(root, paths, search_dirs)
+                    return validate_sources(root, paths, search_dirs, deadline=deadline)
             return set()
         if diagnose_use_errors and not run.returncode:
             # The same include can be parsed from multiple probe entries.
@@ -909,7 +911,7 @@ def library_paths(source, libraries=()):
 
 
 class SourceProject:
-    def __init__(self, source, libraries, *, diagnose_use_errors=False, snapshot=None):
+    def __init__(self, source, libraries, *, diagnose_use_errors=False, snapshot=None, deadline=None):
         self.snapshot = snapshot
         self.root = Path(source).resolve()
         self.search = library_paths(self.root, libraries)
@@ -926,7 +928,7 @@ class SourceProject:
         self.syntax_errors = validate_sources(self.root.parent, list(map(str, self.files)), self.search,
                                               missing=self.missing_use[1] if self.missing_use else None,
                                               units=None if self.fragments else list(map(str, self.scopes)),
-                                              diagnose_use_errors=diagnose_use_errors)
+                                              diagnose_use_errors=diagnose_use_errors, deadline=deadline)
         if self.syntax_errors:
             invalid = {path for path, _ in self.syntax_errors}
             if entry.included & invalid:
@@ -1027,8 +1029,8 @@ def _fragment(span, node):
     return span.text[pos["startOffset"]:pos["endOffset"]]
 
 
-def entry_file(source, kind, name, libraries=()):
-    project = SourceProject(source, libraries)
+def entry_file(source, kind, name, libraries=(), *, deadline=None):
+    project = SourceProject(source, libraries, deadline=deadline)
     scope = project.scope(project.root).resolve(kind, name)
     if scope is None:
         raise ValueError(f"No visible {kind} {name} in {project.root}")

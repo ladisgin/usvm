@@ -112,8 +112,12 @@ def _use_diagnostics(lines, expected, dependencies, cwd, *, quiet):
     return lines[consumed:]
 
 
-def _unconfirmed(reason, diagnostics=()):
-    return {"status": "unconfirmed", "reason": reason, "diagnostics": list(diagnostics)}
+def _unconfirmed(reason, diagnostics=(), *, checked=False):
+    result = {"status": "unconfirmed", "reason": reason, "diagnostics": list(diagnostics)}
+    if checked:
+        # Only a completed replay can exclude this input from a follow-up search.
+        result["checked"] = True
+    return result
 
 
 def _count_assertions_at(source, line):
@@ -131,6 +135,7 @@ def _count_assertions_at(source, line):
 def replay(source, inputs, analysis, *, libraries=(), function=None, contract=None, module=None, timeout=30,
            final_render=False, use_diagnostics=None):
     """Replay one candidate. Source positions in analysis use canonical absolute origins."""
+    deadline = time.monotonic() + timeout
     if analysis.get("status") != "candidate":
         return _unconfirmed("Expected a candidate")
     reason = analysis.get("reason")
@@ -146,7 +151,6 @@ def replay(source, inputs, analysis, *, libraries=(), function=None, contract=No
         roots = library_paths(source, libraries)
         env = os.environ | {"LC_ALL": "C", "OPENSCADPATH": os.pathsep.join(map(str, roots))}
         overrides = {_identifier(k): _literal(v) for k, v in inputs.items()}
-        deadline = time.monotonic() + timeout
         with tempfile.TemporaryDirectory(prefix="usvm-openscad-") as tmp:
             work = Path(tmp)
             native_input = source
@@ -160,7 +164,7 @@ def replay(source, inputs, analysis, *, libraries=(), function=None, contract=No
                 # A wrapper cannot call a function through transitive use. Load
                 # the translation unit that exports it, preserving include scope.
                 kind = "module" if module is not None else "function"
-                owner = entry_file(source, kind, target, libraries)
+                owner = entry_file(source, kind, target, libraries, deadline=deadline)
                 if any(ch in str(owner) for ch in ">\r\n"):
                     return _unconfirmed("Source path cannot be represented in a use directive")
                 args = ",".join(f"{key}={value}" for key, value in overrides.items())
@@ -217,13 +221,14 @@ def replay(source, inputs, analysis, *, libraries=(), function=None, contract=No
             diagnostic = "\n".join(lines)
             if (code or any(line.startswith(("ERROR:", "WARNING:", "TRACE:")) for line in lines[1:])
                     or not (match := _ASSERTION.fullmatch(diagnostic))):
-                return _unconfirmed("Native execution did not report the predicted assertion", diagnostics)
+                return _unconfirmed("Native execution did not report the predicted assertion", diagnostics,
+                                    checked=code == 0 and not lines)
             filename, line = match[1], int(match[2])
             loaded = _dependencies(depfile)
             if reason == "postcondition":
                 expected, expected_line = native_input, 2
                 if f'failed: "{marker}" in file ' not in diagnostic:
-                    return _unconfirmed("The Boolean contract did not return false", diagnostics)
+                    return _unconfirmed("The Boolean contract did not return false", diagnostics, checked=True)
             else:
                 pos = analysis.get("source")
                 if not isinstance(pos, dict) or not isinstance(pos.get("origin"), str) or type(pos.get("line")) is not int:
@@ -233,11 +238,11 @@ def replay(source, inputs, analysis, *, libraries=(), function=None, contract=No
                     return _unconfirmed("Expected a canonical absolute assertion origin")
 
             if expected_line != line or not _matches_file(filename, expected.resolve(), loaded, work):
-                return _unconfirmed("Native assertion location differs or is ambiguous", diagnostics)
+                return _unconfirmed("Native assertion location differs or is ambiguous", diagnostics, checked=True)
             if reason == "postcondition":
                 return {"status": "confirmed", "reason": "postcondition", "observed": False}
             if _count_assertions_at(expected, line) != 1:
-                return _unconfirmed("Native line does not uniquely identify the assertion", diagnostics)
+                return _unconfirmed("Native line does not uniquely identify the assertion", diagnostics, checked=True)
             return {"status": "confirmed", "reason": "assertion", "source": {"origin": str(expected), "line": line},
                     "diagnostics": [diagnostic]}
     except subprocess.TimeoutExpired:

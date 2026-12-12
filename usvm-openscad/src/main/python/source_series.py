@@ -5,6 +5,7 @@ import json
 import os
 import signal
 import subprocess
+import time
 
 
 class SourceSnapshot:
@@ -70,6 +71,7 @@ class MachineWorker:
         return process.stdout.readline()
 
     def run(self, program, timeout):
+        deadline = time.monotonic() + timeout
         request = json.dumps(program, allow_nan=False, separators=(",", ":")).encode() + b"\n"
         if self.process is None:
             self.process = subprocess.Popen(self.command, env=self.env, start_new_session=os.name == "posix",
@@ -80,7 +82,7 @@ class MachineWorker:
         # before waiting for the I/O thread, including any geometry or libm children.
         with ThreadPoolExecutor(max_workers=1) as io:
             try:
-                line = io.submit(self.exchange, process, request).result(timeout=timeout)
+                line = io.submit(self.exchange, process, request).result(timeout=max(0, deadline - time.monotonic()))
                 if not line.endswith(b"\n"):
                     raise ValueError("Incomplete machine response")
                 answer = json.loads(line)

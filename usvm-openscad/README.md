@@ -108,6 +108,39 @@ can observe later updates to the loop variables. The 2026 profiles
 preserve each iteration's bindings. In all three profiles an update
 expression has its own scope.
 
+### Continuing after a rejected witness
+
+When native execution finishes but cannot confirm the prediction, `analyze`
+tries the remaining inputs. For example, the first failure below shares a
+line with another assertion. OpenSCAD reports only the line number. The
+second failure can be confirmed at its own location.
+
+```sh
+printf 'p=0;\nassert(p!=0); assert(true);\nassert(p!=1);\n' > retry.scad
+usvm-openscad analyze retry.scad --inputs '{"p":[0,1]}'
+```
+
+Each retry starts the same program with `excludedInputs` containing complete
+input tuples. Duplicate choices with the same value are excluded together.
+Boolean and numeric values are distinct, as are the signs of binary64 zero.
+Continuous exclusions apply only to concrete probes. The surrounding box
+still needs assessment. A timeout or failed native invocation stops the query.
+After any rejection the final status is `confirmed` for a later witness or
+`unconfirmed` otherwise, even when every remaining input passes.
+
+On retries, `search.attempts` keeps each analysis and its replay, if any.
+`search.reason` explains why search stopped and `search.totals` accumulates
+work across attempts. The top-level analysis and replay describe the confirmed
+witness or the first disagreement. The query shares a single `--timeout`
+for machine execution and replays. Steps, search geometry evaluations, boxes,
+echo records and interval trace entries also share their respective limits.
+Node and call-depth limits are peaks. Each `--series` row starts with its own
+budget and empty exclusions.
+
+With `--assertion-coverage`, each attempt reports its own visits relative to
+the original domain size. A retry with exclusions always reports partial
+coverage. The same applies to a query with a rejected library dependency.
+
 ### Diagnosing rejected libraries
 
 Use `analyze model.scad --diagnose-use-errors` to investigate a finite model assertion after a syntax error in a library loaded through `use`. The report lists parser locations and calls to functions lost with the rejected translation unit. An unresolved call to one of these functions returns `undef` and skips its arguments. A syntax error reached through the main file’s own `include` chain remains fatal.
@@ -586,7 +619,7 @@ smaller set of input assignments first at each finite fork. Ties retain
 the default false-first DFS order. Both paths remain scheduled. Counting
 assignments costs time and a failing input can be on the larger path.
 This option can change the first witness, including whether native replay
-confirms it. An unsuccessful replay still returns `unconfirmed`. Use
+confirms it and how many retries are needed. Use
 finite machine queries without echo observation.
 
 ### Selecting numeric literals on a diagram
@@ -596,8 +629,8 @@ finite machine queries without echo observation.
 Both arms must be numeric literals. The condition runs once and all
 other conditionals retain lazy branching. Only finite machine queries
 without echo observation support this mode. The first candidate can
-change from DFS order to input order, and native replay still checks
-only the first candidate. The option is off by default.
+change from DFS order to input order. Native replay and retries apply
+in either order. The option is off by default.
 
 ### Pairing related finite inputs
 
