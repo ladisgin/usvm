@@ -778,6 +778,61 @@ function check(s) = let(x=rands(0,1,2,seed_value=s))
         result = self.run_cli(1, "confirmed", *args, "--trig-mode", "interval", "--inputs", '{"x":{"real":[-1,4]}}')
         self.assertLess(result["analysis"]["inputs"]["x"], 0)
 
+    def test_difference_sign_uses_only_unrounded_operands_and_zero_threshold(self):
+        source = self.write("sign.scad", """
+function exact(x,y) = x>y ? x-y>0 && 0>y-x : true;
+function shifted(x,y) = x>y ? (x+2^55)-(y+2^55)>0 : true;
+function offset(x,y) = x>y ? x-y>1 : true;
+""")
+        args = ("analyze", source, "--inputs", json.dumps(dict.fromkeys("xy", {"real": [1, 3]})))
+        for mode in ("interval", "taylor"):
+            check = (*args, "--trig-mode", mode, "--contract")
+            result = self.run_cli(0, "no_violation", *check, "exact", "--interval-max-boxes", "1")
+            self.assertEqual(0, result["analysis"]["metrics"]["pointsChecked"])
+            for name in ("shifted", "offset"):
+                self.run_cli(1, "confirmed", *check, name)
+
+    def test_repeated_inputs_are_proved_without_subdivision(self):
+        source = self.write("identities.scad", """
+function square_root(x) = x*x>=0 && sqrt(x*x)>=0;
+function guarded(x) = x==0 ? true : x/x==1;
+function positive(x) = abs(x)==x && abs(-x)==x && x/x==1;
+function negative(x) = abs(x)==-x && x/x==1;
+function transitive(x,y) = x>=y && y>0 ? x/x==1 : true;
+""")
+        for mode in ("interval", "taylor"):
+            for name, ends in (("square_root", [-1, 1]), ("guarded", [-1, 1]), ("positive", [1, 2]),
+                               ("negative", [-2, -1]), ("transitive", [-1, 1])):
+                with self.subTest(name=name, mode=mode):
+                    inputs = dict.fromkeys("xy" if name == "transitive" else "x", {"real": ends})
+                    report = self.run_cli(0, "no_violation", "analyze", source, "--contract", name,
+                                          "--trig-mode", mode, "--interval-max-boxes", "1",
+                                          "--inputs", json.dumps(inputs))
+                    metrics = report["analysis"]["metrics"]
+                    self.assertEqual((1, 0), (metrics["boxesChecked"], metrics["pointsChecked"]))
+
+    def test_repeated_input_rules_preserve_zero_and_independent_counterexamples(self):
+        source = self.write("controls.scad", """
+function nonnegative(x) = x*x>=0.0001;
+function unguarded(x) = x/x==1;
+function weak_guard(x) = x>=0 ? x/x==1 : true;
+function magnitude(x) = abs(x)==x;
+function independent_product(x,y) = x*y>=0;
+function independent_ratio(x,y) = x/y==1;
+""")
+        for name, ends, witness in (("nonnegative", [-1, 1], {"x": 0}),
+                                    ("unguarded", [-1, 1], {"x": 0}),
+                                    ("weak_guard", [-1, 1], {"x": 0}),
+                                    ("magnitude", [-1, 2], {"x": -1}),
+                                    ("independent_product", [-1, 1], {"x": 1, "y": -1}),
+                                    ("independent_ratio", [1, 2], {"x": 2, "y": 1})):
+            with self.subTest(name=name):
+                inputs = dict.fromkeys(witness, {"real": ends})
+                report = self.run_cli(1, "confirmed", "analyze", source, "--contract", name,
+                                      "--trig-mode", "interval", "--interval-max-boxes", "1",
+                                      "--inputs", json.dumps(inputs))
+                self.assertEqual(witness, report["analysis"]["inputs"])
+
     def test_norm_encloses_a_vector_across_zero_and_finds_its_minimum(self):
         source = self.write("length.scad", "function check(x) = let(d=norm([x,4])) d>=3.99 && d<=5.01;")
         args = ("analyze", source, "--contract", "check", "--trig-mode", "interval",
@@ -801,6 +856,26 @@ function check(s) = let(x=rands(0,1,2,seed_value=s))
                                "--interval-trace", "1")
         self.assertEqual("refine", witness["analysis"]["intervalTrace"][0]["status"])
         self.assertGreaterEqual(witness["analysis"]["inputs"]["x"], 3)
+
+    def test_extrema_preserve_touching_bounds_and_order_overlapping_inputs(self):
+        source = self.write("extrema.scad", """
+function constrain(v, minval, maxval) = min(maxval, max(minval, v));
+function bounded(x) = constrain(x,1,2)==x;
+function upper(x,y) = max(x,y)>=x;
+function lower(x,y) = min(x,y)<=y;
+function strict(x,y) = max(x,y)>x;
+""")
+        for mode in ("interval", "taylor"):
+            args = ("analyze", source, "--trig-mode", mode, "--interval-max-boxes", "1", "--contract")
+            pair = json.dumps(dict.fromkeys("xy", {"real": [1, 3]}))
+            for name, inputs in (("bounded", '{"x":{"real":[1,2]}}'), ("upper", pair), ("lower", pair)):
+                with self.subTest(mode=mode, name=name):
+                    metrics = self.run_cli(0, "no_violation", *args, name, "--inputs", inputs)["analysis"]["metrics"]
+                    self.assertEqual((1, 0), (metrics["boxesChecked"], metrics["pointsChecked"]))
+            strict = self.run_cli(1, "confirmed", *args, "strict", "--inputs", pair)
+            self.assertEqual({"x": 2, "y": 2}, strict["analysis"]["inputs"])
+            outside = self.run_cli(1, "confirmed", *args, "bounded", "--inputs", '{"x":{"real":[0,2]}}')
+            self.assertEqual({"x": 0}, outside["analysis"]["inputs"])
 
     def test_transitive_interval_order_proves_chains_and_replays_equal_endpoints(self):
         source = self.write("order.scad", """

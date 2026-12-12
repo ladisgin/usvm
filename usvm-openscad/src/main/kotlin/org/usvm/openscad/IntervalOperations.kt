@@ -91,7 +91,7 @@ private fun intervalListEqual(left: Any?, right: Any?, backend: RealTheoryBacken
     return true
 }
 
-/** Bound a *rounded* standalone instruction on a plain interval and a constant.
+/** Bound a *rounded* standalone instruction on an interval and a constant.
  * Binary64 multiplication and division by a finite nonzero constant are monotone.
  * A dot product may instead consume the unrounded product in an FMA. */
 private fun scaleBinary64(x: RealInterval, k: Double, divide: Boolean): RealInterval {
@@ -101,6 +101,21 @@ private fun scaleBinary64(x: RealInterval, k: Double, divide: Boolean): RealInte
     val b = if (divide) x.upper / k else x.upper * k
     if (!a.isFinite() || !b.isFinite()) throw IntervalRefinement("Scalar scale exceeds finite binary64 range")
     return RealInterval(minOf(a, b), maxOf(a, b))
+}
+
+/** Squaring is monotone on nonnegative magnitudes. Standalone binary64
+ * multiplication rounds once. A fused accumulation can use the exact product. */
+private fun square(x: RealInterval, unroundedProduct: Boolean): RealInterval {
+    val lo = maxOf(0.0, x.lower, -x.upper)
+    val hi = maxOf(abs(x.lower), abs(x.upper))
+    if (unroundedProduct) {
+        val magnitude = RealInterval(lo, hi)
+        val product = magnitude * magnitude
+        return RealInterval(maxOf(0.0, product.lower), product.upper)
+    }
+    val upper = hi * hi
+    if (!upper.isFinite()) throw IntervalRefinement("Square exceeds finite binary64 range")
+    return RealInterval(lo * lo, upper)
 }
 
 /** Keep structural operations that are independent of scalar contents. Every other
@@ -204,12 +219,26 @@ private fun intervalOperation(
         "min", "max" -> {
             val operands = (args.singleOrNull() as? List<*>) ?: args
             val ranges = operands.map { numeric(it, facts) }
-            // Preserve the identity of a selected continuous operand, e.g.
-            // max(base, rim) in a notch width correlated with the rim.
-            val i = if (op == "min") ranges.indices.minBy { ranges[it].upper }
-                else ranges.indices.maxBy { ranges[it].lower }
-            if (operands[i] is AffineValue && ranges.indices.all { j ->
-                    i == j || if (op == "min") ranges[i].upper < ranges[j].lower else ranges[i].lower > ranges[j].upper
+            // For a pair of real inputs use the existing path order, splitting
+            // only if needed. OpenSCAD retains the first argument on a tie.
+            if (operands.size == 2 && operands.all { it is AffineValue && it.input != null }) {
+                val relation = if (op == "min") "<=" else ">="
+                val firstWins = compare(relation, ranges[0], ranges[1])
+                    ?: facts.compare(relation, operands[0], operands[1])
+                if (firstWins != null) return operands[if (firstWins) 0 else 1]
+            }
+            // Preserve the affine operand even when its range touches a
+            // constant, e.g. min(2, max(1, x)) for x in [1,2]. A tie at
+            // zero can select a different sign, so keep the ordinary bounds.
+            val affine = ranges.indices.filter { operands[it] is AffineValue }
+            val i = if (op == "min") affine.minByOrNull { ranges[it].upper }
+                else affine.maxByOrNull { ranges[it].lower }
+            if (i != null && ranges.indices.all { j ->
+                    if (i == j) true else {
+                        val lo = if (op == "min") ranges[i].upper else ranges[j].upper
+                        val hi = if (op == "min") ranges[j].lower else ranges[i].lower
+                        lo < hi || (lo == hi && lo != 0.0)
+                    }
                 }) return operands[i]
             // Both extrema are monotone in every operand, including correlated operands.
             // Evaluation only selects an existing value, so no floating-point padding is needed.
@@ -218,6 +247,8 @@ private fun intervalOperation(
         }
     }
 
+    // Equal bounds or error terms need not represent the same concrete value.
+    fun repeatedInput() = (first as? AffineValue)?.input?.takeIf { it == (second as? AffineValue)?.input }
     fun a() = numeric(first, facts)
     fun b() = numeric(second, facts)
     fun linear(bounds: RealInterval): Any {
@@ -231,17 +262,21 @@ private fun intervalOperation(
             "+" -> if (args.size == 1) (first as? AffineValue) ?: a() else linear(a() + b())
             "-" -> if (args.size == 1) (first as? AffineValue)?.negated() ?: -a() else linear(a() - b())
             "*" -> when {
-                !unroundedProduct && first is RealInterval && second is Number ->
-                    scaleBinary64(first, second.toDouble(), divide = false)
-                !unroundedProduct && second is RealInterval && first is Number ->
-                    scaleBinary64(second, first.toDouble(), divide = false)
+                repeatedInput() != null -> square(a(), unroundedProduct)
                 first is AffineValue && second is Number && second.toDouble() == -1.0 -> first.negated()
                 second is AffineValue && first is Number && first.toDouble() == -1.0 -> second.negated()
+                !unroundedProduct && second is Number && intervalBoundsOrNull(first) != null ->
+                    linear(scaleBinary64(a(), second.toDouble(), divide = false))
+                !unroundedProduct && first is Number && intervalBoundsOrNull(second) != null ->
+                    linear(scaleBinary64(b(), first.toDouble(), divide = false))
                 else -> linear(a() * b())
             }
-            "/" -> if (first is RealInterval && second is Number)
-                scaleBinary64(first, second.toDouble(), divide = true)
-            else linear(a() / b())
+            "/" -> when {
+                repeatedInput()?.let(facts::excludesZero) == true -> 1.0
+                second is Number && intervalBoundsOrNull(first) != null ->
+                    linear(scaleBinary64(a(), second.toDouble(), divide = true))
+                else -> linear(a() / b())
+            }
             "<", "<=", ">", ">=", "==", "!=" -> {
                 compare(op, a(), b())?.let { return it }
                 val left = AffineValue.of(first)
@@ -278,6 +313,8 @@ private fun intervalOperation(
             "atan2" -> a().atan2Degrees(b())
             "abs" -> a().let {
                 when {
+                    first is AffineValue && it.lower > 0 -> first
+                    first is AffineValue && it.upper < 0 -> first.negated()
                     it.lower >= 0 -> it
                     it.upper <= 0 -> -it
                     else -> RealInterval(0.0, maxOf(abs(it.lower), it.upper))

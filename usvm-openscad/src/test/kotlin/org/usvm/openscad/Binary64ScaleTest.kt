@@ -35,6 +35,22 @@ class Binary64ScaleTest {
     }
 
     @Test
+    fun affineScalingKeepsRoundedBoundsAndAllowsFusedDotProducts() {
+        val delta = Math.scalb(1.0, -27)
+        val point = 1.0 + delta
+        val k = 1.0 - delta
+        val x = AffineValue.input("x", RealInterval(point, point))
+        for (product in listOf(op("*", x, k), op("*", k, x))) {
+            assertEquals(RealInterval(1.0, 1.0), (product as AffineValue).bounds)
+        }
+        val dot = op("*", listOf(-1.0, x), listOf(1.0, k))
+        val bounds = requireNotNull(intervalBoundsOrNull(dot))
+        assertTrue(bounds.lower <= -delta * delta && bounds.upper >= 0.0)
+        val tiny = AffineValue.input("tiny", RealInterval(-Double.MIN_VALUE, Double.MIN_VALUE))
+        assertEquals(RealInterval(-0.0, 0.0), intervalBoundsOrNull(op("/", tiny, 3.0)))
+    }
+
+    @Test
     fun scalingHandlesSignsSubnormalEndpointsAndNonfiniteResults() {
         val span = RealInterval(-1.0, 3.0)
         assertEquals(RealInterval(-6.0, 2.0), op("*", -2.0, span))
@@ -50,6 +66,43 @@ class Binary64ScaleTest {
         }
         assertFailsWith<IntervalRefinement> { op("/", span, -0.0) }
         assertFailsWith<IntervalRefinement> { op("*", span, Double.MAX_VALUE) }
+    }
+
+    @Test
+    fun differenceSignAtSubnormalInputsRequiresAStrictPathConstraint() {
+        val span = RealInterval(0.0, 2 * Double.MIN_VALUE)
+        val x = AffineValue.input("x", span)
+        val y = AffineValue.input("y", span)
+        val difference = op("-", x, y)
+        val root = OrderFacts()
+        val split = assertFailsWith<OrderSplit> { root.compare(">", x, y) }
+        assertEquals(null, root.compare(">", difference, 0.0))
+        assertEquals(true, root.assume(split, true).compare(">", difference, 0.0))
+        assertEquals(false, root.assume(split, false).compare("<", 0.0, difference))
+        assertEquals(null, root.assume(split, true).compare(">", difference, Double.MIN_VALUE))
+    }
+
+    @Test
+    fun repeatedInputSquareHandlesNegativeBoundsUnderflowAndOverflow() {
+        val x = AffineValue.input("x", RealInterval(-3.0, -2.0))
+        assertEquals(RealInterval(4.0, 9.0), op("*", x, x))
+        val tiny = AffineValue.input("tiny", RealInterval(Double.MIN_VALUE, 1e-200))
+        assertEquals(RealInterval(0.0, 0.0), op("*", tiny, tiny))
+        assertEquals(1.0, op("/", tiny, tiny))
+        val huge = AffineValue.input("huge", RealInterval(1.0, Double.MAX_VALUE))
+        assertFailsWith<IntervalRefinement> { op("*", huge, huge) }
+    }
+
+    @Test
+    fun repeatedInputSquareStillEnclosesUnroundedDotProduct() {
+        val delta = Math.scalb(1.0, -27)
+        val point = 1.0 + delta
+        val x = AffineValue.input("x", RealInterval(point, point))
+        val rounded = point * point
+        assertEquals(RealInterval(rounded, rounded), op("*", x, x))
+        // A fused addition retains the residual delta^2 that scalar multiplication loses.
+        val result = op("*", listOf(-rounded, x), listOf(1.0, x)) as RealInterval
+        assertTrue(result.lower <= 0.0 && result.upper >= delta * delta)
     }
 
     @Test

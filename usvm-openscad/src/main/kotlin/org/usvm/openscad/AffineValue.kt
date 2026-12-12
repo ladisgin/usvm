@@ -46,6 +46,16 @@ internal data class AffineValue(
     fun sameRoundedValue(other: AffineValue): Boolean =
         roundedOnce && other.roundedOnce && coefficients == other.coefficients && offset.compareTo(other.offset) == 0
 
+    // A finite, once-rounded difference of two binary64 inputs has their
+    // order sign: distinct inputs differ by at least the smallest subnormal.
+    // Earlier rounding, non-unit coefficients or an offset invalidate this rule.
+    fun differenceInputs(): Pair<RealInput, RealInput>? {
+        if (!roundedOnce || offset.signum() != 0 || coefficients.size != 2) return null
+        val x = coefficients.entries.firstOrNull { it.value.compareTo(BigDecimal.ONE) == 0 } ?: return null
+        val y = coefficients.entries.firstOrNull { it.value.compareTo(-BigDecimal.ONE) == 0 } ?: return null
+        return x.key to y.key
+    }
+
     fun linear(op: String, other: AffineValue, interval: RealInterval, facts: OrderFacts): Any {
         val form = when (op) {
             "+" -> copy(coefficients = combine(other, false), offset = offset + other.offset, error = error + other.error)
@@ -61,10 +71,12 @@ internal data class AffineValue(
                 if (!reciprocal.isFinite()) return interval
                 val q = BigDecimal(reciprocal)
                 val product = scaled(q)
-                // x/c - x*q = (x/c)*(1-c*q). The interval encloses the true
-                // quotient, including when reciprocal rounding is subnormal.
+                // x/c - x*q = (x/c)*(1-c*q). The interval can enclose only
+                // the rounded quotient. Allow an ulp for the exact magnitude,
+                // even when both endpoints have underflowed to zero.
                 val residual = (BigDecimal.ONE - other.offset * q).abs()
-                val maxQuotient = BigDecimal(maxOf(abs(interval.lower), abs(interval.upper)))
+                val magnitude = maxOf(abs(interval.lower), abs(interval.upper))
+                val maxQuotient = BigDecimal(magnitude) + BigDecimal(Math.ulp(magnitude))
                 product.copy(error = product.error + maxQuotient * residual)
             }
             else -> return interval

@@ -26,14 +26,30 @@ internal class OrderFacts(
 ) {
     fun domain(input: RealInput) = domains[input] ?: input.domain
 
+    // Closed bounds retain a zero endpoint after a strict comparison. Check
+    // existing path facts without creating a new branch for an unguarded division.
+    fun excludesZero(input: RealInput): Boolean {
+        val range = domain(input)
+        if (range.lower > 0.0 || range.upper < 0.0) return true
+        val direct = orders[input]?.get(0.0) ?: ALL
+        return direct and EQUAL == 0 || implied(input, 0.0) and EQUAL == 0
+    }
+
     fun compare(op: String, a: Any?, b: Any?): Boolean? {
         fun operand(value: Any?): Any? = when (value) {
             is AffineValue -> value.input
             is Number -> value.toDouble().let { if (it == 0.0) 0.0 else it }
             else -> null
         }
-        val left = operand(a) ?: return null
-        val right = operand(b) ?: return null
+        // Reuse a path constraint on x and y for x-y compared with zero.
+        // A missing constraint leaves the original refinement policy intact.
+        val difference = when {
+            a is AffineValue && b is Number && b.toDouble() == 0.0 -> a.differenceInputs()
+            b is AffineValue && a is Number && a.toDouble() == 0.0 -> b.differenceInputs()?.let { it.second to it.first }
+            else -> null
+        }
+        val left = difference?.first ?: operand(a) ?: return null
+        val right = difference?.second ?: operand(b) ?: return null
         val mask = when (op) {
             "<" -> LESS
             ">" -> GREATER
@@ -49,7 +65,9 @@ internal class OrderFacts(
             else -> null
         }
         val direct = if (left == right) EQUAL else orders[left]?.get(right) ?: ALL
-        return decide(direct) ?: decide(implied(left, right)) ?: throw OrderSplit(left, right, mask)
+        val answer = decide(direct) ?: decide(implied(left, right))
+        if (answer != null || difference != null) return answer
+        throw OrderSplit(left, right, mask)
     }
 
     // Compute just the requested row of the closure before forking. Intersect

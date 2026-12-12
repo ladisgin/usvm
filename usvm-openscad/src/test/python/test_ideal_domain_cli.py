@@ -51,7 +51,11 @@ class IdealDomainCliTest(unittest.TestCase):
             with self.subTest(size=size):
                 code, report = self.execute(f'cube([{size},1,1]);', domain=domain)
                 self.assertEqual((code, report['status']), (0, 'ideal_satisfied'), report)
-                self.assertGreater(report['analysis']['metrics']['boxesChecked'], 1)
+                boxes = report['analysis']['metrics']['boxesChecked']
+                if size == 'r*r+1':
+                    self.assertEqual(boxes, 1)
+                else:
+                    self.assertGreater(boxes, 1)
                 self.assertTrue(report['analysis']['idealCoverage']['complete'])
         code, report = self.execute('sphere(r);', domain=[1, 2])
         self.assertEqual((code, report['status']), (3, 'inconclusive'), report)

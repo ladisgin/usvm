@@ -124,6 +124,20 @@ class IntervalMachineTest {
     }
 
     @Test
+    fun equalRealInputsKeepTheFirstOperandInBothExtrema() {
+        val range = org.usvm.approximation.RealInterval(1.0, 3.0)
+        val x = AffineValue.input("x", range)
+        val y = AffineValue.input("y", range)
+        val facts = OrderFacts()
+        val equality = assertFailsWith<OrderSplit> { facts.compare("==", x, y) }
+        val equal = facts.assume(equality, true)
+        for (op in listOf("min", "max")) {
+            assertEquals(x, intervalOperation(op, listOf(x, y), IntervalRealTheory, equal))
+            assertEquals(y, intervalOperation(op, listOf(y, x), IntervalRealTheory, equal))
+        }
+    }
+
+    @Test
     fun realMinAndMaxEncloseVariableAndConstantProfiles() {
         for ((op, comparison, other) in listOf(Triple("max", ">=", "[\"lit\",2]"),
             Triple("min", "<=", "[\"lit\",2]"))) {
