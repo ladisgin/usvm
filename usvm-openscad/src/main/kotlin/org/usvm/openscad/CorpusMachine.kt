@@ -367,6 +367,7 @@ private class Executor(
             state.todo.removeLast().invoke(state)
         } catch (e: IntervalRefinement) {
             refinementSource = state.source
+            if (intervalBackend != null) candidateBounds = state.orderFacts.probeBounds(e.upperEndpoints)
             throw e
         }
         return StepResult(listOfNotNull(alternative).asSequence(), state.path != diagrams.constant(false))
@@ -454,11 +455,7 @@ private class Executor(
         if (intervalBackend != null) {
             // Order facts overapproximate this path. Only concrete re-execution
             // can decide whether the suggested input really violates the goal.
-            candidateBounds = overrides.mapNotNull { (name, value) ->
-                val input = (value as? AffineValue)?.input ?: return@mapNotNull null
-                val narrowed = state.orderFacts.domain(input)
-                if (narrowed == input.domain) null else name to narrowed
-            }.toMap()
+            candidateBounds = state.orderFacts.probeBounds()
         }
         return model
     }

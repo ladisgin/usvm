@@ -6,7 +6,11 @@ import org.usvm.approximation.RealTheoryBackend
 import org.usvm.approximation.TrigonometricFunction
 import kotlin.math.abs
 
-internal class IntervalRefinement(message: String, val split: IntervalSplitHint? = null) : RuntimeException(message)
+internal class IntervalRefinement(
+    message: String,
+    val split: IntervalSplitHint? = null,
+    val upperEndpoints: Map<RealInput, Boolean> = emptyMap(),
+) : RuntimeException(message)
 
 // Delay the order split until a consumer actually needs the selected input.
 // The two operands are already evaluated real inputs, never expressions.
@@ -325,10 +329,20 @@ private fun intervalOperation(
                 val right = AffineValue.of(second)
                 if (left != null && right != null) {
                     if (left.sameRoundedValue(right)) return op in listOf("==", "<=", ">=")
-                    val (lo, hi) = left.subtractForm(right).exactRange(facts)
+                    val difference = left.subtractForm(right)
+                    val (lo, hi) = difference.exactRange(facts)
                     val signs = RealInterval(lo.signum().toDouble(), hi.signum().toDouble())
                     compare(op, signs, RealInterval(0.0, 0.0))?.let { return it }
                     facts.compare(op, first, second)?.let { return it }
+                    // Approach the end of the affine difference nearest zero.
+                    // At a tie, prefer the side that can falsify the comparison.
+                    // Rounding and surrounding Boolean expressions can change
+                    // the result, so this only suggests a concrete probe.
+                    val distance = lo.abs().compareTo(hi.abs())
+                    val maximize = distance > 0 || (distance == 0 && (op == "<" || op == "<="))
+                    val ends = difference.coefficients.filterValues { it.signum() != 0 }
+                        .mapValues { (_, coefficient) -> (coefficient.signum() > 0) == maximize }
+                    throw IntervalRefinement("Overlapping intervals in $op", upperEndpoints = ends)
                 }
                 throw IntervalRefinement("Overlapping intervals in $op")
             }

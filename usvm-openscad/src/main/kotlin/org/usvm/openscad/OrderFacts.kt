@@ -26,6 +26,33 @@ internal class OrderFacts(
 ) {
     fun domain(input: RealInput) = domains[input] ?: input.domain
 
+    /** A probe may use a corner of the current path while the proof and both
+     * children still cover the original box. No constraint is added here. */
+    fun probeBounds(upperEndpoints: Map<RealInput, Boolean> = emptyMap()): Map<String, RealInterval> {
+        val result = domains.mapKeysTo(linkedMapOf()) { it.key.name }
+        fun endpoint(input: RealInput, upper: Boolean) {
+            val range = domain(input)
+            val value = if (upper) range.upper else range.lower
+            result[input.name] = RealInterval(value, value)
+        }
+        if (upperEndpoints.isNotEmpty()) {
+            for ((input, upper) in upperEndpoints) endpoint(input, upper)
+            return result
+        }
+        // A strict order on identical domains leaves both closed intervals
+        // unchanged. The midpoint and both diagonal probes keep x == y.
+        for ((left, adjacent) in orders) {
+            if (left !is RealInput || left in domains) continue
+            for ((right, mask) in adjacent) {
+                if (right !is RealInput || right in domains || left.domain != right.domain || mask and EQUAL != 0) continue
+                endpoint(left, mask == GREATER)
+                endpoint(right, mask != GREATER)
+                return result
+            }
+        }
+        return result
+    }
+
     // Closed bounds retain a zero endpoint after a strict comparison. Check
     // existing path facts without creating a new branch for an unguarded division.
     fun excludesZero(input: RealInput): Boolean {
