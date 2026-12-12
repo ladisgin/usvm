@@ -63,6 +63,10 @@ internal fun validateMachineIr(program: JsonObject): IntArray? {
         }
         readIdealZContract(contract)
     }
+    program["batchSplits"]?.let {
+        require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "batchSplits: expected a Boolean" }
+        require(!it.asBoolean || program.has("idealZContract")) { "batchSplits requires idealZContract" }
+    }
     program["reclaimCallNodes"]?.let {
         require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "reclaimCallNodes: expected a Boolean" }
         require(!it.asBoolean || !program.has("continuousInputs") &&

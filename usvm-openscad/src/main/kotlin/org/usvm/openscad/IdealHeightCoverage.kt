@@ -19,7 +19,7 @@ internal fun readIdealZContract(value: JsonElement): IntervalGeometryCheck.AxisB
 }
 
 /** Cover all representable inputs. A split hint guides the partition only:
- * both children must still be evaluated with interval semantics. */
+ * every child must still be evaluated with interval semantics. */
 internal fun coverIdealHeight(
     input: String,
     domain: RealInterval,
@@ -73,17 +73,25 @@ internal fun coverIdealHeight(
         if (box.lower == box.upper)
             return result("inconclusive", "Unresolved singleton interval: " + assessment["reason"].asString)
 
-        val hint = assessment.getAsJsonObject("intervalSplit")?.takeIf { it["input"].asString == input }
-            ?.get("leftUpper")?.asDouble?.takeIf { it >= box.lower && it < box.upper }
+        val split = assessment.getAsJsonObject("intervalSplit")?.takeIf { it["input"].asString == input }
+        val hint = split?.get("leftUpper")?.asDouble?.takeIf { it >= box.lower && it < box.upper }
         val width = box.upper - box.lower
         val middle = if (width.isFinite()) box.lower + width * 0.5 else box.lower * 0.5 + box.upper * 0.5
-        val cut = hint ?: middle.coerceIn(box.lower, Math.nextDown(box.upper))
-        // At a zero boundary retain both IEEE signs in the closed interval touching it.
-        val leftHigh = if (cut == 0.0) 0.0 else cut
-        val rightLow = Math.nextUp(cut).let { if (it == 0.0) -0.0 else it }
+        val cuts = mutableListOf(hint ?: middle.coerceIn(box.lower, Math.nextDown(box.upper)))
+        if (hint != null) split.getAsJsonArray("additionalLeftUppers")?.forEach { value ->
+            val cut = value.asDouble
+            if (cut > cuts.last() && cut < box.upper) cuts.add(cut)
+        }
+        // Push in reverse order so the leftmost child is evaluated first.
+        // At a zero boundary retain both IEEE signs in the interval touching it.
         pending.removeLast()
-        pending.addLast(RealInterval(rightLow, box.upper))
-        pending.addLast(RealInterval(box.lower, leftHigh))
+        var upper = box.upper
+        for (cut in cuts.asReversed()) {
+            val rightLow = Math.nextUp(cut).let { if (it == 0.0) -0.0 else it }
+            pending.addLast(RealInterval(rightLow, upper))
+            upper = if (cut == 0.0) 0.0 else cut
+        }
+        pending.addLast(RealInterval(box.lower, upper))
     }
     return result(when (relations.singleOrNull()) {
         "satisfied" -> "ideal_satisfied"

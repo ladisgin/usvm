@@ -58,6 +58,7 @@ internal fun analyzeIntervals(
         requireNotNull(it.asString.toIntOrNull()?.takeIf { limit -> limit > 0 }) { "intervalTraceLimit must be a positive integer" }
     } ?: 0
     val ideal = program.has("idealZContract")
+    val batchSplits = program["batchSplits"]?.asBoolean == true
     val trace = JsonArray()
     val limits = program.getAsJsonObject("limits")
     val maxSteps = limits?.get("maxSteps")?.asInt ?: 1_000_000
@@ -83,8 +84,9 @@ internal fun analyzeIntervals(
         var idealZ: JsonObject? = null
         if (!ideal && trace.size() < traceLimit) geometry.onUnresolvedZ = { if (idealZ == null) idealZ = it }
         val report = try {
-            if (ideal) DiscreteRangeHints.withTracking { execute(values, intervalEvaluation, maxSteps - steps, geometry) }
-            else execute(values, intervalEvaluation, maxSteps - steps, geometry)
+            if (ideal) DiscreteRangeHints.withTracking(if (batchSplits) maxBoxes - boxes - 1 else 1) {
+                execute(values, intervalEvaluation, maxSteps - steps, geometry)
+            } else execute(values, intervalEvaluation, maxSteps - steps, geometry)
         } finally {
             geometry.onUnresolvedZ = null
         }

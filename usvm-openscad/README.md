@@ -560,3 +560,20 @@ axes and reachable nodes per witness query is bounded by `maxNodes`.
 Exceeding this bound reports `budget_exhausted`. Both diagram shape
 and the cost of finding a witness can change, so compare both modes
 with the same limits on the target model.
+
+### Batching loop range splits for ideal Z coverage
+
+Use `analyze --geometry-engine ideal-csg-z --batch-splits` or set
+`"batchSplits": true` in machine IR with `idealZContract`. By default the
+engine locates one change in a loop bound at a time. With this option it
+can replay a supported scalar expression containing `floor` or `ceil` to
+suggest up to eight changes during one refinement. For example, on
+`[1,5]` the range `[1:floor(r)]` has five distinct lengths. The engine
+can assess all five subdomains after a single refinement.
+
+Each child still needs an independent interval assessment. A different
+execution path or a nonmonotone expression can require further subdivision.
+The step and box limits still apply. Unassessed intervals remain in
+`analysis.idealCoverage.unresolved`. With `--interval-trace N`, inspect
+`intervalSplit.leftUpper` and the optional `additionalLeftUppers` array
+for the inclusive binary64 endpoints of the proposed splits.

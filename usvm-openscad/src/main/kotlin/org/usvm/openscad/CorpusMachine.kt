@@ -209,6 +209,9 @@ private class Executor(
                 add("intervalSplit", JsonObject().apply {
                     addProperty("input", hint.input)
                     addProperty("leftUpper", hint.leftUpper)
+                    if (hint.additionalLeftUppers.isNotEmpty()) add("additionalLeftUppers", JsonArray().apply {
+                        hint.additionalLeftUppers.forEach { add(it) }
+                    })
                 })
             }
         }

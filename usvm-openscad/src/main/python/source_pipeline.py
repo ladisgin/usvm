@@ -199,6 +199,8 @@ def make_parser():
                          help="maximum number of boxes assessed over continuous inputs")
     analyze.add_argument("--interval-trace", type=positive_int, metavar="N",
                          help="report the first N interval assessments and point probes in execution order")
+    analyze.add_argument("--batch-splits", action="store_true",
+                         help="suggest up to eight loop range transitions per ideal-csg-z refinement")
     analyze.add_argument("--inputs", metavar="JSON|@FILE",
                          help='finite choices, e.g. \'{"x":[1,2],"y":{"min":1,"max":10}}\'')
     analyze.add_argument("--max-geometry-evaluations", type=positive_int,
@@ -399,6 +401,8 @@ def execute(args):
         raise InputError("CSG observation requires a model or module and one finite input configuration")
     geometry = None
     ideal_z = args.geometry_engine == "ideal-csg-z"
+    if args.batch_splits and not ideal_z:
+        raise InputError("--batch-splits requires --geometry-engine ideal-csg-z")
     if ideal_z and (args.geometry is None or len(continuous) != 1 or any(len(v) != 1 for v in domains.values())):
         raise InputError("ideal-csg-z requires --geometry, one real input, and singleton finite inputs")
     hybrid = args.geometry_engine == "hybrid"
@@ -440,6 +444,9 @@ def execute(args):
                              inspect_complexity=args.csg_complexity, ideal_z=ideal_z, **target)
     if hybrid:
         program["hybridGeometry"] = True
+    if args.batch_splits:
+        program["batchSplits"] = True
+        report["batchSplits"] = True
     use_diagnostics = program.pop("useDiagnostics", None)
     if use_diagnostics:
         report["useDiagnostics"] = use_diagnostics

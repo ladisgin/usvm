@@ -6,24 +6,31 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 
-internal data class IntervalSplitHint(val input: String, val leftUpper: Double)
+internal data class IntervalSplitHint(
+    val input: String,
+    val leftUpper: Double,
+    val additionalLeftUppers: List<Double> = emptyList(),
+)
 
 /**
  * A split suggestion for a variable range operand. Track only short, one-input
  * scalar computations involving floor/ceil. Replaying this expression to locate a
  * boundary does not execute the model, call geometry, or discharge any property.
- * Both children must be independently assessed, even when the expression is not
+ * All children must be independently assessed, even when the expression is not
  * monotone or another execution path computes a different range.
  */
 internal object DiscreteRangeHints {
     private data class Expr(
         val axis: RealInput, val depth: Int, val discrete: Boolean, val eval: (Double) -> Double,
     )
-    private val current = ThreadLocal<IdentityHashMap<Any, Expr>>()
+    private class Tracking(val maxCuts: Int) {
+        val table = IdentityHashMap<Any, Expr>()
+    }
+    private val current = ThreadLocal<Tracking>()
 
-    fun <T> withTracking(block: () -> T): T {
+    fun <T> withTracking(maxCuts: Int = 1, block: () -> T): T {
         val previous = current.get()
-        current.set(IdentityHashMap())
+        current.set(Tracking(maxCuts.coerceIn(1, 8)))
         try {
             return block()
         } finally {
@@ -35,7 +42,7 @@ internal object DiscreteRangeHints {
         table[v] ?: (v as? AffineValue)?.input?.let { Expr(it, 0, false) { x -> x } }
 
     fun record(op: String, args: List<Any?>, result: Any?) {
-        val table = current.get() ?: return
+        val table = current.get()?.table ?: return
         if (result !is AffineValue && result !is RealInterval) return
         if (table.size >= 8192 || table.containsKey(result)) return
         val operands = if (op == "min" || op == "max") (args.singleOrNull() as? List<*>) ?: args else args
@@ -82,11 +89,27 @@ internal object DiscreteRangeHints {
     }
 
     fun suggest(value: Any?): IntervalSplitHint? {
-        val expr = expression(current.get() ?: return null, value) ?: return null
+        val tracking = current.get() ?: return null
+        val expr = expression(tracking.table, value) ?: return null
         if (!expr.discrete) return null
         val axis = expr.axis
-        val lo = axis.domain.lower
         val hi = axis.domain.upper
+        val first = transition(expr, axis.domain.lower, hi) ?: return null
+        if (tracking.maxCuts == 1) return IntervalSplitHint(axis.name, first)
+
+        // Reuse only the scalar replay on the remaining suffix. It can miss
+        // changes (e.g. abs) or cease to describe the active execution path.
+        val extra = mutableListOf<Double>()
+        var cut = first
+        while (extra.size + 1 < tracking.maxCuts) {
+            val lo = Math.nextUp(cut).let { if (it == 0.0) -0.0 else it }
+            cut = transition(expr, lo, hi) ?: break
+            extra.add(cut)
+        }
+        return IntervalSplitHint(axis.name, first, extra)
+    }
+
+    private fun transition(expr: Expr, lo: Double, hi: Double): Double? {
         val first = expr.eval(lo)
         val last = expr.eval(hi)
         if (lo >= hi || !first.isFinite() || !last.isFinite() || first == last) return null
@@ -102,6 +125,6 @@ internal object DiscreteRangeHints {
             if (next == first) lower = middle else upper = middle
         }
         val cut = Double.fromBits(ordered(lower))
-        return if (cut >= lo && cut < hi) IntervalSplitHint(axis.name, cut) else null
+        return cut.takeIf { it >= lo && it < hi }
     }
 }
