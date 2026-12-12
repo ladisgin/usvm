@@ -36,6 +36,51 @@ class IntervalGeometryTest {
     }
 
     @Test
+    fun overlappingCubesMustCoverBothClosedPartsOfTheProbe() {
+        val cube = node("cube", "size" to listOf(2, 2, RealInterval(3.0, 4.0)))
+        val low = listOf(0.5, 0.5, 0.5)
+        val high = listOf(2.5, 1.5, 1.5)
+        fun shift(x: Any, y: Double = 0.0) = node("translate", "v" to listOf(x, y, 0), children = cube)
+        assertTrue(check("contains_box", cube + shift(1.0), low, high))
+        // The midpoint misses the overlap. The next cut must still cover
+        // both original ends and all positions of the moving cube.
+        val union = node("union", children = shift(RealInterval(1.6, 1.7)) + cube)
+        assertTrue(check("contains_box", union, low, high))
+        for (second in listOf(shift(2.1), shift(2.0), shift(1.99), shift(1.0, 1.1),
+                              shift(RealInterval(1.0, 2.1)))) {
+            assertFailsWith<IntervalRefinement> { check("contains_box", cube + second, low, high) }
+        }
+        assertEquals(0, kernel.evaluations)
+    }
+
+    @Test
+    fun cubePairIncludesBothExtraTraversalsInTheNodeBudget() {
+        for (limit in listOf(8, 9)) {
+            val engine = GeometryExecution(limit, 1) { _, _ -> error("unexpected render") }
+            val size = listOf(2, 2, RealInterval(3.0, 4.0))
+            val cube = engine.node(listOf("cube", listOf("size"), listOf(size), emptyList<Any>()))
+            val other = engine.node(listOf("translate", listOf("v"), listOf(listOf(1, 0, 0)), cube))
+            val query = """{"kind":"contains_box","min":[0.5,0.5,0.5],"max":[2.5,1.5,1.5]}"""
+            val args = listOf(query, cube + other)
+            if (limit == 8) assertFailsWith<IntervalRefinement> { engine.check(args) }
+            else assertTrue(engine.check(args))
+        }
+    }
+
+    @Test
+    fun optionalCubeCutsReserveTheOtherClausesTraversalBudget() {
+        for (limit in listOf(9, 18)) {
+            val engine = GeometryExecution(limit, 1, hybrid = true) { _, _ -> true }
+            val cube = engine.node(listOf("cube", listOf("size"), listOf(2), emptyList<Any>()))
+            val other = engine.node(listOf("translate", listOf("v"), listOf(listOf(1, 0, 0)), cube))
+            val probe = """{"kind":"contains_box","min":[0.5,0.5,0.5],"max":[2.5,1.5,1.5]}"""
+            val query = """{"kind":"all","checks":[$probe,$probe]}"""
+            assertTrue(engine.check(listOf(query, cube + other)))
+            assertEquals(if (limit == 9) 1 else 0, engine.geometryFallbacks)
+        }
+    }
+
+    @Test
     fun intervalBoundsRequireTheWholeRangeToMeetTheTarget() {
         val goal = IntervalGeometryCheck.AxisBounds(2, null, 4.0, 0.5)
         val min = RealInterval(-10.0, 0.0)

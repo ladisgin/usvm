@@ -438,6 +438,24 @@ translate([0,0,-0.001]) linear_extrude(height=4.002) {
         result = self.analyze(0, "no_violation", center, "--inputs", '{"fit":[2.89]}', "--geometry-engine", "hybrid")
         self.assertEqual(1, result["analysis"]["metrics"]["geometryFallbacks"])
 
+    def test_joint_cube_coverage_and_gap(self):
+        query = {"kind": "contains_box", "min": [0.5, 0.5, 0.5], "max": [2.5, 1.5, 1.5]}
+        source = "h=3; cube([2,2,h]); translate([%s,0,0]) cube([2,2,h]);"
+        self.model.write_text(source % "1")
+        args = ("--inputs", '{"h":{"real":[3,4]}}', "--trig-mode", "interval", "--interval-max-boxes", "1")
+        proof = self.analyze(0, "no_violation", query, *args)
+        metrics = proof["analysis"]["metrics"]
+        self.assertEqual((1, 0, 0), (metrics["boxesChecked"], metrics["pointsChecked"], metrics["geometryEvaluations"]))
+        finite = ("--inputs", '{"h":[3,4]}', "--geometry-engine")
+        hybrid = self.analyze(0, "no_violation", query, *finite, "hybrid")
+        counts = hybrid["analysis"]["metrics"]
+        self.assertEqual((2, 0, 0), (counts["analyticalDecisions"], counts["geometryFallbacks"],
+                                     counts["geometryEvaluations"]))
+        self.analyze(0, "no_violation", query, *finite, "native")
+        self.model.write_text(source % "2.1")
+        failure = self.analyze(1, "confirmed", query, *args)
+        self.assertFalse(failure["replay"]["observation"]["passed"])
+
     def test_continuous_rectangular_frame_and_replay(self):
         self.model.write_text("""
 t=1;

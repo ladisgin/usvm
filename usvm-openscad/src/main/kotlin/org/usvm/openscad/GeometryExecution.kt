@@ -392,8 +392,10 @@ internal class GeometryExecution(
             val roots by lazy { boundsTrees(query.roots) { ++visits } }
             val extrema = mutableMapOf<Int, Pair<RealInterval, RealInterval>>()
             var fallback = false
+            var remainingChecks = checks.size
             val passed = try {
                 checks.all { check ->
+                    remainingChecks--
                     when (check) {
                         is IntervalGeometryCheck.AxisBounds -> check.check(extrema.getOrPut(check.axis) {
                             boundsChecks++
@@ -408,8 +410,14 @@ internal class GeometryExecution(
                             fun relationAt(box: GeometryBox) = unionRelations(query.roots.map { classify(it, box, 1) })
                             val before = visits
                             val relation = relationAt(check.box)
+                            val cost = visits - before
+                            if (!pointProbe && check.required == BoxRelation.INSIDE && relation == BoxRelation.UNKNOWN &&
+                                isCubePair(query.roots) &&
+                                // Leave one full traversal per remaining clause. Optional
+                                // probes must not block a later check or its native fallback.
+                                coversByPair(check.box, (maxNodes - visits) / cost - remainingChecks, ::relationAt)
+                            ) return@all true
                             if (pointProbe && relation == BoxRelation.UNKNOWN) {
-                                val cost = visits - before
                                 // One strictly opposite subvolume refutes the universal
                                 // requirement. Passing subvolumes never prove it.
                                 for (strip in faceStrips(check.box)) {
@@ -456,6 +464,48 @@ internal class GeometryExecution(
         val passed = observe(source, contract)
         results[query] = passed
         return passed
+    }
+
+    private fun isCubePair(roots: List<Shape>): Boolean {
+        val single = roots.singleOrNull()?.let { nodes[it.handle] }
+        val parts = if (single?.operator == "union") single.children else roots
+        return parts.size == 2 && parts.all { part ->
+            val node = nodes[part.handle]
+            node.operator == "cube" || (node.operator == "translate" &&
+                node.children.singleOrNull()?.let { nodes[it.handle].operator } == "cube")
+        }
+    }
+
+    // Look for a cut inside an overlap. Each closed part must be contained
+    // with the ordinary vertex and translation guards, including the cut.
+    // A failed search only declines this proof. Each call traverses the same
+    // fixed tree as the initial test and shares its node budget.
+    private fun coversByPair(box: GeometryBox, remaining: Int, relation: (GeometryBox) -> BoxRelation): Boolean {
+        var budget = remaining
+        for ((axis, original) in box.axes.withIndex()) {
+            var lo = original.lower
+            var hi = original.upper
+            fun inside(start: Double, end: Double): Boolean {
+                val axes = box.axes.toMutableList()
+                axes[axis] = RealInterval(start, end)
+                return relation(box.copy(axes = axes)) == BoxRelation.INSIDE
+            }
+            for (attempt in 1..8) {
+                if (budget < 2) return false
+                val cut = lo + (hi - lo) / 2
+                if (cut <= lo || cut >= hi) break
+                budget -= 2
+                val left = inside(original.lower, cut)
+                val right = inside(cut, original.upper)
+                when {
+                    left && right -> return true
+                    left -> lo = cut
+                    right -> hi = cut
+                    else -> break
+                }
+            }
+        }
+        return false
     }
 
     private fun observe(source: String, contract: String, section: Boolean = false): Boolean {
