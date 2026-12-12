@@ -162,11 +162,13 @@ data class RealInterval(val lower: Double, val upper: Double) {
         private const val MAX_DEGREES = 68_719_476_736.0 // 2^36, period products are exact integers.
         private val UNIT_RANGE = RealInterval(-1.0, 1.0)
 
-        // Enclose a reduction using x - k*360 and up to three quadrant subtractions as well
-        // as IEEEremainder: each subtraction on the reduced phase costs at most ulp(360)
-        // degrees. Converting to radians costs < 3 ulp(pi), sin/cos are 1-Lipschitz and
-        // StrictMath's endpoint error is <= 1 ulp. 64 ulp(1) covers their sum.
-        private val TRIG_ERROR = 64.0 * Math.ulp(1.0)
+        /**
+         * Absolute frontend error allowance for degree sine and cosine. Reducing x - k*360
+         * and subtracting up to three quadrants costs at most ulp(360) degrees per subtraction.
+         * Conversion costs < 3 ulp(pi), sin/cos are 1-Lipschitz and StrictMath endpoint error
+         * is <= 1 ulp. 64 ulp(1) covers their sum and the IEEEremainder reduction.
+         */
+        val TRIG_ERROR = 64.0 * Math.ulp(1.0)
 
         private val DEGREES_PER_RADIAN = outwards(
             180.0 / Math.nextUp(Math.PI), 180.0 / Math.nextDown(Math.PI)

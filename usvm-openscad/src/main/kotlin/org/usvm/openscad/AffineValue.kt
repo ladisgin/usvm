@@ -89,10 +89,37 @@ internal data class AffineValue(
         val roundoff = BigDecimal(Math.ulp(maxOf(abs(interval.lower), abs(interval.upper))))
         val rounded = form.copy(bounds = interval, error = form.error + roundoff, input = null,
             roundedOnce = form.error.signum() == 0, origin = null)
-        if (rounded.coefficients.size > 32 || (rounded.coefficients.values + rounded.offset + rounded.error).any {
+        return rounded.bounded(facts)
+    }
+
+    private fun bounded(facts: OrderFacts): Any {
+        if (coefficients.size > 32 || (coefficients.values + offset + error).any {
                 it.precision() > 2048 || abs(it.scale()) > 2048
-            }) return interval
-        return rounded.copy(bounds = rounded.enclose(facts, interval))
+            }) return bounds
+        return copy(bounds = enclose(facts, bounds))
+    }
+
+    /** Mean value bound for a short arc in degrees. Preserve correlation with the original inputs. */
+    fun periodic(sine: Boolean, angle: RealInterval, range: RealInterval, facts: OrderFacts): Any {
+        if (coefficients.isEmpty() || angle.upper - angle.lower > 90.0) return range
+        fun RealInterval.middle() = (lower + (upper - lower) * 0.5).coerceIn(lower, upper)
+        fun RealInterval.radius(mid: BigDecimal) = maxOf(mid - BigDecimal(lower), BigDecimal(upper) - mid)
+
+        val center = angle.middle()
+        val point = RealInterval(center, center)
+        val value = if (sine) point.sinDegrees() else point.cosDegrees()
+        val radians = RealInterval(Math.nextDown(Math.PI), Math.nextUp(Math.PI)) / RealInterval(180.0, 180.0)
+        val derivative = (if (sine) angle.cosDegrees() else -angle.sinDegrees()) * radians
+        val m = BigDecimal(center)
+        val v = BigDecimal(value.middle())
+        val slope = BigDecimal(derivative.middle())
+        // f(x) = f(m) + f'(xi) * (x - m). The point enclosure covers f(m).
+        // Include the frontend error at x separately and carry the argument's prior error.
+        val remainder = value.radius(v) + derivative.radius(slope) * angle.radius(m) +
+            BigDecimal(RealInterval.TRIG_ERROR)
+        val line = scaled(slope)
+        return AffineValue(range, line.coefficients, line.offset + v - slope * m, line.error + remainder)
+            .bounded(facts)
     }
 
     private fun scaled(factor: BigDecimal): AffineValue = copy(

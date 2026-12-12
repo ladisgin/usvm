@@ -1,6 +1,7 @@
 package org.usvm.openscad
 
 import org.usvm.approximation.AngleUnit
+import org.usvm.approximation.IntervalRealTheory
 import org.usvm.approximation.RealInterval
 import org.usvm.approximation.RealTheoryBackend
 import org.usvm.approximation.TrigonometricFunction
@@ -390,7 +391,13 @@ private fun intervalOperation(
                 }
                 throw IntervalRefinement("Overlapping intervals in $op")
             }
-            "sin", "cos", "tan" -> backend.enclose(TrigonometricFunction.valueOf(op.uppercase()), AngleUnit.DEGREES, a())
+            "sin", "cos", "tan" -> {
+                val angle = a()
+                val range = backend.enclose(TrigonometricFunction.valueOf(op.uppercase()), AngleUnit.DEGREES, angle)
+                if (backend === IntervalRealTheory && first is AffineValue && op != "tan") {
+                    first.periodic(op == "sin", angle, range, facts)
+                } else range
+            }
             "exp" -> IntervalFunctions.exponential(a())
             "ln" -> IntervalFunctions.logarithm(a())
             "log" -> if (args.size == 1) IntervalFunctions.logarithm(RealInterval(10.0, 10.0), a())

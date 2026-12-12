@@ -276,6 +276,8 @@ For a supported CSG tree whose native Z bounds remain unresolved, a traced asses
 
 #### Dependencies between dimensions
 
+In interval mode, sine and cosine retain a linear dependence on affine degree arguments spanning at most 90 degrees. For example, `sin(30+x) - (0.5 + 0.015114994701951816*x)` can be bounded tightly for small real `x` because the two linear terms cancel. The machine encloses the value at the midpoint and the derivative over the entire argument interval. The mean value theorem bounds the remainder, including the uncertainty of the argument and frontend rounding. The result also stays within the original interval enclosure. Wide arcs, tangent, Taylor mode and custom theory backends keep their existing enclosures.
+
 Division by a finite constant can retain the affine dependence on the numerator. The enclosure accounts for rounding both the reciprocal used in the affine form and the concrete quotient. Repeated expressions can compare equal when both values result from a single binary64 rounding of the same exact linear form.
 
 The interval evaluator preserves strict binary64 remainder bounds and tracks a few short chains on the same input. These include finite doubling followed by halving, positive single-axis norms with a safe intermediate square and rounding up by a positive power of two when the scaling is exact. For other steps it can suggest an adjacent binary64 input near a change of `ceil`. The suggestion only guides a concrete evaluation.
