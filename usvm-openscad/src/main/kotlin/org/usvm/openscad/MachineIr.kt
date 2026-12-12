@@ -7,7 +7,7 @@ import com.google.gson.JsonObject
 /** Validate the instruction format separately from execution. An explicit unsupported
  * operation is a well-formed instruction and is diagnosed only if its path is reachable.
  * Return an optional mapping from internal diagram levels to original input indices. */
-internal fun validateMachineIr(program: JsonObject): IntArray? {
+internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableSet<JsonElement>? = null): IntArray? {
     fun array(value: JsonElement?, path: String): JsonArray {
         require(value != null && value.isJsonArray) { "$path: expected an array" }
         return value.asJsonArray
@@ -184,7 +184,14 @@ internal fun validateMachineIr(program: JsonObject): IntArray? {
             "var" -> { arity(1); name(node[1], path) }
             "dynamic" -> { arity(1); require(name(node[1], path).startsWith('$')) { "$path: expected special variable" } }
             "if" -> { arity(3); for (i in 1..3) child(i) }
-            "assert" -> { arity(2, 3); child(1); child(2) }
+            "assert" -> {
+                arity(2, 3)
+                child(1)
+                child(2)
+                if (assertionLocations != null && node.size() == 4 && node[3].isJsonObject) {
+                    assertionLocations.add(node[3])
+                }
+            }
             "at" -> { arity(2); child(2) }
             "unsupported" -> { arity(1, 2); name(node[1], path) }
             "cfor" -> {

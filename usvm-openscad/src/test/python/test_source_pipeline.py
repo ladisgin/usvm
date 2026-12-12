@@ -56,12 +56,30 @@ class InstalledPipelineTest(unittest.TestCase):
         empty = self.run_cli(3, "no_assertions_reached", *args, '{"x":[0]}')
         coverage = empty["analysis"]["assertionCoverage"]
         self.assertTrue(coverage["complete"])
-        self.assertEqual([], coverage["sites"])
+        self.assertEqual([(2, 0)], [(site["source"]["line"], site["reachedModels"])
+                                   for site in coverage["sites"]])
+        self.assertEqual(0, empty["analysis"]["metrics"]["assertionChecks"])
         failed = self.run_cli(1, "confirmed", *args, '{"x":[0,1,2]}')
         self.assertEqual({"x": 2}, failed["analysis"]["inputs"])
         partial = failed["analysis"]["assertionCoverage"]
         self.assertFalse(partial["complete"])
         self.assertEqual(2, partial["sites"][0]["reachedModels"])
+
+    def test_coverage_keeps_unvisited_columns_distinct_and_labels_early_stop(self):
+        source = self.write("columns.scad", "p=0; if(p<2) assert(true); if(p>0) assert(true); if(p>3) assert(true);")
+        inputs = ("--inputs", '{"p":[0,0,1,2,3]}', "--assertion-coverage")
+        report = self.run_cli(0, "no_violation", "analyze", source, *inputs)
+        coverage = report["analysis"]["assertionCoverage"]
+        self.assertTrue(coverage["complete"])
+        self.assertEqual([(14, 3), (36, 3), (58, 0)], sorted(
+            (site["source"]["column"], site["reachedModels"]) for site in coverage["sites"]))
+
+        stopped = self.write("stopped.scad", "p=0; assert(p>0);\nassert(true);")
+        failed = self.run_cli(1, "confirmed", "analyze", stopped, *inputs)
+        coverage = failed["analysis"]["assertionCoverage"]
+        self.assertFalse(coverage["complete"])
+        self.assertEqual([(1, 5), (2, 0)], [(site["source"]["line"], site["reachedModels"])
+                                            for site in coverage["sites"]])
 
     def test_coverage_requires_a_finite_machine_query(self):
         source = self.write("reach.scad", "x=1; assert(x>0); cube(x);")

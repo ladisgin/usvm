@@ -164,8 +164,11 @@ A missing main-unit dependency or missing `include` remains fatal.
 
 For finite machine queries, `--assertion-coverage` (IR `"assertionCoverage": true`)
 adds `analysis.assertionCoverage`. In this example, `totalModels` is 4 and
-the single entry in `sites` has `reachedModels` equal to 3. Each entry
-identifies a reached assertion by its `source`. A combination of input
+the single entry in `sites` has `reachedModels` equal to 3. Entries identify
+assertions by their `source`. Reached sites appear in first-visit order,
+followed by compiled source locations with zero visits. Assertions outside
+the compiled IR are absent. Raw IR assertions without a source object have
+entries only when reached. A combination of input
 indices counts once per site, even across repeated calls or loop iterations.
 Repeated choices in a domain have distinct indices. The existing
 `metrics.assertionChecks` counts symbolic visits to assertion instructions.
@@ -174,7 +177,8 @@ Repeated choices in a domain have distinct indices. The existing
 a candidate for native replay, leaves lower bounds on coverage and sets
 `complete` to false. A subprocess timeout can leave no report. A completed
 model query with no reached assertion still returns `no_assertions_reached`
-under the usual rules and has an empty `sites` array. Coverage uses additional
+under the usual rules. A zero in an incomplete report means the search
+has not reached that site so far. Coverage uses additional
 decision diagram nodes within `--max-nodes`. Each `--series` entry has its own
 counts. Native enumeration and continuous inputs reject this option.
 

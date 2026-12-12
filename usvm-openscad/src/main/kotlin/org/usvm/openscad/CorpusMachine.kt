@@ -75,14 +75,16 @@ object CorpusMachine {
     }
 
     private fun analyzeWithBackend(program: JsonObject, backend: RealTheoryBackend): JsonObject {
-        val axisOrder = validateMachineIr(program)
+        val enabled = program["assertionCoverage"]?.takeIf { it.isJsonPrimitive }?.asBoolean == true
+        val coverage = if (enabled) AssertionCoverage() else null
+        val axisOrder = validateMachineIr(program, coverage?.locations)
         require(!program.has("intervalMaxBoxes") || program.has("continuousInputs")) {
             "intervalMaxBoxes requires continuousInputs"
         }
         require(!program.has("intervalTraceLimit") || program.has("continuousInputs")) {
             "intervalTraceLimit requires continuousInputs"
         }
-        if (!program.has("continuousInputs")) return Executor(program, axisOrder = axisOrder).run()
+        if (!program.has("continuousInputs")) return Executor(program, axisOrder = axisOrder, coverage = coverage).run()
         return analyzeIntervals(program) { values, intervalEvaluation, steps, geometry ->
             val executor = Executor(program, values, if (intervalEvaluation) backend else null, steps, geometry)
             val report = executor.run()
@@ -169,6 +171,8 @@ private data class Outcome(val status: String, val reason: String, val source: J
  * guard is the initial true leaf, allocated before any reclaimable frame.
  */
 private class AssertionCoverage {
+    // Populated during the existing IR validation walk, including unvisited branches.
+    val locations = linkedSetOf<JsonElement>()
     private val anonymous = IdentityHashMap<JsonArray, Any>()
     private val reached = linkedMapOf<Any, SymbolicValue>()
 
@@ -184,10 +188,14 @@ private class AssertionCoverage {
         addProperty("complete", complete)
         addProperty("totalModels", totalModels)
         add("sites", JsonArray().apply {
-            for ((key, path) in reached) add(JsonObject().apply {
+            fun site(key: Any, models: BigInteger) = JsonObject().apply {
                 add("source", key as? JsonElement ?: JsonNull.INSTANCE)
-                addProperty("reachedModels", diagrams.cardinality(path))
-            })
+                addProperty("reachedModels", models)
+            }
+            for ((key, path) in reached) add(site(key, diagrams.cardinality(path)))
+            // Preserve the first-visit order. Zero needs no extra guard or diagram node,
+            // even when setup exhausted the node budget before the first assertion.
+            for (source in locations) if (source !in reached) add(site(source, BigInteger.ZERO))
         })
     }
 }
@@ -199,6 +207,7 @@ private class Executor(
     stepBudget: Int? = null,
     sharedGeometry: GeometryExecution? = null,
     private val axisOrder: IntArray? = null,
+    private val coverage: AssertionCoverage? = null,
 ) : UInterpreter<MachineState>() {
     private val limits = program.getAsJsonObject("limits") ?: JsonObject()
     private fun limit(key: String, default: Int): Int {
@@ -223,7 +232,6 @@ private class Executor(
         InputAxis(name, values.asJsonArray)
     }
     private val echoEvents = if (program["observeEcho"]?.asBoolean == true) JsonArray() else null
-    private val coverage = if (program["assertionCoverage"]?.asBoolean == true) AssertionCoverage() else null
     private val maxEchoRecords = limit("maxEchoRecords", 10_000)
     private lateinit var globals: Environment
     private lateinit var diagrams: DecisionDiagrams

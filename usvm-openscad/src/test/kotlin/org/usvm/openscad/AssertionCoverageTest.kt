@@ -37,6 +37,30 @@ class AssertionCoverageTest {
     }
 
     @Test
+    fun `unreached locations include function defaults and shared expressions but exclude literal data`() {
+        val hidden = """["assert",$pass,$pass,{"line":7}]"""
+        val unused = """["assert",$pass,$pass,{"line":9}]"""
+        val anonymous = """["assert",$pass,$pass]"""
+        val goal = """["if",$pass,$check,["vec",$hidden,$anonymous,["lit",["assert",1,2,3]]]]"""
+        val input = program(goal)
+        input.add("expressions", JsonParser.parseString("""[$hidden,$unused]"""))
+        input.add("functions", JsonParser.parseString(
+            """{"f":{"params":[["p",["assert",$pass,$pass,{"line":11}]]],"body":$pass}}"""
+        ))
+        val result = CorpusMachine.analyze(input)
+        val coverage = result.getAsJsonObject("assertionCoverage")
+        assertTrue(coverage["complete"].asBoolean)
+        val rows = coverage.getAsJsonArray("sites").map { it.asJsonObject }
+        assertEquals(4, rows.size)
+        assertEquals(mapOf(3 to 4, 7 to 0, 9 to 0, 11 to 0),
+            rows.associate { it.getAsJsonObject("source")["line"].asInt to it["reachedModels"].asInt })
+        input.remove("assertionCoverage")
+        val plain = CorpusMachine.analyze(input)
+        assertEquals(plain["metrics"], result["metrics"])
+        assertFalse(plain.has("assertionCoverage"))
+    }
+
+    @Test
     fun `anonymous sites are distinct and unused axes have unbounded cardinality`() {
         val anonymous = """["assert",$pass,$pass]"""
         val inputs = (1..70).joinToString(",") { """"x$it":[0,1]""" }
@@ -64,7 +88,9 @@ class AssertionCoverageTest {
             input.add("limits", JsonObject().apply { addProperty(key, 1) })
             val exhausted = CorpusMachine.analyze(input)
             assertEquals("budget_exhausted", exhausted["status"].asString)
-            assertFalse(exhausted.getAsJsonObject("assertionCoverage")["complete"].asBoolean)
+            val partial = exhausted.getAsJsonObject("assertionCoverage")
+            assertFalse(partial["complete"].asBoolean)
+            assertEquals(0, partial.getAsJsonArray("sites").single().asJsonObject["reachedModels"].asInt)
         }
     }
 
