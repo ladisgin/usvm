@@ -4,6 +4,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import org.usvm.approximation.RealInterval
+import java.math.BigDecimal
 
 internal fun readIdealZContract(value: JsonElement): IntervalGeometryCheck.AxisBounds {
     val error = "idealZContract requires one bounds contract on the Z axis only"
@@ -25,11 +26,16 @@ internal fun coverIdealHeight(
     domain: RealInterval,
     maxBoxes: Int,
     hasSteps: () -> Boolean,
+    spatial: Boolean = false,
+    resolution: Double? = null,
     evaluate: (RealInterval) -> JsonObject,
 ): JsonObject {
+    val key = if (spatial) "idealCsg" else "idealCsgZ"
+    val property = if (spatial) "geometry" else "height"
     val pending = ArrayDeque<RealInterval>()
     pending.addLast(domain)
     val leaves = JsonArray()
+    val unresolved = JsonArray()
     val relations = mutableSetOf<String>()
     var boxes = 0
 
@@ -41,9 +47,12 @@ internal fun coverIdealHeight(
         addProperty("reason", reason)
         add("idealCoverage", JsonObject().apply {
             addProperty("semantics", "ideal_csg_without_native_meshing")
-            addProperty("complete", pending.isEmpty())
+            addProperty("complete", pending.isEmpty() && unresolved.size() == 0)
             add("leaves", leaves)
-            add("unresolved", JsonArray().apply { for (box in pending.reversed()) add(region(box)) })
+            add("unresolved", JsonArray().apply {
+                addAll(unresolved)
+                for (box in pending.reversed()) add(region(box))
+            })
         })
     }
 
@@ -57,10 +66,10 @@ internal fun coverIdealHeight(
         val status = assessment["status"].asString
         when (status) {
             "ideal_observed" -> {
-                val observation = assessment.getAsJsonObject("idealCsgZ")
+                val observation = assessment.getAsJsonObject(key)
                 val relation = observation["relation"].asString
                 if (relation in setOf("satisfied", "violated")) {
-                    leaves.add(JsonObject().apply { add("inputs", region(box)); add("idealCsgZ", observation) })
+                    leaves.add(JsonObject().apply { add("inputs", region(box)); add(key, observation) })
                     relations.add(relation)
                     pending.removeLast()
                     continue
@@ -70,12 +79,20 @@ internal fun coverIdealHeight(
             "budget_exhausted" -> return result(status, assessment["reason"].asString)
             else -> return result("inconclusive", assessment["reason"].asString)
         }
+        // A resolution limit stops refinement, never discharges the box.
+        // Continue on the other side so both sides of a contact can be located.
+        val width = box.upper - box.lower
+        if (resolution != null && (width < resolution || width == resolution &&
+                BigDecimal(box.upper) - BigDecimal(box.lower) <= BigDecimal(resolution))) {
+            unresolved.add(region(box))
+            pending.removeLast()
+            continue
+        }
         if (box.lower == box.upper)
             return result("inconclusive", "Unresolved singleton interval: " + assessment["reason"].asString)
 
         val split = assessment.getAsJsonObject("intervalSplit")?.takeIf { it["input"].asString == input }
         val hint = split?.get("leftUpper")?.asDouble?.takeIf { it >= box.lower && it < box.upper }
-        val width = box.upper - box.lower
         val middle = if (width.isFinite()) box.lower + width * 0.5 else box.lower * 0.5 + box.upper * 0.5
         val cuts = mutableListOf(hint ?: middle.coerceIn(box.lower, Math.nextDown(box.upper)))
         if (hint != null) split.getAsJsonArray("additionalLeftUppers")?.forEach { value ->
@@ -93,9 +110,11 @@ internal fun coverIdealHeight(
         }
         pending.addLast(RealInterval(box.lower, upper))
     }
+    if (unresolved.size() > 0)
+        return result("inconclusive", "Some input boxes remain undecided at the requested resolution")
     return result(when (relations.singleOrNull()) {
         "satisfied" -> "ideal_satisfied"
         "violated" -> "ideal_violated"
         else -> "ideal_mixed"
-    }, "Interval observations cover the ideal CSG height of every input")
+    }, "Interval observations cover the ideal CSG $property of every input")
 }

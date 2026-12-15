@@ -34,6 +34,37 @@ class InstalledPipelineTest(unittest.TestCase):
         self.assertEqual(status, report["status"], report)
         return report
 
+    def test_discrete_input_guards_cover_steps_and_replay_interior_witnesses(self):
+        source = self.write("discrete.scad", """
+function steps(x) = let(s=sign(x), q=round(x))
+    (s==0 ? x==0 : s<0 ? x<0 : x>0) &&
+    (x<=-1.5 ? q<=-2 : x<=-0.5 ? q==-1 : x<0.5 ? q==0 : x<1.5 ? q==1 : q>=2);
+function nonzero(x) = sign(x)!=0;
+function skip(x) = 17!=round(x);
+""")
+        for mode in ("interval", "taylor"):
+            args = ("analyze", source, "--inputs", '{"x":{"real":[-1300,500]}}',
+                    "--trig-mode", mode, "--interval-max-boxes", "1", "--contract")
+            result = self.run_cli(0, "no_violation", *args, "steps")
+            stats = result["analysis"]["metrics"]
+            self.assertEqual((1, 0), (stats["boxesChecked"], stats["pointsChecked"]))
+            for name, witness in (("nonzero", 0), ("skip", 17)):
+                report = self.run_cli(1, "confirmed", *args, name)
+                self.assertEqual({"x": witness}, report["analysis"]["inputs"])
+
+    def test_stored_sign_and_round_follow_input_guards_in_geometry(self):
+        source = self.write("dimensions.scad", """
+x=0; s=sign(x); q=round(x);
+cube([x>0 ? s : x<0 ? -s : 1, x>=0.5 && x<1.5 ? q : 1, 1]);
+""")
+        bounds = {"kind": "bounds", "min": [0,0,0], "max": [1,1,1], "tolerance": 0.001}
+        report = self.run_cli(0, "no_violation", "analyze", source, "--geometry", json.dumps(bounds),
+                              "--inputs", '{"x":{"real":[-10,10]}}', "--trig-mode", "interval",
+                              "--interval-max-boxes", "1")
+        stats = report["analysis"]["metrics"]
+        self.assertEqual((1, 0, 0), (stats["boxesChecked"], stats["pointsChecked"], stats["geometryEvaluations"]))
+        self.assertGreater(stats["geometryBoxChecks"], 0)
+
     def test_assertion_coverage_is_per_input_and_per_series_entry(self):
         source = self.write("reach.scad", "p=0; k=0;\nif(p<=k) assert(p>=0);")
         rows = [{"p": [0, 1, 2, 3], "k": [k]} for k in (0, 2, 3)]

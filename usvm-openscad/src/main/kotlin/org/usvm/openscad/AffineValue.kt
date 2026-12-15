@@ -127,9 +127,13 @@ internal data class AffineValue(
         offset = offset * factor, error = error * factor.abs(), input = null, origin = null,
     )
 
-    fun negated(): AffineValue = scaled(-BigDecimal.ONE).copy(bounds = -bounds, input = null)
+    fun negated(): AffineValue = scaled(-BigDecimal.ONE).copy(
+        bounds = -bounds, input = null,
+        origin = if (origin is DiscreteInput) origin.copy(negated = !origin.negated) else null,
+    )
 
     fun enclose(facts: OrderFacts, interval: RealInterval): RealInterval {
+        if (origin is DiscreteInput) return origin.narrow(facts, interval)
         val (lo, hi) = exactRange(facts)
         fun down(exact: BigDecimal): Double {
             val value = exact.toDouble()

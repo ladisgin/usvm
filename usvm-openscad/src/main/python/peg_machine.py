@@ -2568,7 +2568,8 @@ class SourceCompiler(Compiler):
 
 
 def compile_source(source, domains, *, libraries=(), function=None, module=None, contract=None, geometry=None,
-                   observe_echo=False, inspect_faces=False, inspect_complexity=False, ideal_z=False, diagnose_use_errors=False,
+                   observe_echo=False, inspect_faces=False, inspect_complexity=False, ideal_z=False, ideal_csg=False,
+                   diagnose_use_errors=False,
                    snapshot=None, preset_keys=()):
     """Build a machine query from an OpenSCAD model or named library entry point."""
     if sum(entry is not None for entry in (function, module, contract)) > 1:
@@ -2577,6 +2578,9 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
         raise ValueError("Select one geometry observation or property")
     if ideal_z and geometry is None:
         raise ValueError("Ideal Z coverage requires a bounds contract")
+    if ideal_csg and (geometry is None or ideal_z):
+        raise ValueError("Expected one ideal CSG contract")
+    ideal_key = "idealCsgContract" if ideal_csg else "idealZContract" if ideal_z else None
     build_csg = geometry is not None or inspect_faces or inspect_complexity
     if build_csg and (function is not None or contract is not None):
         raise ValueError("Geometry requires a model or module entry point")
@@ -2594,7 +2598,7 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
                                 validator=validator, allow_invalid_strings=True)
         try:
             program = _lower_project(project, source, domains, function, module, contract, geometry,
-                                     observe_echo, inspect_faces, inspect_complexity, ideal_z, build_csg, preset_keys)
+                                     observe_echo, inspect_faces, inspect_complexity, ideal_key, build_csg, preset_keys)
             if project.invalid_strings:
                 _lower_invalid_strings(program)
             return program
@@ -2603,7 +2607,7 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
 
 
 def _lower_project(project, source, domains, function, module, contract, geometry,
-                   observe_echo, inspect_faces, inspect_complexity, ideal_z, build_csg, preset_keys):
+                   observe_echo, inspect_faces, inspect_complexity, ideal_key, build_csg, preset_keys):
     scope = project.scope(project.root)
     name = next((item for item in (function, module, contract) if item is not None), None)
     # Capture command-line inputs in dynamic machine bindings so a formal with
@@ -2611,7 +2615,7 @@ def _lower_project(project, source, domains, function, module, contract, geometr
     overrides = {param: "$#input:" + param for param in domains} if name is None else {}
     machine = SourceMachine(project, overrides, build_csg, observe_echo, preset_keys=preset_keys)
     def postcondition(shapes):
-        if inspect_faces or inspect_complexity or ideal_z:
+        if inspect_faces or inspect_complexity or ideal_key:
             return shapes
         if geometry is None:
             return lit(True)
@@ -2667,8 +2671,8 @@ def _lower_project(project, source, domains, function, module, contract, geometr
             program["useDiagnostics"]["missingUse"] = {"origin": str(path), "path": missing_name}
     if observe_echo:
         program["observeEcho"] = True
-    if ideal_z:
-        program["idealZContract"] = geometry
+    if ideal_key:
+        program[ideal_key] = geometry
     if inspect_complexity:
         program["observation"] = "csg_complexity"
     if inspect_faces:

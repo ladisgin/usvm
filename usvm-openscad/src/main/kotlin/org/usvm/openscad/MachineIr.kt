@@ -51,8 +51,9 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
         require(!choices.isEmpty) { "inputs.$key: empty domain" }
         choices.forEach { literal(it, "inputs.$key") }
     }
+    val ideal = program.has("idealZContract") || program.has("idealCsgContract")
     program["excludedInputs"]?.let { exclusions ->
-        require(!program.has("observation") && !program.has("idealZContract")) {
+        require(!program.has("observation") && !ideal) {
             "excludedInputs requires a property query"
         }
         val continuous = program["continuousInputs"]?.let { obj(it, "continuousInputs") }
@@ -79,13 +80,24 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
             "hybridGeometry requires a finite property query"
         }
     }
-    program["idealZContract"]?.let { contract ->
+    if (ideal) {
+        require(!(program.has("idealZContract") && program.has("idealCsgContract"))) { "Conflicting ideal contracts" }
         require(!program.has("observation") && program["continuousInputs"]?.isJsonObject == true &&
             program.getAsJsonObject("continuousInputs").size() == 1 &&
             inputs.entrySet().all { (_, domain) -> domain.asJsonArray.size() == 1 }) {
-            "idealZContract requires one real input and singleton finite inputs"
+            "Ideal CSG requires one real input and singleton finite inputs"
         }
-        readIdealZContract(contract)
+        program["idealZContract"]?.let(::readIdealZContract)
+        program["idealCsgContract"]?.let {
+            require(!program.has("trigCheck") && (!program.has("trigMode") || program["trigMode"].asString == "interval")) {
+                "idealCsgContract requires interval rotations"
+            }
+            readIdealCsgContract(it)
+        }
+    }
+    program["idealResolution"]?.let {
+        require(program.has("idealCsgContract") && it.isJsonPrimitive && it.asJsonPrimitive.isNumber &&
+            it.asDouble.isFinite() && it.asDouble > 0.0) { "idealResolution requires idealCsgContract and a positive width" }
     }
     program["batchSplits"]?.let {
         require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "batchSplits: expected a Boolean" }
@@ -262,8 +274,8 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
             "op" -> {
                 arity(1, Int.MAX_VALUE)
                 val op = name(node[1], path)
-                require(op != "geom_check" || !program.has("idealZContract")) {
-                    "idealZContract cannot perform nested geometry checks"
+                require(op != "geom_check" || !ideal) {
+                    "Ideal CSG cannot perform nested geometry checks"
                 }
                 val operands = node.size() - 2
                 val counts = when (op) {

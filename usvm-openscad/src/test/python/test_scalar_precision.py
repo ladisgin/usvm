@@ -1,5 +1,6 @@
 """Source-level regression tests for platform math, unsigned search and preset replay."""
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -40,6 +41,18 @@ class ScalarPrecisionTest(unittest.TestCase):
         expected = json.dumps(self.native(expr))
         self.analyze(f"assert({expr}=={expected});", "no_violation")
         self.analyze(f"assert({expr}!={expected});", "confirmed")
+
+    def test_native_sign_and_round_at_binary64_transitions(self):
+        edges = [-1.5, -0.5, 0.5, 1.5, -2.0**52, 2.0**52]
+        values = [value for x in edges for value in (math.nextafter(x, -math.inf), x, math.nextafter(x, math.inf))]
+        # Echo prints only six significant digits. Compare to the input
+        # inside OpenSCAD and expose the sign of zero through a reciprocal.
+        data = json.dumps(values)[:-1] + ",-pow(2,-1074),-0.0,0.0,pow(2,-1074)]"
+        expr = f"[for(x={data}) [sign(x),round(x)<x,round(x)==x,1/round(x)<0,1/sign(x)<0]]"
+        expected = self.native(expr)
+        self.assertEqual([[-1, True, True], [0, True, False], [0, False, False], [1, False, False]],
+                         [[s, rneg, sneg] for s, _, _, rneg, sneg in expected[-4:]])
+        self.analyze(f"assert({expr}=={json.dumps(expected)});", "no_violation")
 
     def test_search_column(self):
         probe = "search([5],[[5,1],[6,5]],1,i)"

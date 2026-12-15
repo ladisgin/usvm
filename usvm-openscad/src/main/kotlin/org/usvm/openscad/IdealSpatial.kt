@@ -1,0 +1,55 @@
+package org.usvm.openscad
+
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+
+internal data class IdealSpatialContract(val kind: String, val probe: IntervalGeometryCheck.Probe?)
+
+internal fun readIdealCsgContract(value: JsonElement): IdealSpatialContract {
+    val error = "idealCsgContract requires a single 3D box or emptiness check"
+    require(value.isJsonObject) { error }
+    val obj = value.asJsonObject
+    val kind = obj["kind"]?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+    if (kind == "empty" || kind == "nonempty") {
+        require(obj.keySet() == setOf("kind", "dimension") && obj["dimension"].let {
+            it.isJsonPrimitive && it.asJsonPrimitive.isNumber && it.asString == "3"
+        }) { error }
+        return IdealSpatialContract(kind, null)
+    }
+    require(kind == "contains_box" || kind == "disjoint_box") { error }
+    val probe = try {
+        intervalGeometryChecks(value.toString()).singleOrNull() as? IntervalGeometryCheck.Probe
+    } catch (e: UnsupportedOperationException) {
+        throw IllegalArgumentException("$error: ${e.message}", e)
+    }
+    return IdealSpatialContract(kind, requireNotNull(probe) { error })
+}
+
+internal fun idealSpatialObservation(
+    roots: List<BoundsNode>, contract: IdealSpatialContract, maxNodes: Int,
+): JsonObject {
+    fun classify(node: BoundsNode, box: GeometryBox): BoxRelation {
+        if (node.operator !in setOf("cube", "cylinder", "translate", "rotate", "difference", "intersection", "union"))
+            unsupportedGeometry("Unsupported ideal probe operator: ${node.operator}")
+        return classifyGeometry(node.operator, node.labels, node.values, node.children.size, box,
+            allowEmptyCylinder = true, ideal = true) { index, local -> classify(node.children[index], local) }
+    }
+    val result = JsonObject()
+    val probe = contract.probe
+    val passed = if (probe != null) {
+        when (val relation = unionRelations(roots.map { classify(it, probe.box) })) {
+            BoxRelation.UNKNOWN -> null
+            else -> relation == probe.required
+        }
+    } else {
+        idealPrismIntersection(roots, maxNodes, result)?.let { it == (contract.kind == "nonempty") }
+    }
+    result.addProperty("semantics", "ideal_csg_without_native_meshing")
+    result.addProperty("kind", contract.kind)
+    result.addProperty("relation", when (passed) {
+        true -> "satisfied"
+        false -> "violated"
+        null -> "undetermined"
+    })
+    return result
+}

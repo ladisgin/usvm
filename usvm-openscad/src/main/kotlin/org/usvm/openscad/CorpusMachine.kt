@@ -303,7 +303,8 @@ private class Executor(
     private var incomplete: Outcome? = null
     private var observedGeometry: JsonObject? = null
     private val idealContract = program["idealZContract"]?.let(::readIdealZContract)
-    private var idealHeight: JsonObject? = null
+    private val spatialContract = program["idealCsgContract"]?.let(::readIdealCsgContract)
+    private var idealObservation: JsonObject? = null
     private var candidate: Outcome? = null
     private var needsGeometryReplay = false
     private var sawOuterBoundsMiss = false
@@ -358,12 +359,14 @@ private class Executor(
         val initial = MachineState(path, globals)
         initial.todo.addLast { state ->
             val result = state.pop()
-            if (idealContract != null) {
+            if (idealContract != null || spatialContract != null) {
                 // The ideal observation describes a single returned CSG tree. Do not
                 // promote an observation from one path to a claim about a whole box.
-                if (forks != 0) throw IntervalRefinement("Ideal height requires a single execution path per box")
+                if (forks != 0) throw IntervalRefinement("Ideal CSG requires a single execution path per box")
                 try {
-                    idealHeight = geometry.idealHeight(diagrams.evaluate(result, IntArray(axes.size)), idealContract)
+                    val tree = diagrams.evaluate(result, IntArray(axes.size))
+                    idealObservation = if (spatialContract != null) geometry.idealSpatial(tree, spatialContract)
+                        else geometry.idealHeight(tree, requireNotNull(idealContract))
                     completed++
                 } catch (e: UnsupportedOperationException) {
                     stop(state, e.message ?: "Unsupported ideal CSG tree")
@@ -414,10 +417,12 @@ private class Executor(
             Outcome("budget_exhausted", "Instruction budget exceeded", selector.peek().source, null)
         } else incomplete ?: Outcome("no_violation", if (program.has("excludedInputs"))
             "All remaining input models satisfy the goal" else "All input models satisfy the goal", null, null)
-        if (idealHeight != null && outcome.status == "no_violation")
-            return report(Outcome("ideal_observed", "Evaluated ideal CSG height on the entire box", null, null)).apply {
-                add("idealCsgZ", idealHeight)
+        if (idealObservation != null && outcome.status == "no_violation") {
+            val property = if (spatialContract != null) "geometry" else "height"
+            return report(Outcome("ideal_observed", "Evaluated ideal CSG $property on the entire box", null, null)).apply {
+                add(if (spatialContract != null) "idealCsg" else "idealCsgZ", idealObservation)
             }
+        }
         if (observedGeometry != null && outcome.status == "no_violation")
             return if (program["observation"].asString == "csg_complexity") {
                 report(Outcome("observed", "Counted formal CSG products", null, null)).apply {

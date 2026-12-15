@@ -118,6 +118,7 @@ private data class CylinderDimensions(
 
 private fun cylinderDimensions(
     args: Map<String, Any?>, travel: Double?, clear: () -> Boolean = { true }, allowEmpty: Boolean = false,
+    ideal: Boolean = false,
 ): CylinderDimensions {
     val h = real(args.getOrDefault("h", 1))
     val fn = (args["\$fn"] as? Number)?.toDouble()
@@ -152,7 +153,7 @@ private fun cylinderDimensions(
     // rotations preserve length and sqrt(3) * 256 < 512. Here 16 float32 ulps
     // fit in 2^-10. Only relax the minimum facet size, not probe clearances.
     val factor = (if (fn >= 4) 3 else 4) * fn
-    if (h.lower <= 4 * vertexSlack || radius.lower <= factor * vertexSlack &&
+    if (!ideal && h.lower <= 4 * vertexSlack || radius.lower <= factor * vertexSlack &&
         (travel == null || travel + maxOf(h.upper, radius.upper) > 256.0 ||
             radius.lower <= factor / 1024 || !clear()))
         unsupported("cylinder too thin for the native facet and vertex guard")
@@ -174,13 +175,21 @@ internal fun cylinderEnvelope(labels: List<*>, values: List<*>, compact: Boolean
 
 private fun cylinderRelation(
     args: Map<String, Any?>, probe: GeometryBox, compact: (() -> Boolean)?, allowEmpty: Boolean,
-    capZ: RealInterval?,
+    capZ: RealInterval?, ideal: Boolean,
 ): BoxRelation {
     val travel = probe.translationMagnitude.takeIf { compact != null && probe.distortion == 1.0 }
     val centered = args.centered()
-    val dimensions = cylinderDimensions(args, travel, compact ?: { false }, allowEmpty)
+    val dimensions = cylinderDimensions(args, travel, compact ?: { false }, allowEmpty, ideal)
     if (dimensions.empty) return BoxRelation.OUTSIDE
     val (h, fn, bottom, top, radius) = dimensions
+    // Ideal CSG alone can enclose a disappearing primitive without assuming
+    // that a mesh with nearly coincident rings is valid. No interior claim
+    // follows from this envelope, even when the probe straddles the axis.
+    if (ideal && h.lower <= 4 * vertexSlack) {
+        val (base, cap) = span(RealInterval(0.0, h.upper), centered)
+        val axis = probe.axes[2]
+        return if (axis.lower > cap.upper || axis.upper < base.lower) BoxRelation.OUTSIDE else BoxRelation.UNKNOWN
+    }
     val (lo, hi) = span(h, centered)
     val small = probe.translationMagnitude + maxOf(h.upper, radius.upper) <= 64.0 && radius.lower > fn * 0.03125
     val z = if (small && capZ != null) slab(capZ, lo, hi, capSlack) else slab(probe.axes[2], lo, hi)
@@ -390,6 +399,7 @@ private fun inverseRotation(labels: List<*>, values: List<*>, probe: GeometryBox
 internal fun classifyGeometry(
     name: String, labels: List<*>, values: List<*>, children: Int, probe: GeometryBox,
     compact: (() -> Boolean)? = null, allowEmptyCylinder: Boolean = false, capZ: RealInterval? = null,
+    ideal: Boolean = false,
     classifyChild: (Int, GeometryBox) -> BoxRelation,
 ): BoxRelation {
     if (name == "sphere") {
@@ -401,7 +411,7 @@ internal fun classifyGeometry(
     if (name == "cube" || name == "cylinder") {
         if (children != 0) unsupported("unexpected primitive children")
         return if (name == "cube") cubeRelation(geometryArguments(labels, values, listOf("size", "center")), probe, capZ)
-        else cylinderRelation(cylinderArguments(labels, values), probe, compact, allowEmptyCylinder, capZ)
+        else cylinderRelation(cylinderArguments(labels, values), probe, compact, allowEmptyCylinder, capZ, ideal)
     }
     val local = when (name) {
         "rotate" -> inverseRotation(labels, values, probe)

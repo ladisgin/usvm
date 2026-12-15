@@ -1,0 +1,81 @@
+"""Check complete and deliberately partial ideal CSG certificates through the CLI."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+BOX = {"kind": "contains_box", "min": [-.1, -.1, 1], "max": [.1, .1, 1.2]}
+EMPTY = {"kind": "empty", "dimension": 3}
+PRISM = "linear_extrude(height=1) polygon([[0,0],[2,0],[2,2],[0,2]]);"
+
+
+class IdealSpatialTests(unittest.TestCase):
+    def run_model(self, source, query, expected, *, domain=(-.01, .01), args=(), engine="ideal-csg"):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / 'model.scad'
+            path.write_text("x=0;\n" + source)
+            proc = subprocess.run([os.environ["USVM_OPENSCAD_TEST_CLI"], "analyze", str(path),
+                                   "--inputs", json.dumps({"x": {"real": domain}}),
+                                   "--geometry-engine", engine, "--geometry", json.dumps(query),
+                                   "--trig-mode", "interval", "--interval-max-boxes", "32", *args],
+                                  capture_output=True, text=True, timeout=60)
+        report = json.loads(proc.stdout)
+        self.assertEqual(expected, (proc.returncode, report["status"]), report)
+        if proc.returncode == 2:
+            return
+        self.assertNotIn("replay", report)
+        analysis = report["analysis"]
+        metrics = analysis["metrics"]
+        self.assertEqual((0, 0), (metrics["pointsChecked"], metrics["geometryEvaluations"]))
+        cover = analysis["idealCoverage"]
+        self.assertEqual(cover["complete"], not cover["unresolved"])
+        self.assertEqual(cover["complete"], proc.returncode != 3)
+        return cover
+
+    def test_disappearing_cutter_only_proves_separation_from_its_envelope(self):
+        plate = "difference(){cube(4,center=true); cylinder(h=x,r=2,$fn=16);}"
+        cover = self.run_model(plate, BOX, (0, "ideal_satisfied"))
+        self.assertEqual("satisfied", cover["leaves"][0]["idealCsg"]["relation"])
+        self.run_model(plate, dict(BOX, kind="disjoint_box"), (1, "ideal_violated"))
+        near = dict(BOX, min=[-.1, -.1, .001], max=[.1, .1, .002])
+        self.run_model(plate, near, (3, "inconclusive"), domain=(.01, .01))
+        self.run_model(plate.replace("r=2", "r=-2"), BOX, (3, "inconclusive"))
+        self.run_model(plate + 'assert(false);', BOX, (3, "inconclusive"))
+
+    def test_moving_prisms_both_windings_and_reversed_query(self):
+        source = "intersection(){" + PRISM + """
+            translate([x,.25,0]) rotate(x) linear_extrude(height=2) polygon([[0,0],[0,.5],[.5,0]]);
+        }"""
+        self.run_model(source, EMPTY, (0, "ideal_satisfied"), domain=(3, 4))
+        cover = self.run_model(source, EMPTY, (1, "ideal_violated"), domain=(.2, .3))
+        self.assertEqual([0, 0], cover["leaves"][0]["idealCsg"]["firstPenetration"])
+        self.run_model(source, dict(EMPTY, kind="nonempty"), (0, "ideal_satisfied"), domain=(.2, .3))
+
+    def test_unknown_contact_is_retained_without_stopping_on_the_first_side(self):
+        source = "intersection(){" + PRISM + "translate([x,.5,0])" + PRISM + "}"
+        cover = self.run_model(source, EMPTY, (3, "inconclusive"), domain=(1.5, 2.5),
+                               args=("--ideal-resolution", "0.01"))
+        self.assertTrue(any(a <= 2 <= b for a, b in (v["x"] for v in cover["unresolved"])))
+        self.assertTrue(all(b-a <= .01 for a, b in (v["x"] for v in cover["unresolved"])))
+        self.assertEqual({"violated", "satisfied"}, {v["idealCsg"]["relation"] for v in cover["leaves"]})
+        self.run_model(source, EMPTY, (3, "budget_exhausted"), domain=(1.5, 2.5),
+                       args=("--interval-max-boxes", "1", "--ideal-resolution", "0.01"))
+
+    def test_unsupported_profiles_and_incompatible_contracts(self):
+        bad = "linear_extrude(height=1) polygon([[0,0],[1,1],[1,0],[0,1]]);"
+        self.run_model("intersection(){" + PRISM + bad + "}", EMPTY, (3, "inconclusive"))
+        self.run_model(PRISM, dict(EMPTY, dimension=2), (2, "error"))
+        self.run_model(PRISM, EMPTY, (2, "error"), args=("--ideal-resolution", "nan"))
+        self.run_model(PRISM, EMPTY, (2, "error"), engine="ideal-csg-z")
+        self.run_model(PRISM, BOX, (2, "error"), engine="symbolic", args=("--ideal-resolution", "1"))
+
+    def test_exact_resolution_does_not_spend_an_extra_box(self):
+        body = "cylinder(h=.01,r=2,$fn=16);"
+        near = dict(BOX, min=[-.1, -.1, .001], max=[.1, .1, .002])
+        args = ("--ideal-resolution", "1", "--interval-max-boxes", "1")
+        cover = self.run_model(body, near, (3, "inconclusive"), domain=(0, 1), args=args)
+        self.assertEqual([{"x": [0, 1]}], cover["unresolved"])
+        # The rounded width is also 1, but the exact difference exceeds 1.
+        self.run_model(body, near, (3, "budget_exhausted"), domain=(-2**-54, 1), args=args)

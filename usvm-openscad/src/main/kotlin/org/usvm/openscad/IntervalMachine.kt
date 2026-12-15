@@ -60,7 +60,7 @@ internal fun analyzeIntervals(
         require(it.isJsonPrimitive && it.asJsonPrimitive.isNumber) { "intervalTraceLimit must be a positive integer" }
         requireNotNull(it.asString.toIntOrNull()?.takeIf { limit -> limit > 0 }) { "intervalTraceLimit must be a positive integer" }
     } ?: 0
-    val ideal = program.has("idealZContract")
+    val ideal = program.has("idealZContract") || program.has("idealCsgContract")
     val batchSplits = program["batchSplits"]?.asBoolean == true
     val trace = JsonArray()
     val limits = program.getAsJsonObject("limits")
@@ -106,7 +106,7 @@ internal fun analyzeIntervals(
                     }) else addProperty(name, value as Double)
                 }
             })
-            for (key in listOf("status", "reason", "source", "idealCsgZ", "intervalSplit")) report[key]?.let { add(key, it) }
+            for (key in listOf("status", "reason", "source", "idealCsgZ", "idealCsg", "intervalSplit")) report[key]?.let { add(key, it) }
             idealZ?.let { add("idealCsgZ", it) }
             add("steps", metrics["steps"])
         })
@@ -125,7 +125,8 @@ internal fun analyzeIntervals(
 
     val result = if (ideal) {
         val (name, domain) = bounds.entries.single()
-        coverIdealHeight(name, domain, maxBoxes, hasSteps = { steps < maxSteps }) { box ->
+        coverIdealHeight(name, domain, maxBoxes, hasSteps = { steps < maxSteps },
+            spatial = program.has("idealCsgContract"), resolution = program["idealResolution"]?.asDouble) { box ->
             evaluate(mapOf(name to AffineValue.input(name, box)), true).report
         }
     } else try {

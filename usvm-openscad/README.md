@@ -268,6 +268,10 @@ The interpreter propagates interval values through the same machine instructions
 
 The interval evaluator recognises the square of a repeated real input and reduces its self-quotient to one only when zero is excluded on the path. Equal ranges on distinct inputs do not justify these identities. It preserves the affine operand of `abs` on strictly one-sided ranges and of `min` and `max` when a nonzero boundary touches a constant. Two overlapping real inputs to an extremum can introduce an order split. Comparisons of a finite, once-rounded difference with zero reuse the known order of the two binary64 inputs.
 
+Comparisons of `sign(x)`, `round(x)` or their unary negations with constants can constrain a direct real input `x`. Round ties go away from zero. The machine retains the discrete origin across assignments, so later guards can narrow the result used by geometry. Compound arguments use monotone interval bounds.
+
+Binary `min` and `max` of overlapping inputs can be nested and combined with scalar addition, subtraction and multiplication. The machine defers up to 64 operations per expression, counting repeated subexpressions each time. Range comparisons and CSG dimensions use the enclosure. If a comparison needs operand identity, the machine resolves the choices with current path constraints.
+
 The default box limit is 1024 (`--interval-max-boxes`). The instruction limit spans both box and point evaluations. Forward trig supports angles up to 2^36 degrees in magnitude. The interval profile includes scalar arithmetic, comparisons, square root, sine, cosine, tangent and inverse trig. For a nonnegative argument interval, square root rounds each endpoint outwards and keeps exact square roots at both boundaries. A box containing negative arguments can require subdivision or concrete evaluation. Operations such as building a solid with a continuous radius can require a concrete input. The metrics distinguish boxes assessed, concrete points probed and finite combinations. The analysis models finite binary64 enclosures of real input domains and includes numerical allowances for degree conversion and frontend arithmetic.
 
 Use `--interval-trace N` to inspect the first N box assessments and concrete probes. The `analysis.intervalTrace` array records the continuous inputs, status, reason, machine steps and source location when available. Its entries follow evaluation order. The aggregate metrics still include every evaluation after the trace limit.
@@ -524,6 +528,55 @@ The trimmed copies can also have a matched pair of inward and outward round offs
 `geometryBoundsChecks` counts analytical evaluations by axis, `pointsChecked` counts concrete parameter probes, and `geometryEvaluations` counts native geometry evaluations during the search. A confirmed witness has a separate native replay on the original program. A region that passes the bounds check covers its full parameter interval.
 
 When attained Z bounds remain unresolved, a concrete probe in a continuous search can also use an outer box around the selected geometry. For example, the box of a 3D Minkowski sum can exclude the requested top plane. The interpreter records `candidateBasis: "outer_geometry_bounds"` for such a root postcondition candidate. The source CLI checks the original OpenSCAD model before reporting `confirmed`. A box that reaches the plane leaves the attained bound unresolved.
+
+### Checking ideal spatial geometry
+
+Use `--geometry-engine ideal-csg --trig-mode interval` with one real parameter,
+singleton finite parameters and a model or module. This mode checks the CSG
+tree returned by the program before native meshing. The ordinary symbolic
+engine retains its checks for degenerate facets. Taylor mode and external
+trigonometric checks are unavailable for the internal rotation enclosures.
+
+```sh
+# cut.scad contains the following model
+# d = 0;
+# difference() { cube(4,center=true); cylinder(h=d,r=1,$fn=16); }
+usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
+  --geometry-engine ideal-csg --trig-mode interval \
+  --geometry '{"kind":"contains_box","min":[-0.1,-0.1,1],"max":[0.1,0.1,1.2]}'
+```
+
+* `contains_box` and `disjoint_box` operate on cubes, faceted cylinders,
+  translations, rotations, unions, differences and intersections. The probe
+  classifier retains conservative spatial margins. A positive-radius
+  cylinder with nonpositive height is empty. If its height can vanish or
+  become very small, strict Z separation from its entire possible extent
+  still excludes it. This gives no assurance about native mesh validity.
+* `{"kind":"empty","dimension":3}` and `nonempty` check the intersection of
+  two unions of straight polygonal prisms. Each prism has the form
+  `translate([x,y,z]) rotate(a) linear_extrude(height=h) polygon(points)`.
+  Either transform can be omitted. Translation, scalar Z rotation in degrees
+  and positive height can depend on the input. Each fixed profile consists
+  of 3 to 128 vertices. Rays from the first to the remaining vertices must
+  be strictly ordered within a half-turn, in either winding. This allows
+  concave fans and excludes self-crossings. The product of the two groups'
+  vertex totals must fit `--max-nodes`.
+* The machine tests strict separation of vertex enclosures and signed edge
+  distances. A vertex strictly inside every oriented edge half-plane of
+  the other profile plus positive Z overlap proves positive volume.
+  Tangency and some edge crossings remain undecided. Each leaf records
+  total, separated and penetrating pair counts and, when present, the
+  first penetrating pair's zero-based indices in union order. One proven
+  penetration suffices to refute emptiness, even if other pairs are undecided.
+
+The status applies to the entire binary64 domain. Inspect
+`analysis.idealCoverage.leaves[].idealCsg` for the relation on each proved
+region. Complete results are `ideal_satisfied` (exit 0), `ideal_violated`
+or `ideal_mixed` (exit 1). No native mesh or witness replay is used.
+Supply `--ideal-resolution WIDTH` to continue beyond uncertain regions
+when locating contacts. Each undecided region reaching that input width
+is retained in `unresolved`. Any remaining gap prevents a complete result
+(exit 3). A budget limit can leave larger regions unassessed.
 
 ### Checking ideal Z bounds over a binary64 domain
 

@@ -204,8 +204,8 @@ def make_parser():
     query.add_argument("--polyhedron-faces", action="store_true",
                        help="inspect local points and faces of one polyhedron in a single configuration")
     query.add_argument("--geometry", metavar="JSON|@FILE", help="check a property of the final rendered geometry")
-    analyze.add_argument("--geometry-engine", choices=("symbolic", "hybrid", "native", "ideal-csg-z"),
-                         help="symbolic CSG (default), finite analytical checks with render fallback, native rendering, or ideal Z coverage")
+    analyze.add_argument("--geometry-engine", choices=("symbolic", "hybrid", "native", "ideal-csg-z", "ideal-csg"),
+                         help="symbolic CSG (default), finite analytical checks with render fallback, native rendering, or ideal CSG coverage")
     analyze.add_argument("--trig-mode", choices=("point", "interval", "taylor"), default="point",
                          help="use finite choices, interval bounds or Taylor series bounds")
     analyze.add_argument("--taylor-terms", type=int,
@@ -216,6 +216,8 @@ def make_parser():
                          help="maximum number of boxes assessed over continuous inputs")
     analyze.add_argument("--interval-trace", type=positive_int, metavar="N",
                          help="report the first N interval assessments and point probes in execution order")
+    analyze.add_argument("--ideal-resolution", type=float, metavar="WIDTH",
+                         help="retain unresolved ideal-csg boxes at this input width and continue with their neighbours")
     analyze.add_argument("--batch-splits", action="store_true",
                          help="suggest up to eight loop range transitions per ideal-csg-z refinement")
     inputs = analyze.add_mutually_exclusive_group()
@@ -481,10 +483,15 @@ def execute(args, *, series=None, specs=None):
         raise InputError("CSG observation requires a model or module and one finite input configuration")
     geometry = None
     ideal_z = args.geometry_engine == "ideal-csg-z"
+    ideal_csg = args.geometry_engine == "ideal-csg"
+    if args.ideal_resolution is not None:
+        if not ideal_csg or not math.isfinite(args.ideal_resolution) or args.ideal_resolution <= 0:
+            raise InputError("--ideal-resolution requires ideal-csg and a positive finite input width")
+        report["idealResolution"] = args.ideal_resolution
     if args.batch_splits and not ideal_z:
         raise InputError("--batch-splits requires --geometry-engine ideal-csg-z")
-    if ideal_z and (args.geometry is None or len(continuous) != 1 or any(len(v) != 1 for v in domains.values())):
-        raise InputError("ideal-csg-z requires --geometry, one real input, and singleton finite inputs")
+    if (ideal_z or ideal_csg) and (args.geometry is None or len(continuous) != 1 or any(len(v) != 1 for v in domains.values())):
+        raise InputError(f"{args.geometry_engine} requires --geometry, one real input, and singleton finite inputs")
     hybrid = args.geometry_engine == "hybrid"
     if hybrid and (args.geometry is None or continuous):
         raise InputError("hybrid requires --geometry and finite inputs")
@@ -501,6 +508,11 @@ def execute(args, *, series=None, specs=None):
         geometry = validate_query(read_json_argument(args.geometry))
         if geometry["kind"] in ("polyhedron_edges", "polyhedron_simple", "ascii_stl_nondegenerate", "csg_complexity") and continuous:
             raise InputError(f"{geometry['kind']} requires finite inputs")
+        if ideal_csg:
+            if args.trig_mode != "interval" or args.trig_check:
+                raise InputError("ideal-csg uses interval rotations and requires --trig-mode interval without --trig-check")
+            if geometry["kind"] not in ("contains_box", "disjoint_box", "empty", "nonempty") or geometry.get("dimension", 3) != 3:
+                raise InputError("ideal-csg requires one 3D contains_box, disjoint_box, empty or nonempty check")
         if ideal_z and (geometry["kind"] != "bounds" or len(geometry["min"]) != 3 or
                        any(v is not None for k in ("min", "max") for v in geometry[k][:2])):
             raise InputError("ideal-csg-z requires one 3D bounds contract on the Z axis only")
@@ -531,11 +543,13 @@ def execute(args, *, series=None, specs=None):
                        preset_keys=domains.keys() - preset.explicit if preset else (),
                        diagnose_use_errors=args.diagnose_use_errors,
                        observe_echo=args.observe_echo, inspect_faces=args.polyhedron_faces,
-                       inspect_complexity=args.csg_complexity, ideal_z=ideal_z, **target)
+                       inspect_complexity=args.csg_complexity, ideal_z=ideal_z, ideal_csg=ideal_csg, **target)
     if args.profile:
         program["nativeProfileId"] = args.profile["id"]
     if hybrid:
         program["hybridGeometry"] = True
+    if args.ideal_resolution is not None:
+        program["idealResolution"] = args.ideal_resolution
     if args.batch_splits:
         program["batchSplits"] = True
         report["batchSplits"] = True
@@ -599,7 +613,7 @@ def execute(args, *, series=None, specs=None):
         return {**report, "status": "budget_exhausted", "reason": "Symbolic machine timeout"}, 3
     status = report["status"]
     analysis = report["analysis"]
-    if ideal_z:
+    if ideal_z or ideal_csg:
         return report, {"ideal_satisfied": 0, "ideal_violated": 1, "ideal_mixed": 1}.get(status, 3)
     if use_diagnostics and status in ("no_violation", "observed"):
         if "assertionCoverage" in analysis:
@@ -624,7 +638,7 @@ def execute(args, *, series=None, specs=None):
 def execute_series(args):
     from source_series import InputSeries, MachineWorker
 
-    if args.trig_mode != "point" or args.geometry_engine == "ideal-csg-z":
+    if args.trig_mode != "point" or args.geometry_engine in ("ideal-csg-z", "ideal-csg"):
         raise InputError("--series requires finite symbolic execution")
     rows = read_json_argument(args.series, trig_mode="point")
     if not isinstance(rows, list) or not rows or not all(isinstance(row, dict) for row in rows):

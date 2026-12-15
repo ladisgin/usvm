@@ -14,7 +14,7 @@ internal data class IntervalSplitHint(
 
 /**
  * A split suggestion for a variable range operand. Track only short, one-input
- * scalar computations involving floor/ceil. Replaying this expression to locate a
+ * scalar computations involving floor, ceil, round or sign. Replaying this expression to locate a
  * boundary does not execute the model, call geometry, or discharge any property.
  * All children must be independently assessed, even when the expression is not
  * monotone or another execution path computes a different range.
@@ -67,6 +67,7 @@ internal object DiscreteRangeHints {
                     "abs" -> ::abs
                     "ceil" -> ::ceil
                     "floor" -> ::floor
+                    "round", "sign" -> { x -> ValueOperations.apply(op, listOf(x)) as Double }
                     else -> return
                 }
                 2 -> {
@@ -83,9 +84,8 @@ internal object DiscreteRangeHints {
                 else -> return
             }
         }
-        table[result] = Expr(source.axis, source.depth + 1, source.discrete || op == "floor" || op == "ceil") { x ->
-            f(source.eval(x))
-        }
+        val discrete = source.discrete || op in listOf("floor", "ceil", "round", "sign")
+        table[result] = Expr(source.axis, source.depth + 1, discrete) { x -> f(source.eval(x)) }
     }
 
     fun suggest(value: Any?): IntervalSplitHint? {

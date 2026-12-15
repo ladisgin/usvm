@@ -117,7 +117,9 @@ internal class GeometryExecution(
         if (name !in operators) unsupportedGeometry("Unsupported CSG operator: $name")
         val labels = vector(operands[1])
         fun boundedArgument(value: Any?): Any? = when (value) {
-            is IntervalExtremum -> boundedArgument(value.select(requireNotNull(facts)))
+            // Geometry consumes outer bounds. Selecting each independent
+            // minimum here would fork every combination before the CSG check.
+            is IntervalExtremum -> value.boundsAt(requireNotNull(facts))
             is AffineValue -> value.copy(bounds = value.enclose(requireNotNull(facts), value.bounds))
             is List<*> -> value.map(::boundedArgument)
             else -> value
@@ -308,6 +310,13 @@ internal class GeometryExecution(
             return BoundsNode(node.operator, node.labels, node.values, node.children.map { tree(it, depth + 1) })
         }
         return shapes.map { tree(it, 1) }
+    }
+
+    fun idealSpatial(value: Any?, contract: IdealSpatialContract): JsonObject {
+        boxChecks++
+        var visits = 0
+        val roots = boundsTrees(selectedRoots(value)) { ++visits }
+        return idealSpatialObservation(roots, contract, maxNodes)
     }
 
     fun idealHeight(value: Any?, contract: IntervalGeometryCheck.AxisBounds): JsonObject {

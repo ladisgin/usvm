@@ -14,20 +14,49 @@ internal class IntervalRefinement(
     val probe: Pair<RealInput, Double>? = null,
 ) : RuntimeException(message)
 
-// Delay the order split until a consumer actually needs the selected input.
-// The two operands are already evaluated real inputs, never expressions.
-internal data class IntervalExtremum(
+// Keep a bounded tree of already evaluated scalars. Its enclosure suffices
+// for a range test or a CSG dimension. A dependency-sensitive consumer can
+// still recover the very same choice under the current path's order facts.
+internal class IntervalExtremum(
     val bounds: RealInterval,
-    val relation: String,
-    val first: AffineValue,
-    val second: AffineValue,
-) {
-    fun select(facts: OrderFacts): AffineValue {
-        // Later guards may separate the inputs via different constants,
-        // even when there is no comparison path between them.
-        val known = compare(relation, first.enclose(facts, first.bounds), second.enclose(facts, second.bounds))
-        val firstWins = known ?: requireNotNull(facts.compare(relation, first, second))
-        return if (firstWins) first else second
+    val cost: Int,
+    val boundsAt: (OrderFacts) -> RealInterval,
+    val select: (OrderFacts) -> Any,
+)
+
+private fun deferredBounds(op: String, args: List<*>, facts: OrderFacts): RealInterval? {
+    val a = intervalNumber(args[0], facts)
+    val b = intervalNumber(args[1], facts)
+    // Standalone binary64 instructions round once. Use the corners of
+    // the Cartesian product as an enclosure, even for correlated inputs.
+    val (lo, hi) = when (op) {
+        "min" -> minOf(a.lower, b.lower) to minOf(a.upper, b.upper)
+        "max" -> maxOf(a.lower, b.lower) to maxOf(a.upper, b.upper)
+        "+" -> a.lower + b.lower to a.upper + b.upper
+        "-" -> a.lower - b.upper to a.upper - b.lower
+        else -> {
+            val corners = doubleArrayOf(a.lower * b.lower, a.lower * b.upper, a.upper * b.lower, a.upper * b.upper)
+            corners.min() to corners.max()
+        }
+    }
+    if (!lo.isFinite() || !hi.isFinite()) return null
+    return RealInterval(lo, hi)
+}
+
+private fun deferredScalar(op: String, args: List<*>, facts: OrderFacts): IntervalExtremum? {
+    if (args.size != 2 || op !in listOf("min", "max", "+", "-", "*") ||
+        args.any { intervalBoundsOrNull(it) == null && (it !is Number || !it.toDouble().isFinite()) }) return null
+    val cost = 1 + args.sumOf { (it as? IntervalExtremum)?.cost ?: 0 }
+    // Count repeated subexpressions twice: they may share storage, but not
+    // resolution work. Beyond the limit use the ordinary eager path.
+    if (cost > 64) return null
+    val range = deferredBounds(op, args, facts) ?: return null
+    return IntervalExtremum(range, cost, { path -> deferredBounds(op, args, path) ?: range }) { path ->
+        val selected = args.map { if (it is IntervalExtremum) it.select(path) else it }
+        // Only the five scalar instructions above can be deferred, none
+        // invokes a trigonometric backend or re-evaluates source expressions.
+        val result = intervalOperation(op, selected, IntervalRealTheory, path, unroundedProduct = false)
+        if (result is IntervalExtremum) result.select(path) else requireNotNull(result)
     }
 }
 
@@ -45,13 +74,14 @@ internal fun intervalTruth(value: RealInterval): Boolean = when {
 }
 
 internal fun intervalNumber(value: Any?, facts: OrderFacts): RealInterval = when {
+    value is IntervalExtremum -> value.boundsAt(facts)
     value is AffineValue -> value.enclose(facts, value.bounds)
     value is RealInterval -> value
     value is Number && value.toDouble().isFinite() -> RealInterval(value.toDouble(), value.toDouble())
     else -> throw UnsupportedOperationException("Expected finite scalar arguments for interval arithmetic")
 }
 
-private fun compare(op: String, a: RealInterval, b: RealInterval): Boolean? = when (op) {
+internal fun compare(op: String, a: RealInterval, b: RealInterval): Boolean? = when (op) {
     ">" -> compare("<", b, a)
     ">=" -> compare("<=", b, a)
     "!=" -> compare("==", a, b)?.not()
@@ -159,17 +189,15 @@ private fun intervalOperation(
     // with current path facts before an aggregate consumes their values.
     if (first is List<*> && args.size == 1 && op in listOf("min", "max", "norm") &&
         first.any { it is IntervalExtremum }) {
+        deferredScalar(op, first, facts)?.let { return it }
         val selected = first.map { if (it is IntervalExtremum) it.select(facts) else it }
         return intervalOperation(op, listOf(selected), backend, facts, unroundedProduct)
     }
     if (args.any { it is IntervalExtremum }) {
+        if (!unroundedProduct) deferredScalar(op, args, facts)?.let { return it }
         if (op in listOf("<", "<=", ">", ">=", "==", "!=") && args.size == 2 &&
             args.all { intervalBoundsOrNull(it) != null || (it is Number && it.toDouble().isFinite()) }) {
-            // A stored enclosure can be wider than the current path. Only
-            // use it if the answer holds for the entire enclosure.
-            fun envelope(v: Any?) = intervalBoundsOrNull(v)
-                ?: (v as Number).toDouble().let { RealInterval(it, it) }
-            compare(op, envelope(first), envelope(second))?.let { return it }
+            compare(op, intervalNumber(first, facts), intervalNumber(second, facts))?.let { return it }
         }
         val selected = args.map { if (it is IntervalExtremum) it.select(facts) else it }
         return intervalOperation(op, selected, backend, facts, unroundedProduct)
@@ -177,7 +205,7 @@ private fun intervalOperation(
     if (op == "-" && args.size == 1 && first is List<*>) {
         fun negate(v: Any?): Any? = when (v) {
             is List<*> -> v.map(::negate)
-            is IntervalExtremum -> v.select(facts).negated()
+            is IntervalExtremum -> negate(v.select(facts))
             is AffineValue -> v.negated()
             is RealInterval -> -v
             is Number -> -v.toDouble()
@@ -283,7 +311,14 @@ private fun intervalOperation(
                 val firstWins = compare(relation, ranges[0], ranges[1])
                     ?: facts.compare(relation, operands[0], operands[1], split = false)
                 if (firstWins != null) return operands[if (firstWins) 0 else 1]
-                return IntervalExtremum(envelope(), relation, operands[0] as AffineValue, operands[1] as AffineValue)
+                val left = operands[0] as AffineValue
+                val right = operands[1] as AffineValue
+                val range = envelope()
+                return IntervalExtremum(range, 1, { deferredBounds(op, operands, it) ?: range }) { path ->
+                    // Later guards can separate inputs through unrelated constants.
+                    val known = compare(relation, left.enclose(path, left.bounds), right.enclose(path, right.bounds))
+                    if (known ?: requireNotNull(path.compare(relation, left, right))) left else right
+                }
             }
             // Preserve the affine operand even when its range touches a
             // constant, e.g. min(2, max(1, x)) for x in [1,2]. A tie at
@@ -334,7 +369,13 @@ private fun intervalOperation(
     return try {
         when (op) {
             "+" -> if (args.size == 1) (first as? AffineValue) ?: a() else linear(a() + b())
-            "-" -> if (args.size == 1) (first as? AffineValue)?.negated() ?: -a() else linear(a() - b())
+            "-" -> when {
+                args.size == 1 -> (first as? AffineValue)?.negated() ?: -a()
+                // For the very same finite binary64 input x - x is +0,
+                // including a negative zero. Identical ranges do not suffice.
+                repeatedInput() != null -> 0.0
+                else -> linear(a() - b())
+            }
             "*" -> when {
                 repeatedInput() != null -> {
                     val operand = a()
@@ -372,6 +413,20 @@ private fun intervalOperation(
                 val left = AffineValue.of(first)
                 val right = AffineValue.of(second)
                 if (left != null && right != null) {
+                    if (left.origin is DiscreteInput && left.origin == right.origin)
+                        return op == "==" || op == "<=" || op == ">="
+                    if (left.origin is DiscreteInput && second is Number)
+                        return left.origin.compare(op, second.toDouble(), facts)
+                    if (right.origin is DiscreteInput && first is Number) {
+                        val reverse = when (op) {
+                            "<" -> ">"
+                            ">" -> "<"
+                            "<=" -> ">="
+                            ">=" -> "<="
+                            else -> op
+                        }
+                        return right.origin.compare(reverse, first.toDouble(), facts)
+                    }
                     if (left.origin is ScalarOrigin.Floor && left.origin.input == right.input) {
                         if (op == "<=" || op == ">") return op == "<="
                     }
@@ -465,7 +520,18 @@ private fun intervalOperation(
                     else -> RealInterval(0.0, maxOf(abs(it.lower), it.upper))
                 }
             }
-            "floor", "ceil", "round", "sign" -> {
+            "round", "sign" -> {
+                val discrete = (first as? AffineValue)?.input?.let { DiscreteInput(op, it) }
+                val v = discrete?.argument(facts) ?: a()
+                val lo = ValueOperations.apply(op, listOf(v.lower)) as Double
+                val hi = ValueOperations.apply(op, listOf(v.upper)) as Double
+                // sign returns +0 for both zeros. round preserves the sign
+                // and cannot be collapsed to a scalar when both are possible.
+                if (lo == hi && (op == "sign" || lo != 0.0 || v.lower > 0.0 || v.upper < 0.0)) return lo
+                val range = RealInterval(lo, hi)
+                discrete?.enclose(range) ?: range
+            }
+            "floor", "ceil" -> {
                 val v = a()
                 val lo = ValueOperations.apply(op, listOf(v.lower)) as Double
                 // OrderFacts keeps endpoints closed. A strict upper bound
