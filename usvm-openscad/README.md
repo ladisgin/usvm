@@ -761,8 +761,10 @@ machine can rewind its diagram to frame entry and re-intern the result.
 Values already live at entry are safe. New results must be numbers,
 Booleans, strings, undef or lists of those values. List inspection stops
 after 65,536 elements across all levels. The machine keeps the frame's
-nodes if inspection is inconclusive, if a file slot was added, or if fewer
-than eight nodes were allocated. Closures can retain local handles, even
+nodes if inspection is inconclusive, if a file slot changes, if new tail
+defaults are cached, if the random generator position uses a local handle,
+or if fewer than eight nodes were allocated. Unchanged tail defaults from
+earlier calls remain live. Closures can retain local handles, even
 when nested in a list. The accumulator and sequence remain live between
 iterations. C-style loops keep their increment bindings and do not use
 this iteration optimization. `diagramNodes` counts

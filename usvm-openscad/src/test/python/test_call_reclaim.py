@@ -108,6 +108,50 @@ echo([for(j=[0:31]) let(xs=[for(i=[0:127]) (base+j)*1000+i]) [min(xs),max(xs)]])
         self.assertGreater(actual["metrics"]["reclaimedNodes"], 1500)
         self.assertLessEqual(actual["metrics"]["peakDiagramNodes"], 1500)
 
+    def test_cached_tail_default_allows_later_call_and_loop_reclamation(self):
+        # The first call leaves the handle for 731 in the tail-site cache,
+        # but returns 732. Later calls and iterations must preserve this
+        # cached handle while releasing their own unrelated temporaries.
+        prefix = """
+base=0; n=2;
+function cached(n,d=max([for(i=[0:31]) n*100+i]))=n==0 ? d+1 : cached(0);
+function heavy(x)=max([for(i=[0:127]) x*1000+i]);
+"""
+        calls = "[" + ",".join(f"heavy(base+{i})" for i in range(32)) + "]"
+        loop = "[for(j=[0:31]) let(xs=[for(i=[0:127]) (base+j)*1000+i]) max(xs)]"
+        for first, expr in (("cached(base)", calls), ("[for(k=[0]) cached(base+k)][0]", loop)):
+            with self.subTest(expr=expr):
+                self.source.write_text(prefix + f"echo({first});\necho({expr});\necho(cached(base+3));\n")
+                reference = self.analyze(0, "observed")["analysis"]
+                actual = self.analyze(0, "observed", "--max-nodes", "1500", "--reclaim-call-nodes")["analysis"]
+                self.assertEqual(actual["echoEvents"], reference["echoEvents"])
+                self.assertEqual([e["arguments"][0]["value"] for e in actual["echoEvents"]],
+                                 [732, [n * 1000 + 127 for n in range(7, 39)], 732])
+                metrics = actual["metrics"]
+                self.assertEqual(metrics["steps"], reference["metrics"]["steps"])
+                self.assertGreater(reference["metrics"]["diagramNodes"], 1500)
+                self.assertGreater(metrics["reclaimedNodes"], 1500)
+                self.assertLessEqual(metrics["peakDiagramNodes"], 1500)
+
+    def test_legacy_tail_rewrites_remain_visible_to_cached_closure(self):
+        # Tail calls rewrite x in place. The closure sees the final value
+        # even after another call reuses unrelated temporary handles.
+        self.source.write_text("""
+base=0; x=90;
+function capture(n,x=10,hold=function() x)=n==0 ? hold : capture(n-1,x+n);
+saved=capture(base);
+echo(saved());
+function noise(n)=max([for(i=[0:127]) n*1000+i]);
+echo([for(i=[1:4]) noise(base+i)]);
+echo(saved());
+""")
+        reference = self.analyze(0, "observed")["analysis"]
+        actual = self.analyze(0, "observed", "--reclaim-call-nodes")["analysis"]
+        self.assertEqual(actual["echoEvents"], reference["echoEvents"])
+        self.assertEqual([e["arguments"][0]["value"] for e in actual["echoEvents"]],
+                         [38, [8127, 9127, 10127, 11127], 38])
+        self.assertGreater(actual["metrics"]["reclaimedNodes"], 0)
+
     def test_rejects_multiple_configurations(self):
         self.source.write_text("base=0; echo(base);")
         report = self.analyze(2, "error", "--reclaim-call-nodes", inputs='{"base":[7,8]}')

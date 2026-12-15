@@ -6,6 +6,7 @@ import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import kotlinx.collections.immutable.PersistentMap
 import kotlinx.collections.immutable.mutate
+import kotlinx.collections.immutable.persistentHashMapOf
 import kotlinx.collections.immutable.toPersistentHashMap
 import org.usvm.approximation.SmtLibTrigOracle
 import org.usvm.approximation.SolverCheckedRealTheory
@@ -195,15 +196,19 @@ private class MachineState(
     var depth: Int = 0,
     var source: JsonElement? = null,
     var orderFacts: OrderFacts = OrderFacts(),
-    val fileValues: MutableMap<Int, SymbolicValue> = mutableMapOf(),
+    var fileValues: PersistentMap<Int, SymbolicValue> = persistentHashMapOf(),
     var tailDefaults: Map<String, List<SymbolicValue>>? = null,
     var bindingGuard: BindingGuard? = null,
     var randomPosition: SymbolicValue? = null,
 ) {
     fun fork(mask: Int) = MachineState(
-        mask, env, ArrayDeque(todo), ArrayDeque(stack), depth, source, orderFacts, fileValues.toMutableMap(),
+        mask, env, ArrayDeque(todo), ArrayDeque(stack), depth, source, orderFacts, fileValues,
         tailDefaults, bindingGuard, randomPosition,
     )
+    fun writeCell(slot: Int, value: SymbolicValue) {
+        fileValues = fileValues.put(slot, value)
+    }
+
     fun pop(): SymbolicValue = stack.removeLast()
     fun pop(count: Int): List<SymbolicValue> = List(count) { pop() }.asReversed()
 }
@@ -688,7 +693,7 @@ private class Executor(
                 } else emptyMap()
                 if (slots.isNotEmpty()) {
                     val undef = diagrams.constant(null)
-                    for (cell in slots.values) state.fileValues[cell] = undef
+                    for (cell in slots.values) state.writeCell(cell, undef)
                     state.env = outer.extend { putAll(slots) }
                 }
                 state.todo.addLast { it.env = outer }
@@ -701,7 +706,7 @@ private class Executor(
                     val name = binding[0].text()
                     val cell = slots[name]
                     state.todo.addLast {
-                        if (cell == null) it.env = it.env.bind(name, it.pop()) else it.fileValues[cell] = it.pop()
+                        if (cell == null) it.env = it.env.bind(name, it.pop()) else it.writeCell(cell, it.pop())
                     }
                     state.todo.addLast(eval(binding[1]))
                 }
@@ -721,7 +726,7 @@ private class Executor(
                     val values = live.pop(bindings.size)
                     val cells = bindings.mapIndexed { index, binding ->
                         val cell = diagrams.constant(FileCell())
-                        live.fileValues[cell] = values[index]
+                        live.writeCell(cell, values[index])
                         binding[0].text() to cell
                     }.toMap()
                     live.env = live.env.extend { putAll(cells) }
@@ -926,7 +931,7 @@ private class Executor(
             val slot = diagrams.constant(FileCell())
             if (cells == null) cells = mutableMapOf()
             cells[name] = slot
-            state.fileValues[slot] = old
+            state.writeCell(slot, old)
         }
         cells?.let { captured ->
             state.env = outer.extend { putAll(captured) }
@@ -937,7 +942,7 @@ private class Executor(
                 done.env = done.env.extend {
                     for ((name, slot) in captured) {
                         val cell = outer.getValue(name)
-                        done.fileValues[cell] = done.fileValues.getValue(slot)
+                        done.writeCell(cell, done.fileValues.getValue(slot))
                         put(name, cell)
                     }
                 }
@@ -948,7 +953,7 @@ private class Executor(
             val name = pair[0].text()
             val slot = cells?.get(name)
             state.todo.addLast {
-                if (slot == null) it.env = it.env.bind(name, it.pop()) else it.fileValues[slot] = it.pop()
+                if (slot == null) it.env = it.env.bind(name, it.pop()) else it.writeCell(slot, it.pop())
             }
             state.todo.addLast(eval(pair[1]))
         }
@@ -960,7 +965,8 @@ private class Executor(
         val active = lift(state, listOf(sequence)) { index < (it.single() as List<*>).size }
         branch(state, active, { live ->
             val mark = diagrams.nodeCount
-            val fileSlots = live.fileValues.size
+            val files = live.fileValues
+            val defaults = live.tailDefaults
             val element = lift(live, listOf(sequence)) { (it.single() as List<*>)[index] }
             live.env = outer.bind(name, element)
             live.todo.addLast { s ->
@@ -968,7 +974,7 @@ private class Executor(
                 // iteration. Drop the loop variable before reusing its handle.
                 s.env = outer
                 val item = s.pop()
-                val value = if (reclaimCalls && s.fileValues.size == fileSlots && s.tailDefaults == null &&
+                val value = if (reclaimCalls && s.fileValues === files && s.tailDefaults === defaults &&
                     (s.randomPosition ?: -1) < mark)
                     diagrams.releaseFrame(mark, item) else item
                 val next = lift(s, listOf(acc, value)) { Item(it[0] as Item?, it[1]) }
@@ -1009,7 +1015,7 @@ private class Executor(
                 for ((i, arg) in args.withIndex()) {
                     val name = arg[0].text()
                     val cell = frame.cells[name]
-                    if (cell != null) live.fileValues[cell] = values[i]
+                    if (cell != null) live.writeCell(cell, values[i])
                     else if (name !in frame.specialBindings) put(name, values[i])
                 }
             }
@@ -1141,11 +1147,13 @@ private class Executor(
             state.depth++
             depthReached = maxOf(depthReached, state.depth)
             val mark = diagrams.nodeCount
-            val fileSlots = state.fileValues.size
+            val files = state.fileValues
+            val defaults = state.tailDefaults
             state.todo.addLast {
-                // New file slots persist and may reference local handles. All older
-                // slots and caller operands predate mark. Never rewind a closure.
-                if (reclaimCalls && it.fileValues.size == fileSlots && it.tailDefaults == null &&
+                // Both maps are immutable snapshots. Only a write (including
+                // replacement in a live cell) can retain a frame-local handle.
+                // Pre-existing tail defaults must not disable all later releases.
+                if (reclaimCalls && it.fileValues === files && it.tailDefaults === defaults &&
                     (it.randomPosition ?: -1) < mark) {
                     it.stack.addLast(diagrams.releaseFrame(mark, it.pop()))
                 }
