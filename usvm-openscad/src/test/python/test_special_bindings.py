@@ -85,6 +85,49 @@ class SpecialBindingsTest(unittest.TestCase):
                 self.check_assertion(prefix + "\nassert(f(p)==p);\nassert(f($fn)==p);", legacy, 4)
                 self.check_width(prefix + "\ncube([f($fn)-p+1,1,1]);", legacy)
 
+        # KeyV2 calls a function-valued special in its shape library. In
+        # 2026 the library's initializer must not replace the caller's value.
+        library.write_text("""
+            $side = function(x) 100;
+            function wall(x) = $side(x);
+        """)
+        prefix = """use <lib.scad>
+p=12;
+$offset=1;
+$side=function(x, y=1) x+y+$offset;
+"""
+        if legacy:
+            assertions = """
+assert(is_undef($side(assert(false) 0)));
+assert(is_undef(wall(p)));
+"""
+        else:
+            assertions = """
+assert(wall(p)==p+2);
+assert(let($offset=2) $side(y=4,x=p)==p+6);
+assert(let($side=function(x)x+5) wall(p)==p+5);
+assert(let($side=p==12 ? (function(x)x) : (function(x)x+1)) wall(p)==2*p-12);
+"""
+        self.check_assertion(prefix + assertions, False, None)
+        self.check_width(prefix + "w=wall(p); cube([is_undef(w) ? 1 : 16-w,1,1]);", not legacy)
+
+        if not legacy:
+            # Lookup can continue past a non-callable value, and the priority
+            # of a declaration depends on its frame. Do not guess either way.
+            for case in ("assert(let($side=0) wall(p)==p+2);",
+                         "function $side(x)=5; assert($side(p)==5);",
+                         "function $side(x)=5; assert(wall(p)==5);",
+                         "module caller(){function $side(x)=5; assert(wall(p)==5);} caller();",
+                         "function local()=$side(p); module caller(){function $side(x)=5; "
+                         "assert(local()==5);} caller();"):
+                self.source.write_text(prefix + case)
+                self.assertEqual([], self.native(12)[0])
+                run = subprocess.run([os.environ["USVM_OPENSCAD_TEST_CLI"], "analyze", self.source,
+                                      "--standard", self.standard, "--openscad", self.exe],
+                                     capture_output=True, text=True, timeout=90)
+                self.assertEqual(3, run.returncode)
+                self.assertEqual("unsupported", json.loads(run.stdout)["status"])
+
         # A library initializer sees its own special in both dialects. Only
         # 2021 keeps it active for the arguments, body and deferred children.
         library.write_text("""

@@ -1394,6 +1394,7 @@ class SourceMachine:
         self.has_variable_tail_default = False
         self.expressions = []
         self.local_declarations = {}
+        self.dynamic_calls = []
         self.serial = 0
 
     def fresh(self, name):
@@ -1703,6 +1704,17 @@ class SourceMachine:
                 entry["body"] = compiler.function_body(node.expr, env, node.parameters, name)
                 if not modern_standard():
                     entry["legacyName"] = name
+        if self.dynamic_calls:
+            # A caller can install a named function in a different module
+            # or file from the dynamic call. Check after lowering all reachable
+            # blocks, even if a declaration was seen later than its use.
+            declared = {name for scope in self.project.scopes.values()
+                        for kind, name in scope.symbols if kind == "function" and name.startswith("$")}
+            declared.update(node.name.name for node, _, _ in self.local_declarations.values()
+                            if type(node).__name__ == "FunctionDeclaration")
+            for name, call, source in self.dynamic_calls:
+                if name in declared:
+                    call[:] = ["unsupported", "Overlapping dynamic lookup and named function: " + name, source]
         return self.functions
 
 
@@ -1810,7 +1822,17 @@ class SourceCompiler(Compiler):
             return self.named_call(n, env, args)
         if name.startswith("$"):
             value = ["dynamic", name]
-            invoke = lit(None)  # OpenSCAD forbids calls through special variables.
+            # 2021 rejects a dynamic closure without evaluating its arguments.
+            # In 2026 lookup can skip non-callable bindings to find an outer
+            # closure. A same-named declaration can also win in its own frame.
+            # Only dispatch directly when the visible value resolves the call.
+            if modern_standard():
+                call = ["if", ["op", "is_function", value],
+                        ["invoke", value, self.machine.closure_arguments(args)],
+                        self.fail(n, "Unresolved dynamic function: " + name)]
+                self.machine.dynamic_calls.append((name, call, self.span.position(n)))
+                return call
+            invoke = lit(None)
         elif name in env or name in self.scope.globals or name in self.machine.overrides:
             value = env[name] if name in env else ["var", self.scope.global_key(name)]
             if (name in BUILTINS or ("function", name) in self.local_symbols

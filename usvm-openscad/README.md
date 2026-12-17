@@ -181,6 +181,10 @@ asset loading or mixed positional and named dimensions. A single computed
 special default can be forwarded to its own parameter (`$fn=$fn`) when the
 other arguments are independent of it. The default is evaluated once.
 
+### Calls through special variables
+
+In both 2026 profiles, `$side(x)` can invoke the closure stored in the current dynamic binding of `$side`. A closure keeps its lexical captures and reads special variables from the caller. The frontend reports `unsupported` when the visible binding is not callable or a named `function $side` occurs in an indexed file scope or a compiled block. These cases can require searching outer frames for a callable. In 2021.01 a direct call through a closure in a special variable returns `undef` and skips its arguments.
+
 ### Tail calls through identifiers
 
 For OpenSCAD 2021.01 a tail call through the identifier used to enter a
