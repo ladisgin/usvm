@@ -694,6 +694,18 @@ object ValueOperations {
         return key.map { vector.getOrNull(alphabet.indexOf(it)) }
     }
 
+    internal fun diagnosticType(value: Any?): String = when (value) {
+        null -> "undefined"
+        is Boolean -> "bool"
+        is String -> "string"
+        is Number -> "number"
+        is List<*> -> "vector"
+        is ScadObject -> "object"
+        is Range -> "range"
+        is FunctionValue -> "function"
+        else -> throw UnsupportedOperationException("Cannot diagnose an internal value")
+    }
+
     internal fun echoValue(value: Any?): JsonElement = when (value) {
         null -> JsonNull.INSTANCE
         is String -> JsonPrimitive(value)

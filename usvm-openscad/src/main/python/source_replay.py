@@ -10,7 +10,7 @@ import tempfile
 import time
 
 
-from scad_profile import native_command
+from scad_profile import native_command, standard
 from openscad_parser.tokens_2021 import identifier_name, is_identifier
 
 
@@ -146,6 +146,7 @@ _SIMPLE_WARNING = re.compile(
     r'(?:DEPRECATED: Variable names starting with digits \("[0-9]\w*"\) will be removed in future releases\.'
     r'|WARNING: (?:undefined operation|operation undefined) \(\w+ [-+*/%^<>]=? \w+\)'
     r'|WARNING: Ignoring unknown variable "[\w$]+"'
+    r'|WARNING: variable [\w$]+ not specified as parameter'
     r"|WARNING: Ignoring unknown variable '[\w$]+'"
     r'|WARNING: (?:min|max|len)\(\) parameter could not be converted'
     r'(?:: argument \d+: expected (?:number|string), found undefined \(undef\))?)'
@@ -161,6 +162,49 @@ def _warning_prefix(lines, loaded, cwd):
         match = _SIMPLE_WARNING.fullmatch(line)
         if not match or not any(_matches_file(match[1], file, loaded, cwd) for file in loaded):
             break
+
+
+def _operand_warning(position, lines, loaded, cwd):
+    """Check existence of this family of diagnostics on the predicted line."""
+    from peg_machine import OPERAND_CHECKS
+
+    if not isinstance(position, dict):
+        return _unconfirmed("Missing operator position")
+    op, types = position.get("operator"), position.get("operandTypes")
+    origin, line = position.get("origin"), position.get("line")
+    if (not isinstance(origin, str) or type(line) is not int or line <= 0 or Path(origin) not in loaded
+            or not isinstance(op, str) or op not in OPERAND_CHECKS["all"]
+            or not isinstance(types, list) or len(types) != (1 if op == "len" else 2)
+            or any(t not in ("undefined", "number", "string", "bool", "vector", "range", "function", "object")
+                   for t in types)):
+        return _unconfirmed("Invalid operation or source location")
+    site = {"origin": origin, "line": line, "operator": op}
+    if op == "len":
+        if types[0] in ("string", "vector", "object"):
+            return _unconfirmed("Expected an invalid len operand")
+        message = "len() parameter could not be converted"
+        if standard() != "2021.01":
+            arg = position.get("argument")
+            if not isinstance(arg, str):
+                return _unconfirmed("Missing len argument")
+            message += f": argument 0: expected string, found {types[0]} ({arg})"
+            site.update(argument=arg, operandTypes=types)
+    else:
+        if "undefined" not in types:
+            return _unconfirmed("Expected an undefined operand")
+        both = types == ["undefined", "undefined"]
+        label = "operation undefined" if both and op in OPERAND_CHECKS["ordering"] else "undefined operation"
+        message = f"{label} ({types[0]} {op} {types[1]})"
+        site.update(operandTypes=types)
+    prefix, suffix = f"WARNING: {message} in file ", f", line {line}"
+    for diagnostic in _warning_prefix(lines, loaded, cwd):
+        if (diagnostic.startswith(prefix) and diagnostic.endswith(suffix)
+                and _matches_file(diagnostic[len(prefix):-len(suffix)], Path(origin), loaded, cwd)):
+            # One line can contain several identical operators. The native
+            # program gives no column, so never claim an exact subexpression.
+            return {"status": "confirmed", "reason": "operand_warning", "source": site,
+                    "diagnostics": [diagnostic], "precision": "line"}
+    return _unconfirmed("Missing or ambiguous native operand diagnostic", checked=True)
 
 
 def _primitive_warning(position, lines, loaded, cwd):
@@ -211,7 +255,7 @@ def replay(source, inputs, analysis, *, libraries=(), function=None, contract=No
     if analysis.get("status") != "candidate":
         return _unconfirmed("Expected a candidate")
     reason = analysis.get("reason")
-    if reason not in ("assertion", "postcondition", "primitive_argument") or (reason == "postcondition" and contract is None):
+    if reason not in ("assertion", "postcondition", "primitive_argument", "operand_warning") or (reason == "postcondition" and contract is None):
         return _unconfirmed("No corresponding native assertion or Boolean contract")
 
     try:
@@ -285,6 +329,9 @@ def replay(source, inputs, analysis, *, libraries=(), function=None, contract=No
                            (line.startswith("ERROR:") and not line.startswith("ERROR: Assertion "))
                            for line in diagnostics):
                 return _unconfirmed("Native execution failed or a dependency could not be loaded", diagnostics)
+
+            if reason == "operand_warning":
+                return _operand_warning(analysis.get("source"), normal, _dependencies(depfile), work)
 
             if reason == "primitive_argument":
                 return _primitive_warning(analysis.get("source"), normal, _dependencies(depfile), work)

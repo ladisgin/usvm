@@ -303,6 +303,7 @@ private class Executor(
     private var steps = 0
     private var forks = 0
     private var assertionChecks = 0
+    private var operandChecks = 0
     private var primitiveChecks = 0
     private var completed = BigInteger.ZERO
     private var depthReached = 0
@@ -493,6 +494,7 @@ private class Executor(
             addProperty("steps", steps)
             addProperty("forks", forks)
             addProperty("assertionChecks", assertionChecks)
+            if (operandChecks > 0) addProperty("operandChecks", operandChecks)
             if (primitiveChecks > 0) addProperty("primitiveChecks", primitiveChecks)
             addProperty("completedModels", completed)
             addProperty("domainModels", totalModels)
@@ -578,6 +580,34 @@ private class Executor(
             state.path = if (visitTrue) falsePath else truePath
             state.todo.addLast(if (visitTrue) no else yes)
             forks++
+        }
+    }
+
+    // Evaluate the actual operands once. Check the current path before
+    // computing the result, which can itself be undef on unrelated inputs.
+    private fun checkOperands(
+        state: MachineState, source: JsonObject, args: List<SymbolicValue>, lengthOnly: Boolean,
+    ) {
+        operandChecks++
+        val op = source["operator"].asString
+        val valid = lift(state, args) { values ->
+            if (op == "len" && !lengthOnly) ValueOperations.apply("len", values) != null else null !in values
+        }
+        val model = firstFalse(state, valid)
+        if (model == null) {
+            if (lengthOnly) state.stack.addLast(args.single()) else applyOperation(state, op, args)
+            return
+        }
+        val operands = args.map { diagrams.evaluate(it, model) }
+        val detail = source.deepCopy()
+        try {
+            detail.add("operandTypes", JsonArray().apply {
+                operands.forEach { add(ValueOperations.diagnosticType(it)) }
+            })
+            if (op == "len") detail.addProperty("argument", ValueOperations.render(operands.single()))
+            candidate = Outcome("candidate", "operand_warning", detail, model)
+        } catch (e: UnsupportedOperationException) {
+            stop(state, e.message ?: "Cannot describe operand")
         }
     }
 
@@ -687,6 +717,13 @@ private class Executor(
                 state.todo.addLast(eval(node[3], tailFrame = tailFrame))
                 state.todo.addLast { recordEcho(it, node[1], args) }
                 for (arg in args.asReversed()) state.todo.addLast(eval(arg[1]))
+            }
+            "checked_op", "checked_length" -> {
+                val args = node.asList().drop(2)
+                state.todo.addLast { s ->
+                    checkOperands(s, node[1].asJsonObject, s.pop(args.size), tag == "checked_length")
+                }
+                for (arg in args.asReversed()) state.todo.addLast(eval(arg))
             }
             "primitive_check" -> {
                 state.todo.addLast { s ->

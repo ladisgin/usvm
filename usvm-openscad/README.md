@@ -906,3 +906,28 @@ forces a restart even if another path produced a witness. Supported rounding dec
 are reused while the worker lives. Other unsupported operations leave it running.
 The counters `compilations` and `machineStarts` describe the
 work for this invocation. Series support finite symbolic and hybrid queries.
+
+### Checking operands on finite paths
+
+Use `analyze part.scad --check-operands all --inputs '{"p":[1,2]}'` to search
+for the following warnings in expressions reached by a model or library entry.
+Select a single family to narrow the search.
+
+* `len` checks calls of the built-in `len` with one argument whose type cannot
+  be converted. Objects, strings and vectors have a length.
+* `arithmetic` checks for a top-level `undef` operand of binary `+`, `-`, `*`, `/`, `%` and `^`.
+* `ordering` checks the same condition for `<`, `<=`, `>` and `>=`.
+
+The machine checks the actual values once, under the current path condition.
+It counts reached operations in `analysis.metrics.operandChecks`. A query that
+reaches none returns `no_operand_checks_reached` (exit 3), unless another failure
+takes precedence. Other source assertions can fail first. This mode excludes
+geometry, primitive checks, continuous domains and `--diagnose-use-errors`.
+
+For `operand_warning`, confirmation requires the predicted diagnostic on the
+same physical line in the same loaded file. `replay.precision` is `line`.
+Repeated operators on that line cannot be distinguished by native replay.
+For binary operators the diagnostic includes both operand types. The legacy
+`len` warning gives neither a type nor a value. The 2026 profiles must also
+match the type and printed argument. Differences in native location reporting
+and warnings after free-form output can leave a candidate `unconfirmed`.

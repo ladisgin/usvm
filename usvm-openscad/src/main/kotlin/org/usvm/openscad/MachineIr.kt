@@ -208,6 +208,27 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
             "var" -> { arity(1); name(node[1], path) }
             "dynamic" -> { arity(1); require(name(node[1], path).startsWith('$')) { "$path: expected special variable" } }
             "if" -> { arity(3); for (i in 1..3) child(i) }
+            "checked_length" -> {
+                arity(2)
+                val inner = array(node[2], path)
+                require(!program.has("continuousInputs") &&
+                    name(obj(node[1], path)["operator"], path) == "len" &&
+                    inner.size() >= 2 && name(inner[0], path) == "op" &&
+                    name(inner[1], path) in setOf("range_length", "rands_length", "rands_dev_length")) {
+                    "$path: expected a finite length observation"
+                }
+                child(2)
+            }
+            "checked_op" -> {
+                arity(2, 3)
+                val op = name(obj(node[1], path)["operator"], path)
+                require(!program.has("continuousInputs") &&
+                    op in setOf("len", "+", "-", "*", "/", "%", "^", "<", "<=", ">", ">=")) {
+                    "$path: expected a checked operator and finite inputs"
+                }
+                arity(if (op == "len") 2 else 3)
+                for (i in 2 until node.size()) child(i)
+            }
             "primitive_check" -> {
                 arity(2)
                 val site = obj(node[1], path)

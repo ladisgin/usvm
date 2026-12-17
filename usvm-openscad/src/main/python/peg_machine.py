@@ -1363,11 +1363,19 @@ def closure_identifiers(node, inside=False):
                     yield from closure_identifiers(child, inside or kind == "FunctionLiteral")
 
 
+OPERAND_CHECKS = {
+    "len": {"len"},
+    "arithmetic": {"+", "-", "*", "/", "%", "^"},
+    "ordering": {"<", "<=", ">", ">="},
+}
+OPERAND_CHECKS["all"] = set.union(*OPERAND_CHECKS.values())
+
+
 class SourceMachine:
     ASSET_LIMIT = 16 * 1024 * 1024
 
     def __init__(self, project, overrides, geometry=False, observe_echo=False, *, preset_keys=(),
-                 check_primitive_arguments=False):
+                 check_primitive_arguments=False, check_operands=None):
         self.observe_echo = observe_echo
         self.unavailable_calls = []
         self.project = project
@@ -1377,6 +1385,7 @@ class SourceMachine:
         self.overrides = {k: v for k, v in overrides.items() if k not in preset_keys}
         self.geometry = geometry
         self.check_primitive_arguments = check_primitive_arguments
+        self.checked_ops = OPERAND_CHECKS[check_operands] if check_operands else ()
         self.dxf_assets = {}
         self.dxf_bytes = 0
         for path, origin in project.fonts.items():
@@ -1864,6 +1873,9 @@ class SourceCompiler(Compiler):
             if name not in env and not name.startswith("$") and name != "PI":
                 # OpenSCAD reports an unknown lexical variable as undef.
                 return lit(None)
+        if BINARY.get(kind) in self.machine.checked_ops:
+            site = dict(self.span.position(n), operator=BINARY[kind])
+            return ["checked_op", site, self.expr(n.left, env), self.expr(n.right, env)]
         if kind == "PrimaryCall" and type(n.left).__name__ != "Identifier":
             return ["invoke", self.expr(n.left, env), self.machine.closure_arguments(
                 self.arguments(n.arguments, env))]
@@ -1887,6 +1899,15 @@ class SourceCompiler(Compiler):
         target = self.scope.resolve("function", name)
         if target is not None:
             return self.machine.call(self.scope, target, "function", name, args)
+        if name == "len" and name in self.machine.checked_ops and len(args) == 1:
+            # Only an actual built-in call, after resolving local and imported
+            # declarations. Do not instrument internal uses such as $children.
+            site = dict(self.span.position(n), operator=name)
+            length = super().named_call(n, env, args)
+            if length[:2] == ["op", "len"]:
+                return ["checked_op", site, args[0][1]]
+            # Preserve shape-only evaluation of rands and identity comprehensions.
+            return ["checked_length", site, length]
         if name == "rands":
             self.machine.has_random = True
         if name in ("dxf_dim", "dxf_cross") or (modern_standard() and name in ("fontmetrics", "textmetrics")):
@@ -2703,12 +2724,12 @@ class SourceCompiler(Compiler):
 
 def compile_source(source, domains, *, libraries=(), function=None, module=None, contract=None, geometry=None,
                    observe_echo=False, inspect_faces=False, inspect_complexity=False, ideal_z=False, ideal_csg=False,
-                   diagnose_use_errors=False, check_primitive_arguments=False,
+                   diagnose_use_errors=False, check_primitive_arguments=False, check_operands=None,
                    snapshot=None, preset_keys=()):
     """Build a machine query from an OpenSCAD model or named library entry point."""
     if sum(entry is not None for entry in (function, module, contract)) > 1:
         raise ValueError("Select one function, module, or contract")
-    if sum((inspect_faces, inspect_complexity, geometry is not None, check_primitive_arguments)) > 1:
+    if sum((inspect_faces, inspect_complexity, geometry is not None, check_primitive_arguments, check_operands is not None)) > 1:
         raise ValueError("Select one geometry observation or property")
     if ideal_z and geometry is None:
         raise ValueError("Ideal Z coverage requires a bounds contract")
@@ -2733,7 +2754,7 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
         try:
             program = _lower_project(project, source, domains, function, module, contract, geometry,
                                      observe_echo, inspect_faces, inspect_complexity, ideal_key, build_csg, preset_keys,
-                                     check_primitive_arguments)
+                                     check_primitive_arguments, check_operands)
             if project.invalid_strings:
                 _lower_invalid_strings(program)
             return program
@@ -2743,14 +2764,14 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
 
 def _lower_project(project, source, domains, function, module, contract, geometry,
                    observe_echo, inspect_faces, inspect_complexity, ideal_key, build_csg, preset_keys,
-                   check_primitive_arguments):
+                   check_primitive_arguments, check_operands):
     scope = project.scope(project.root)
     name = next((item for item in (function, module, contract) if item is not None), None)
     # Capture command-line inputs in dynamic machine bindings so a formal with
     # the same name cannot shadow an OpenSCAD -D override in another library.
     overrides = {param: "$#input:" + param for param in domains} if name is None else {}
     machine = SourceMachine(project, overrides, build_csg, observe_echo, preset_keys=preset_keys,
-                            check_primitive_arguments=check_primitive_arguments)
+                            check_primitive_arguments=check_primitive_arguments, check_operands=check_operands)
     def postcondition(shapes):
         if inspect_faces or inspect_complexity or ideal_key:
             return shapes
