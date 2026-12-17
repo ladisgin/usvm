@@ -1325,7 +1325,7 @@ def user_actuals(parameters, args, library_globals):
     for label, value in args:
         name = next(positions, None) if label is None else label
         if name is not None:
-            supplied.pop(name, None)  # Keep the source order of surviving actuals.
+            # Replacing a key does not reinsert it into the native binding map.
             supplied[name] = value
     declared = {p.name.name for p in parameters}
     extras = sorted(n for n in supplied if n not in declared and not n.startswith("$"))
@@ -1386,6 +1386,9 @@ class SourceMachine:
         self.pending_lambdas = {}
         self.tail_keys = {}
         self.order_guards = []
+        self.call_signatures = set()
+        self.indirect_sites = set()
+        self.closure_parameters = set()
         self.has_random = False
         self.extrusion_orders = {}
         self.has_variable_tail_default = False
@@ -1411,6 +1414,8 @@ class SourceMachine:
         if supplied is None:
             return None, extras
         retained = list(supplied.items())
+        if retained and not all(pure_value(value) for _, value in retained):
+            self.call_signatures.add(tuple(supplied))
         if not retained:
             return retained, extras
         # Native OpenSCAD installs special defaults before evaluating actuals.
@@ -1446,6 +1451,26 @@ class SourceMachine:
         # a new special default before argument evaluation.
         guarded = caller is target and not specials and "$children" not in supplied
         return self.binding_arguments(retained, other_bindings=effects, guarded=guarded), extras
+
+    def closure_arguments(self, args):
+        if not modern_standard() and args and not all(pure_value(value) for _, value in args):
+            self.indirect_sites.add(tuple(label for label, _ in args))
+        return self.binding_arguments(args)
+
+    def binding_orders(self):
+        from scad_profile import legacy_binding_orders
+
+        # Closure targets can differ between paths. Match against the actual
+        # function at run time after skipping excess positional arguments.
+        signatures = set(self.call_signatures)
+        for formals in sorted(self.closure_parameters):
+            for site in sorted(self.indirect_sites, key=repr):
+                positional = iter(formals)
+                names = (label if label is not None else next(positional, None) for label in site)
+                signatures.add(tuple(dict.fromkeys(label for label in names if label is not None)))
+                if len(signatures) >= 512:
+                    return legacy_binding_orders(signatures)
+        return legacy_binding_orders(signatures)
 
     def binding_arguments(self, args, *, other_bindings=False, guarded=False):
         if modern_standard():
@@ -1483,7 +1508,7 @@ class SourceMachine:
         guarded = []
         for label, value in args:
             if not pure_value(value):
-                value = ["let", [["$#echoBindingOrder", lit(True)]], value]
+                value = ["order_guard", value]
                 self.order_guards.append(value)
             guarded.append([label, value])
         return guarded
@@ -1791,7 +1816,7 @@ class SourceCompiler(Compiler):
             if (name in BUILTINS or ("function", name) in self.local_symbols
                     or self.scope.resolve("function", name) is not None):
                 args = [[label, self.machine.share_argument(expr)] for label, expr in args]
-            invoke = ["invoke", value, self.machine.binding_arguments(args)]
+            invoke = ["invoke", value, self.machine.closure_arguments(args)]
             if not modern_standard():
                 invoke.append(name)
         else:
@@ -1816,7 +1841,7 @@ class SourceCompiler(Compiler):
                 # OpenSCAD reports an unknown lexical variable as undef.
                 return lit(None)
         if kind == "PrimaryCall" and type(n.left).__name__ != "Identifier":
-            return ["invoke", self.expr(n.left, env), self.machine.binding_arguments(
+            return ["invoke", self.expr(n.left, env), self.machine.closure_arguments(
                 self.arguments(n.arguments, env))]
         if kind == "PrimaryCall":
             args = self.arguments(n.arguments, env)
@@ -1979,8 +2004,10 @@ class SourceCompiler(Compiler):
             self.machine.functions[key]["display"] = display
         if modern_standard():
             self.machine.functions[key]["modernArity"] = len(params)
-        elif self.machine.binding_effects(node.parameters):
-            self.machine.functions[key]["effectfulDefaults"] = True
+        else:
+            self.machine.closure_parameters.add(tuple(name for name, _ in params))
+            if self.machine.binding_effects(node.parameters):
+                self.machine.functions[key]["effectfulDefaults"] = True
 
     def echo(self, node, env, body):
         if self.machine.observe_echo:
@@ -2725,7 +2752,11 @@ def _lower_project(project, source, domains, function, module, contract, geometr
     # order can be observed through a default cache or the random stream.
     if not observe_echo and not machine.has_variable_tail_default and not machine.has_random:
         for guard in machine.order_guards:
-            guard[:] = guard[2]
+            guard[:] = guard[1]
+    elif not modern_standard() and (machine.has_random or observe_echo):
+        orders = machine.binding_orders()
+        if orders:
+            program["legacyBindingOrders"] = orders
     if project.syntax_errors or project.missing_use:
         program["useDiagnostics"] = {
             "syntaxErrors": [{"origin": str(path), "line": line} for path, line in sorted(project.syntax_errors)],

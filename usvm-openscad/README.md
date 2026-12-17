@@ -161,6 +161,12 @@ location, and quiet replay must reproduce the assertion. This establishes
 co-occurrence, not which declarations the missing file should contain.
 A missing main-unit dependency or missing `include` remains fatal.
 
+### Ordinary arguments in OpenSCAD 2021.01
+
+The C++ binding map can visit arguments in a different order for different parameter names. When a program uses the random stream or the query requests echo events, the frontend measures this order with one batch of synthetic calls to the selected executable. The probe contains validated names and numbered events only. The machine evaluates defaults first, then the retained arguments in the measured order with symbolic values in the caller's scope. A repeated argument replaces the earlier expression at the original insertion position. For a closure the binding order is selected after resolving its target on each path.
+
+The probe covers up to 256 distinct groups with 2 to 64 ordinary names of at most 128 characters each. A single ordinary argument needs no measurement. An unavailable or incomplete measurement leaves the order guard in place. This mechanism excludes tail repetitions, special variables and built-in modules, which have separate binding rules.
+
 ### Special arguments in OpenSCAD 2021.01
 
 For same-scope named modules and functions without special formal parameters,
@@ -255,7 +261,7 @@ The interpreter uses USVM's exploration loop and depth-first path selector. A st
 
 The source frontend supports nested functions and modules, lexical captures, function arguments, dynamic configuration variables and C-style list comprehensions with sequential updates. A file-level variable or vector element can hold a callable closure. The closure retains access to the defining file’s variables after the call returns. Range values with concrete bounds on each path expose `.begin`, `.step` and `.end`. Numeric operations include degree-based trigonometry, logarithms, exponentials, cross products and scalar table interpolation with `lookup`. The machine also models defaults, recursion, short-circuit conditions, binary64 arithmetic, vectors, ranges and selected translations of module children. `no_violation` applies to the supplied finite domain and goal. Execution of an unsupported operation gives `unsupported`. `budget_exhausted` reports an incomplete search. The optional `limits` object accepts positive integers for `maxSteps` (default 1000000), `maxNodes` (150000), and `maxCallDepth` (128).
 
-For finite numeric arguments, `rands(min,max,count,seed)` uses the OpenSCAD 2021.01 seed hash and MT19937 stream. The limit for materializing a vector is 100000 elements. Direct `len`, `is_list` and `is_undef` observations can evaluate the result shape without drawing values. In 2026-dev a count of 1000000 or more produces `undef`. If scaling a draw can change its last bit depending on native multiply-add rounding, the machine checks the installed OpenSCAD executable once to select its rounding behavior. After an explicit seed, unseeded calls continue the stream on each execution path. Shape-only observations advance its position too. Replaying more than 100000 prior draws, a nonconstant draw with no known seed, or a draw in an unordered 2021.01 argument group is unsupported.
+For finite numeric arguments, `rands(min,max,count,seed)` uses the OpenSCAD 2021.01 seed hash and MT19937 stream. The limit for materializing a vector is 100000 elements. Direct `len`, `is_list` and `is_undef` observations can evaluate the result shape without drawing values. In 2026-dev a count of 1000000 or more produces `undef`. If scaling a draw can change its last bit depending on native multiply-add rounding, the machine checks the installed OpenSCAD executable once to select its rounding behavior. After an explicit seed, unseeded calls continue the stream on each execution path. Shape-only observations advance its position too. Replaying more than 100000 prior draws, a nonconstant draw with no known seed, or a draw in an argument group with unresolved binding order is unsupported.
 
 ### Continuous numeric inputs
 

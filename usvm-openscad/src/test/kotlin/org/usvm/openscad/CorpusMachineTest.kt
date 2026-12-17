@@ -12,6 +12,22 @@ class CorpusMachineTest {
         CorpusMachine.analyze(JsonParser.parseString("""{"inputs":$inputs,"functions":$functions,"goal":$goal,"limits":$limits}""").asJsonObject)
 
     @Test
+    fun commaInAnIrLabelDoesNotSelectSeveralBindings() {
+        val input = """{"inputs":{},"goal":["call","f",[["x,y",["lit",true]]]],
+            "functions":{"f":{"params":[["x,y",null]],"body":["var","x,y"]}},
+            "legacyBindingOrders":{"x,y":["y","x"]}}"""
+        assertEquals("no_violation", CorpusMachine.analyze(JsonParser.parseString(input).asJsonObject)["status"].asString)
+    }
+
+    @Test
+    fun bindingMapRequiresAPermutation() {
+        for (order in listOf("""["a","a"]""", """["b"]""", """["b","c"]""", """["a",0]""")) {
+            val input = """{"inputs":{},"goal":["lit",true],"legacyBindingOrders":{"a,b":$order}}"""
+            assertFailsWith<IllegalArgumentException> { CorpusMachine.analyze(JsonParser.parseString(input).asJsonObject) }
+        }
+    }
+
+    @Test
     fun machineInputAcceptsDeepLibraryExpressionsAndReportsItsOwnNestingBudget() {
         fun document(depth: Int) = """{"inputs":{},"goal":""" + """["if",["lit",true],""".repeat(depth) +
             """["lit",true]""" + """,["lit",false]]""".repeat(depth) + "}"

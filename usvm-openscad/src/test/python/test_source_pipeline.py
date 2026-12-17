@@ -662,13 +662,17 @@ assert(f(x=$fn,y=1,$fn=13)==13);
             self.assertIn("special formal", report["analysis"]["reason"])
             self.assertEqual([], report["analysis"]["echoEvents"])
 
-    def test_echo_in_unordered_call_bindings_is_inconclusive(self):
+    def test_echo_in_calibrated_legacy_call_bindings(self):
         source = self.write("bindings.scad", """function f(a,b) = a+b;
 echo(f(echo("first") 1, echo("second") 2));
 """)
-        report = self.run_cli(3, "unsupported", "analyze", source, "--observe-echo")
-        self.assertIn("binding order", report["analysis"]["reason"])
-        self.assertEqual([], report["analysis"]["echoEvents"])
+        report = self.run_cli(0, "observed", "analyze", source, "--observe-echo")
+        values = [e["arguments"][0]["value"] for e in report["analysis"]["echoEvents"]]
+        out = self.cwd / "order.echo"
+        subprocess.run(["openscad", "-o", out, source], check=True, timeout=30)
+        native = [json.loads(line[6:]) for line in out.read_text().splitlines() if line.startswith("ECHO: ")]
+        self.assertEqual(3, len(native))
+        self.assertEqual(native, values)
 
     def test_diagnose_rejected_use_and_confirm_following_assertion(self):
         broken = self.write("fault.scad", "function bad() = let(n=1,) n;")

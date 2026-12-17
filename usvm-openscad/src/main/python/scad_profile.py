@@ -195,3 +195,47 @@ def select_profile(standard, executable=None, features=None, selected_backend=No
     profile["id"] = hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()
     os.environ["USVM_OPENSCAD_PROFILE_ID"] = profile["id"]
     return profile
+
+
+def legacy_binding_orders(signatures):
+    """Calibrate the 2021 unordered map with inert expressions, once per source compilation."""
+    if standard() != DEFAULT_STANDARD:
+        return {}
+    orders = {}
+    samples = []
+    program = []
+    for labels in sorted(signatures):
+        if not labels or len(labels) > 64 or any(
+                not re.fullmatch(r"[a-zA-Z0-9_]{1,128}", name) for name in labels):
+            continue
+        key = ",".join(labels)
+        if len(labels) == 1:
+            orders[key] = list(labels)
+            continue
+        if len(samples) >= 256:
+            # Missing signatures keep their run-time order guards.
+            continue
+        index = len(samples)
+        samples.append(labels)
+        args = ",".join(f"{name}=echo({index},{i}) 1" for i, name in enumerate(labels))
+        program.append(f"module probe{index}({key}) {{}} probe{index}({args});")
+    if not samples:
+        return orders
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "probe.scad").write_text("\n".join(program), encoding="ascii")
+            output = _run(native_executable(), "-o", "probe.csg", "probe.scad", cwd=tmp)
+    except (OSError, ValueError):
+        return orders
+    seen = [[] for _ in samples]
+    for line in output.splitlines():
+        if not line:
+            continue
+        match = re.fullmatch(r"ECHO: ([0-9]+), ([0-9]+)", line)
+        if not match or int(match[1]) >= len(samples):
+            return orders
+        seen[int(match[1])].append(int(match[2]))
+    for labels, indices in zip(samples, seen):
+        if sorted(indices) == list(range(len(labels))):
+            orders[",".join(labels)] = [labels[i] for i in indices]
+    return orders

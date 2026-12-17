@@ -747,9 +747,21 @@ private class Executor(
             }
             "call" -> {
                 val args = node[2].asJsonArray.map { it.asJsonArray }
-                val labels = args.map { if (it[0].isJsonNull) null else it[0].text() }
-                state.todo.addLast { call(it, node[1].text(), labels, tailFrame = tailFrame?.mark) }
-                for (arg in args.asReversed()) state.todo.addLast(eval(arg[1]))
+                val key = node[1].text()
+                val deferred = orderedActuals(key, args)
+                if (deferred != null) {
+                    call(state, key, emptyList(), tailFrame = tailFrame?.mark, deferredActuals = deferred)
+                } else {
+                    val labels = args.map { if (it[0].isJsonNull) null else it[0].text() }
+                    state.todo.addLast { call(it, key, labels, tailFrame = tailFrame?.mark) }
+                    for (arg in args.asReversed()) state.todo.addLast(eval(arg[1]))
+                }
+            }
+            "order_guard" -> {
+                val outer = state.env
+                state.env = outer.bind("$#echoBindingOrder", diagrams.constant(true))
+                state.todo.addLast { it.env = outer }
+                state.todo.addLast(eval(node[1], terminal, tailFrame))
             }
             "binding_guard" -> {
                 val outer = state.bindingGuard
@@ -1037,6 +1049,28 @@ private class Executor(
         }
     }
 
+    /** Resolve only the outer order guard. Nested calls still require their own calibration. */
+    private fun orderedActuals(key: String, args: List<JsonArray>): List<JsonArray>? {
+        val orders = program.getAsJsonObject("legacyBindingOrders") ?: return null
+        if (args.isEmpty() || args.any { it[0].isJsonNull }) return null
+        val fn = functions[key]?.asJsonObject ?: return null
+        if (fn.has("modernArity") || fn.has("allowRepeatedParameters") ||
+            fn.getAsJsonArray("params").any { it.asJsonArray[0].text().startsWith('$') }) return null
+        val byName = args.associateBy { it[0].text() }
+        // Commas cannot occur in SCAD identifiers, but raw machine IR
+        // permits them. Such labels have no unambiguous probe signature.
+        if (byName.size != args.size || byName.keys.any { ',' in it }) return null
+        val signature = byName.keys.filter { it != "#children" }.joinToString(",")
+        val order = orders.getAsJsonArray(signature) ?: return null
+        val sorted = order.map { name ->
+            val arg = byName.getValue(name.text())
+            val expr = arg[1].asJsonArray
+            if (expr[0].text() == "order_guard") JsonArray().apply { add(arg[0]); add(expr[1]) } else arg
+        }
+        val children = byName["#children"] ?: return sorted
+        return sorted + listOf(children)
+    }
+
     private fun invokeClosure(target: SymbolicValue, args: List<JsonArray>, lookup: String?): Action = { state ->
         val representative = diagrams.evaluate(target, requireNotNull(diagrams.witness(state.path)))
         val matches = lift(state, listOf(target)) { it.single() == representative }
@@ -1053,7 +1087,6 @@ private class Executor(
                     val retained = linkedMapOf<String, JsonArray>()
                     for (arg in args) {
                         val label = if (!arg[0].isJsonNull) arg[0].text() else if (positional.hasNext()) positional.next() else continue
-                        retained.remove(label)
                         retained[label] = JsonArray().apply { add(label); add(arg[1]) }
                     }
                     if (special && retained.size > 1 && retained.keys.any { it.startsWith('$') } &&
@@ -1063,10 +1096,11 @@ private class Executor(
                     }
                     retained.values.toList()
                 }
-                if (special && actuals.isNotEmpty()) {
+                val deferred = orderedActuals(representative.key, actuals)
+                if (deferred != null || special && actuals.isNotEmpty()) {
                     call(live, representative.key, emptyList(),
                         representative.captured.bind(representative.key, diagrams.constant(representative)),
-                        representative.receiver, lookup = lookup, deferredActuals = actuals)
+                        representative.receiver, lookup = lookup, deferredActuals = deferred ?: actuals)
                     return@branch
                 }
                 val labels = actuals.map { if (it[0].isJsonNull) null else it[0].text() }
@@ -1185,7 +1219,7 @@ private class Executor(
             if (deferredActuals == null) {
                 enterBody(s, defaults, supplied)
             } else {
-                // A 2021 lambda evaluates actuals in the caller's lexical scope
+                // A 2021 call evaluates actuals in the caller's lexical scope
                 // with the already evaluated special defaults on its dynamic stack.
                 val source = s.source
                 s.source = oldSource

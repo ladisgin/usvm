@@ -83,8 +83,33 @@ class DialectFeatures(unittest.TestCase):
             "f=function(x,y=rands(0,1,1))x; b=f(rands(0,1,1));",
         ):
             with self.subTest(source=source):
-                self.check("a=rands(0,1,0,42); " + source + " assert(b==rands(0,1,1,42));",
-                           "unsupported", "--inputs", "{}")
+                self.check("a=rands(0,1,0,42); " + source + " assert(b==rands(0,1,1,42));", "confirmed")
+                self.check("a=rands(0,1,0,42); " + source + " assert(b[0]==rands(0,1,2,42)[1]);")
+
+    def test_legacy_random_replaced_arguments(self):
+        for definition in ("function f(x,y)=y;", "f=function(x,y)y;"):
+            with self.subTest(definition=definition):
+                self.check(definition + """
+                    start=rands(0,1,0,42);
+                    b=f(y=rands(0,1,1,11),x=rands(0,1,1),y=rands(0,1,1));
+                    assert(b==rands(0,1,1,42));
+                """, "confirmed")
+
+    def test_legacy_random_symbolic_caller(self):
+        self.source.write_text("""
+            function f(a,b,c,d)=[a,b,c,d];
+            echo(f(echo(0) 1,echo(1) 2,echo(2) 3,echo(3) 4));
+        """)
+        out = self.root / "index.echo"
+        subprocess.run([self.exe, "-o", out, self.source], check=True, timeout=30)
+        first = int(next(line[6:] for line in out.read_text().splitlines() if line.startswith("ECHO: ")))
+        self.check(f"""
+            function f(a,b,c,d)=[a,b,c,d];
+            run = rands(0,1,0,42);
+            result = f(rands(0,1,1)[0],rands(0,1,1)[0],rands(0,1,1)[0],rands(0,1,1)[0]);
+            seq = rands(0,1,4,42);
+            assert(result[{first}] != seq[0] || x != 2);
+        """, "confirmed", "--inputs", '{"x":[1,2]}')
 
     def test_legacy_skipped_draws(self):
         self.check("""

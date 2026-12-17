@@ -44,6 +44,16 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
             "IR and runtime OpenSCAD profiles differ"
         }
     }
+    program["legacyBindingOrders"]?.let { value ->
+        for ((key, raw) in obj(value, "legacyBindingOrders").entrySet()) {
+            val labels = key.split(',')
+            val order = array(raw, "legacyBindingOrders").map { name(it, "argument") }
+            require(labels.all { it.isNotBlank() && !it.startsWith('$') && !it.startsWith('#') } &&
+                labels.distinct().size == labels.size && labels.size == order.size && labels.toSet() == order.toSet()) {
+                "Expected a permutation of ordinary argument names"
+            }
+        }
+    }
     val inputs = obj(program["inputs"], "inputs")
     for ((key, domain) in inputs.entrySet()) {
         require(key.isNotBlank()) { "Empty input name" }
@@ -207,6 +217,7 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
                 }
             }
             "at" -> { arity(2); child(2) }
+            "order_guard" -> { arity(1); child(1) }
             "binding_guard" -> {
                 arity(2)
                 for (key in array(node[1], path)) {
