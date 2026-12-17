@@ -208,6 +208,15 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
             "var" -> { arity(1); name(node[1], path) }
             "dynamic" -> { arity(1); require(name(node[1], path).startsWith('$')) { "$path: expected special variable" } }
             "if" -> { arity(3); for (i in 1..3) child(i) }
+            "primitive_check" -> {
+                arity(2)
+                val site = obj(node[1], path)
+                require(!program.has("continuousInputs") &&
+                    name(site["primitive"], path) in setOf("translate", "cube", "square")) {
+                    "$path: expected a supported primitive and finite inputs"
+                }
+                child(2)
+            }
             "assert" -> {
                 arity(2, 3)
                 child(1)

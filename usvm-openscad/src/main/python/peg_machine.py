@@ -1366,7 +1366,8 @@ def closure_identifiers(node, inside=False):
 class SourceMachine:
     ASSET_LIMIT = 16 * 1024 * 1024
 
-    def __init__(self, project, overrides, geometry=False, observe_echo=False, *, preset_keys=()):
+    def __init__(self, project, overrides, geometry=False, observe_echo=False, *, preset_keys=(),
+                 check_primitive_arguments=False):
         self.observe_echo = observe_echo
         self.unavailable_calls = []
         self.project = project
@@ -1375,6 +1376,7 @@ class SourceMachine:
         self.root_overrides = overrides
         self.overrides = {k: v for k, v in overrides.items() if k not in preset_keys}
         self.geometry = geometry
+        self.check_primitive_arguments = check_primitive_arguments
         self.dxf_assets = {}
         self.dxf_bytes = 0
         for path, origin in project.fonts.items():
@@ -2333,6 +2335,8 @@ class SourceCompiler(Compiler):
         special = [arg.name.name for arg in n.arguments if arg.name.name.startswith("$")]
         return bool(special) and len(set(special)) == len(special) and set(special) <= set(self.FRAGMENT_VARIABLES)
 
+    CHECKED_ARGUMENTS = {"translate": ("v",), "cube": ("size", "center"), "square": ("size", "center")}
+
     def builtin_arguments(self, n, env, module=None):
         module = module or n.name.name
         args = self.arguments(n.arguments, env)
@@ -2342,6 +2346,12 @@ class SourceCompiler(Compiler):
         if module == "linear_extrude":
             # Its positional aliases and evaluation order are resolved together.
             return args
+        if self.machine.check_primitive_arguments and module in self.CHECKED_ARGUMENTS:
+            # 2021 binds positional slots independently of named ones. An
+            # overwritten actual is discarded before evaluation, unlike 2026.
+            slots = iter(self.CHECKED_ARGUMENTS[module])
+            args = [(label if label is not None else next(slots, None), expr) for label, expr in args]
+            args = [(label, expr) for label, expr in args if label is not None]
         # Skipped arguments must not advance the random stream, even when
         # only assertions are observed. Keep the same binding rules for groups.
         bound = []
@@ -2539,6 +2549,14 @@ class SourceCompiler(Compiler):
                     bindings.append([key, expr])
                     refs.append((label, ["var", key]))
             refs.reverse()
+        if self.machine.check_primitive_arguments and name in self.CHECKED_ARGUMENTS:
+            # Actuals have already been evaluated. A 2026 named argument
+            # overrides the first positional value even when it precedes it.
+            parameter = self.CHECKED_ARGUMENTS[name][0]
+            positional = next((ref for label, ref in refs if label is None), lit(None))
+            value = dict(refs).get(parameter, positional)
+            site = dict(self.span.position(n), primitive=name)
+            bindings.append([self.fresh("check"), ["primitive_check", site, value]])
         args = refs
         children = lit([])
         if legacy_linear:
@@ -2645,6 +2663,8 @@ class SourceCompiler(Compiler):
                     local[label] = ["var", slot]
                 body = self.group(self.block(n.children, local))
                 return ["let", bindings, body] if bindings else body
+            if self.machine.check_primitive_arguments and name in self.CHECKED_ARGUMENTS:
+                return self.geometry_builtin(n, env, name)
             if modern_standard() and (name in self.GROUPS or name in ("group", "fill")):
                 return self.geometry_builtin(n, env, name)
             if name in ("union", "difference", "intersection", "group"):
@@ -2683,12 +2703,12 @@ class SourceCompiler(Compiler):
 
 def compile_source(source, domains, *, libraries=(), function=None, module=None, contract=None, geometry=None,
                    observe_echo=False, inspect_faces=False, inspect_complexity=False, ideal_z=False, ideal_csg=False,
-                   diagnose_use_errors=False,
+                   diagnose_use_errors=False, check_primitive_arguments=False,
                    snapshot=None, preset_keys=()):
     """Build a machine query from an OpenSCAD model or named library entry point."""
     if sum(entry is not None for entry in (function, module, contract)) > 1:
         raise ValueError("Select one function, module, or contract")
-    if sum((inspect_faces, inspect_complexity, geometry is not None)) > 1:
+    if sum((inspect_faces, inspect_complexity, geometry is not None, check_primitive_arguments)) > 1:
         raise ValueError("Select one geometry observation or property")
     if ideal_z and geometry is None:
         raise ValueError("Ideal Z coverage requires a bounds contract")
@@ -2696,7 +2716,7 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
         raise ValueError("Expected one ideal CSG contract")
     ideal_key = "idealCsgContract" if ideal_csg else "idealZContract" if ideal_z else None
     build_csg = geometry is not None or inspect_faces or inspect_complexity
-    if build_csg and (function is not None or contract is not None):
+    if (build_csg or check_primitive_arguments) and (function is not None or contract is not None):
         raise ValueError("Geometry requires a model or module entry point")
     if not isinstance(domains, dict) or any(
         not is_identifier(name) or name.startswith("$")
@@ -2712,7 +2732,8 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
                                 validator=validator, allow_invalid_strings=True)
         try:
             program = _lower_project(project, source, domains, function, module, contract, geometry,
-                                     observe_echo, inspect_faces, inspect_complexity, ideal_key, build_csg, preset_keys)
+                                     observe_echo, inspect_faces, inspect_complexity, ideal_key, build_csg, preset_keys,
+                                     check_primitive_arguments)
             if project.invalid_strings:
                 _lower_invalid_strings(program)
             return program
@@ -2721,13 +2742,15 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
 
 
 def _lower_project(project, source, domains, function, module, contract, geometry,
-                   observe_echo, inspect_faces, inspect_complexity, ideal_key, build_csg, preset_keys):
+                   observe_echo, inspect_faces, inspect_complexity, ideal_key, build_csg, preset_keys,
+                   check_primitive_arguments):
     scope = project.scope(project.root)
     name = next((item for item in (function, module, contract) if item is not None), None)
     # Capture command-line inputs in dynamic machine bindings so a formal with
     # the same name cannot shadow an OpenSCAD -D override in another library.
     overrides = {param: "$#input:" + param for param in domains} if name is None else {}
-    machine = SourceMachine(project, overrides, build_csg, observe_echo, preset_keys=preset_keys)
+    machine = SourceMachine(project, overrides, build_csg, observe_echo, preset_keys=preset_keys,
+                            check_primitive_arguments=check_primitive_arguments)
     def postcondition(shapes):
         if inspect_faces or inspect_complexity or ideal_key:
             return shapes

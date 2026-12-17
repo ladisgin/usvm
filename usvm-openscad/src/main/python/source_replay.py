@@ -139,6 +139,71 @@ def _unique_assertion(source, line, offset):
     return possible == [offset]
 
 
+# A conversion warning can itself contain multi-line user text. Trust
+# subsequent lines only after messages with no free-form arguments, from
+# actual dependencies. The first other line may match, then scanning stops.
+_SIMPLE_WARNING = re.compile(
+    r'(?:DEPRECATED: Variable names starting with digits \("[0-9]\w*"\) will be removed in future releases\.'
+    r'|WARNING: (?:undefined operation|operation undefined) \(\w+ [-+*/%^<>]=? \w+\)'
+    r'|WARNING: Ignoring unknown variable "[\w$]+"'
+    r"|WARNING: Ignoring unknown variable '[\w$]+'"
+    r'|WARNING: (?:min|max|len)\(\) parameter could not be converted'
+    r'(?:: argument \d+: expected (?:number|string), found undefined \(undef\))?)'
+    r' in file (.+), line [0-9]+'
+)
+
+
+def _warning_prefix(lines, loaded, cwd):
+    if any(len(str(path).splitlines()) != 1 for path in loaded):
+        return
+    for line in lines:
+        yield line
+        match = _SIMPLE_WARNING.fullmatch(line)
+        if not match or not any(_matches_file(match[1], file, loaded, cwd) for file in loaded):
+            break
+
+
+def _primitive_warning(position, lines, loaded, cwd):
+    from peg_machine import read_source, _syntax_tokens
+
+    if not isinstance(position, dict):
+        return _unconfirmed("Missing primitive call position")
+    name, argument = position.get("primitive"), position.get("argument")
+    origin, line = position.get("origin"), position.get("line")
+    if (name not in ("translate", "cube", "square") or not isinstance(argument, str)
+            or not isinstance(origin, str) or type(line) is not int or line <= 0 or Path(origin) not in loaded):
+        return _unconfirmed("Missing primitive argument or its source file")
+    source = Path(origin)
+    if name == "translate":
+        conversion = f"translate({argument}) parameter to a vec3 or vec2 of numbers"
+    else:
+        size = 3 if name == "cube" else 2
+        conversion = f"{name}(size={argument}, ...) parameter to a number or a vec{size} of numbers"
+    prefix = "WARNING: Unable to convert " + conversion + " in file "
+    suffix = f", line {line}"
+    for diagnostic in _warning_prefix(lines, loaded, cwd):
+        if not diagnostic.startswith(prefix) or not diagnostic.endswith(suffix):
+            continue
+        filename = diagnostic[len(prefix):-len(suffix)]
+        if not _matches_file(filename, source, loaded, cwd):
+            continue
+        # No native column. Two invocations of this primitive on one
+        # physical line are ambiguous even if their arguments differ.
+        text = read_source(source, allow_invalid_strings=True)
+        physical = text.split("\n")
+        if line > len(physical):
+            break
+        start = sum(len(value) + 1 for value in physical[:line-1])
+        end = start + len(physical[line-1])
+        sites = [token.start() for token in _syntax_tokens(text)
+                 if token[0] == name and start <= token.start() < end]
+        if sites != [position.get("startOffset")]:
+            return _unconfirmed("Native line does not uniquely identify the primitive", [diagnostic], checked=True)
+        return {"status": "confirmed", "reason": "primitive_argument", "diagnostics": [diagnostic],
+                "source": {"origin": origin, "line": line, "primitive": name, "argument": argument}}
+    return _unconfirmed("Native primitive warning differs or is ambiguous", checked=True)
+
+
 def replay(source, inputs, analysis, *, libraries=(), function=None, contract=None, module=None, timeout=30,
            final_render=False, use_diagnostics=None, preset=None, entry_owner=None):
     """Replay one candidate. Source positions in analysis use canonical absolute origins."""
@@ -146,7 +211,7 @@ def replay(source, inputs, analysis, *, libraries=(), function=None, contract=No
     if analysis.get("status") != "candidate":
         return _unconfirmed("Expected a candidate")
     reason = analysis.get("reason")
-    if reason not in ("assertion", "postcondition") or (reason == "postcondition" and contract is None):
+    if reason not in ("assertion", "postcondition", "primitive_argument") or (reason == "postcondition" and contract is None):
         return _unconfirmed("No corresponding native assertion or Boolean contract")
 
     try:
@@ -220,6 +285,9 @@ def replay(source, inputs, analysis, *, libraries=(), function=None, contract=No
                            (line.startswith("ERROR:") and not line.startswith("ERROR: Assertion "))
                            for line in diagnostics):
                 return _unconfirmed("Native execution failed or a dependency could not be loaded", diagnostics)
+
+            if reason == "primitive_argument":
+                return _primitive_warning(analysis.get("source"), normal, _dependencies(depfile), work)
 
             code, lines = invoke(True)
             if use_diagnostics:

@@ -303,6 +303,7 @@ private class Executor(
     private var steps = 0
     private var forks = 0
     private var assertionChecks = 0
+    private var primitiveChecks = 0
     private var completed = BigInteger.ZERO
     private var depthReached = 0
     private var incomplete: Outcome? = null
@@ -492,6 +493,7 @@ private class Executor(
             addProperty("steps", steps)
             addProperty("forks", forks)
             addProperty("assertionChecks", assertionChecks)
+            if (primitiveChecks > 0) addProperty("primitiveChecks", primitiveChecks)
             addProperty("completedModels", completed)
             addProperty("domainModels", totalModels)
             addProperty("diagramNodes", if (::diagrams.isInitialized) diagrams.nodeCount else 0)
@@ -533,6 +535,21 @@ private class Executor(
             state.path = diagrams.and(state.path, diagrams.negate(failedPath))
         }
         return result
+    }
+
+    // These are the parameter conversion rules used during CSG construction.
+    // Sizes accept an omitted/undef default. Only translate requires finite coordinates.
+    private fun acceptsArgument(name: String, value: Any?): Boolean = when (name) {
+        "translate" -> value is List<*> && value.size in 2..3 && (
+            value.all { it is Number && it.toDouble().isFinite() } ||
+                // 2021 and RC1 silently use the identity transform when a
+                // *two*-element vector contains a non-number.
+                value.size == 2 && System.getenv("USVM_OPENSCAD_STANDARD") != "2026-dev" &&
+                    value.any { it !is Number }
+            )
+        "cube", "square" -> value == null || value is Number ||
+            value is List<*> && value.size == (if (name == "cube") 3 else 2) && value.all { it is Number }
+        else -> error("Invalid primitive: $name")
     }
 
     private fun firstFalse(state: MachineState, predicate: SymbolicValue): IntArray? {
@@ -670,6 +687,31 @@ private class Executor(
                 state.todo.addLast(eval(node[3], tailFrame = tailFrame))
                 state.todo.addLast { recordEcho(it, node[1], args) }
                 for (arg in args.asReversed()) state.todo.addLast(eval(arg[1]))
+            }
+            "primitive_check" -> {
+                state.todo.addLast { s ->
+                    primitiveChecks++
+                    val argument = s.pop()
+                    val source = node[1].asJsonObject
+                    val name = source["primitive"].asString
+                    val valid = lift(s, listOf(argument)) { acceptsArgument(name, it.single()) }
+                    val model = firstFalse(s, valid)
+                    if (model == null) {
+                        s.stack.addLast(diagrams.constant(null))
+                    } else {
+                        // Format only the violating leaf. Replay must match the entire
+                        // diagnostic, including the actual argument and its undef slots.
+                        val value = diagrams.evaluate(argument, model)
+                        try {
+                            val detail = source.deepCopy()
+                            detail.addProperty("argument", if (value is String) "\"$value\"" else ValueOperations.render(value))
+                            candidate = Outcome("candidate", "primitive_argument", detail, model)
+                        } catch (e: UnsupportedOperationException) {
+                            stop(s, e.message ?: "Cannot format primitive argument")
+                        }
+                    }
+                }
+                state.todo.addLast(eval(node[2]))
             }
             "assert" -> {
                 state.todo.addLast { s ->

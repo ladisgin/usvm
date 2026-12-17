@@ -199,6 +199,8 @@ def make_parser():
     analyze.add_argument("--observe-echo", action="store_true", help="record ordered echo events for finite inputs")
     analyze.add_argument("--max-echo-records", type=positive_int, help="maximum event/input records (default: 10000)")
     query = analyze.add_mutually_exclusive_group()
+    query.add_argument("--check-primitive-arguments", action="store_true",
+                       help="check reached translate(v), cube(size) and square(size) conversions")
     query.add_argument("--csg-complexity", action="store_true",
                        help="count formal preview DNF products and literals for one configuration without rendering")
     query.add_argument("--polyhedron-faces", action="store_true",
@@ -478,6 +480,10 @@ def execute(args, *, series=None, specs=None):
             report["taylorTerms"] = args.taylor_terms if args.taylor_terms is not None else 5
         if args.trig_check:
             report["trigCheck"] = args.trig_check
+    if args.check_primitive_arguments:
+        if continuous or mode not in ("module", "model") or args.diagnose_use_errors:
+            raise InputError("--check-primitive-arguments requires a finite model or module without --diagnose-use-errors")
+        report["checkPrimitiveArguments"] = True
     if inspect_csg and (mode not in ("model", "module") or continuous or
                                   any(len(values) != 1 for values in domains.values())):
         raise InputError("CSG observation requires a model or module and one finite input configuration")
@@ -542,6 +548,7 @@ def execute(args, *, series=None, specs=None):
     program = compiler(source, domains, libraries=roots, geometry=geometry, **extra,
                        preset_keys=domains.keys() - preset.explicit if preset else (),
                        diagnose_use_errors=args.diagnose_use_errors,
+                       check_primitive_arguments=args.check_primitive_arguments,
                        observe_echo=args.observe_echo, inspect_faces=args.polyhedron_faces,
                        inspect_complexity=args.csg_complexity, ideal_z=ideal_z, ideal_csg=ideal_csg, **target)
     if args.profile:
@@ -625,6 +632,11 @@ def execute(args, *, series=None, specs=None):
     if status == "observed":
         return report, 0
     if status == "no_violation":
+        if args.check_primitive_arguments:
+            if analysis["metrics"].setdefault("primitiveChecks", 0) == 0:
+                return {**report, "status": "no_primitive_checks_reached",
+                        "reason": "No checked primitive was reached."}, 3
+            return report, 0
         if geometry is None and mode != "contract" and analysis["metrics"]["assertionChecks"] == 0:
             if args.observe_echo:
                 return {**report, "status": "observed"}, 0

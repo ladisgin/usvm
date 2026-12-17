@@ -330,6 +330,30 @@ Append `--trig-check cvc5` or `--trig-check dreal` to require a solver check of 
 
 Other USVM frontends can use the `org.usvm.approximation` package in `usvm-core`. `RealTheoryBackend.enclose(function, unit, argument)` accepts radian or degree intervals. `IntervalRealTheory` implements the numeric enclosures. `SolverCheckedRealTheory` can wrap a backend with a `TrigRangeOracle`. `TrigRangeQuery.toSmtLib` and `SmtLibTrigOracle` provide SMT-LIB export and optional process transport. The OpenSCAD Kotlin entry point accepts an injected backend via `CorpusMachine.analyze(program, backend)`.
 
+### Checking primitive argument conversions
+
+```sh
+"$cli" analyze model.scad --check-primitive-arguments --inputs '{"height":[1,null]}'
+```
+
+For finite model and `--module` queries, the machine checks each reached built-in
+`translate(v)`, `cube(size)` and `square(size)` on the current symbolic path before
+descending into children. A translation requires two or three finite numbers.
+OpenSCAD 2021.01 and RC1 silently use the identity transform for a two-element
+vector containing a non-number. Only 2026-dev warns in that case.
+Sizes accept an omitted or undefined default, a number or a numeric vector of the
+corresponding dimension. This tests conversion at construction time. It gives no
+guarantee of positive dimensions, a nonempty solid or successful rendering.
+
+The report counts dynamic checks in `analysis.metrics.primitiveChecks`. An ordinary
+source assertion may still fail first. If no checked primitive is reached and
+no other failure occurs, the status is `no_primitive_checks_reached` (exit 3).
+For a `primitive_argument` candidate, replay exports CSG from the original source
+and requires the matching conversion warning, including the printed argument,
+loaded file and physical line. Ambiguous calls on one line, spelling differences
+and diagnostics after echo or other free-form output can leave a candidate `unconfirmed`.
+This option is separate from geometry queries and `--diagnose-use-errors`.
+
 ### Inspecting the faces of a polyhedron
 
 Use `--geometry '{"kind":"polyhedron_edges","identity":"csg6"}'` to search a finite
