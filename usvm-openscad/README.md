@@ -44,6 +44,8 @@ The second command returns `confirmed` and exit code 1. The JSON report gives th
 
 Paths in `include <…>` and `use <…>` are resolved relative to the importing file, then against the supplied library roots and `OPENSCADPATH`. Repeat `-I` for multiple roots. A project directory is also a search root. Inspecting a file lists visible globals, functions and modules with source locations and defaults.
 
+An `include` can supply part of an expression, a modifier, or a module body. The frontend expands the included tokens in the enclosing translation unit before indexing declarations. A `use` still starts its own unit. Analysis and native replay use the original files. For a node spanning multiple files, the reported location covers the first contiguous part of the node in its starting file. Nested assertions and asset references retain their own physical origins. If OpenSCAD reports a different file or line for a split assertion, replay returns `unconfirmed`.
+
 ### Choose the OpenSCAD dialect
 
 Both `inspect` and `analyze` accept `--standard 2021.01` (default), `--standard 2026.11-RC1` and `--standard 2026-dev`. Pass `--openscad PATH` to select the native executable used throughout analysis and replay. The CLI checks the binary version even for the default dialect. For 2026 it also probes dialect-specific behavior. With explicit selection, the JSON `profile` records the selected binary, hash, capabilities and settings. A mismatch stops analysis.
@@ -389,7 +391,7 @@ For example, two cubes sharing only one edge have material. The same
 non-simple result with material remains unsupported for bounds, volume
 and box probes. A successful interior check makes no claim about mesh validity.
 
-Symbolic geometry includes 2D and 3D primitives, union, difference, intersection, hull, Minkowski sum, affine transforms, projection, offsets and extrusions. OpenSCAD 2021.01 resolves relative paths in geometry modules against the current translation unit. An `include` shares that directory and `use` starts a new unit. The 2026 profiles resolve the path relative to the declaring file.
+Symbolic geometry includes 2D and 3D primitives, union, difference, intersection, hull, Minkowski sum, affine transforms, projection, offsets and extrusions. OpenSCAD 2021.01 resolves relative paths in geometry modules against the current translation unit. An `include` shares that directory and `use` starts a new unit. The 2026 profiles resolve the path relative to the file containing the closing parenthesis of the argument list.
 
 For `import(use_a ? "a.dxf" : "b.dxf")`, the compiler captures both available files and the machine selects one on each execution path. A missing file stops analysis only if that branch is selected. The compiler snapshots regular files within the model or library directories and embeds their content in the machine IR under a SHA-256 digest. The total distinct asset content is limited to 16 MiB. Each kernel invocation renders the staged assets with the active fragment settings. In OpenSCAD 2021.01 the optional SVG `center` argument centers the path bounds. The default is false. The 2021.01 importer ignores `id` for SVG and `center` for STL. The 2026 profiles support SVG element selection by `id` and centering STL meshes. The old `layername` spelling maps to `layer` in 2021.01 and RC1. The development profile evaluates and ignores this removed argument.
 

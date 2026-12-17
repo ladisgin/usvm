@@ -1,10 +1,11 @@
 """Lower pinned BelfrySCAD PEG declarations to the finite-domain machine IR.
 
 The lexical index finds complete top-level declarations in the include/use closure.
-Only a declaration's original source slice is parsed, and positions are rebased to
-the file. Unsupported constructs remain explicit instructions on their own paths.
+Includes are expanded before indexing. PEG parses individual declarations,
+and source positions are mapped back to the physical files. Unsupported constructs remain explicit instructions on their own paths.
 """
 
+from bisect import bisect_right
 from contextlib import redirect_stdout
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -339,6 +340,38 @@ def _literal_table(text, origin):
     return Assignment(position=location(0, len(text)), name=name, expr=value)
 
 
+class IncludeMap:
+    """Map a translation unit back to physical source runs between include directives."""
+
+    def __init__(self, pieces):
+        self.starts = []
+        self.pieces = []
+        parts = []
+        offset = 0
+        for origin, text, start, end in pieces:
+            if start == end:
+                continue
+            self.starts.append(offset)
+            self.pieces.append((origin, text, start, end))
+            parts.append(text[start:end])
+            # Native lexers switch input buffers. Adjacent tokens must not
+            # coalesce, and a line comment in one file ends at its EOF.
+            offset += end - start + 1
+        self.text = "\n".join(parts)
+
+    def locate(self, start):
+        index = bisect_right(self.starts, start) - 1
+        origin, text, base, end = self.pieces[index]
+        return origin, text, base + start - self.starts[index], end
+
+    def span(self, start, end):
+        origin, text, offset, limit = self.locate(start)
+        if offset + end - start <= limit:
+            # Keep standalone declarations shareable across translation units.
+            return Slice(origin, text, offset, offset + end - start)
+        return Slice(origin, self.text, start, end, mapping=self)
+
+
 @dataclass
 class Slice:
     origin: str
@@ -346,18 +379,43 @@ class Slice:
     start: int
     end: int
     expansion: int = 0
+    mapping: IncludeMap | None = None
+
+    def node_origin(self, node):
+        if self.mapping is None:
+            return self.origin
+        return self.mapping.locate(self.start + node.position.start_offset)[0]
+
+    def call_origin(self, node):
+        # The modern parser captures the resource directory at the end
+        # of the argument list, before the module's child or semicolon.
+        if self.mapping is None:
+            return self.origin
+        depth = 0
+        pos = node.position
+        for token in token_pattern().finditer(self.text, self.start + pos.start_offset, self.start + pos.end_offset):
+            if token[0] == "(":
+                depth += 1
+            elif token[0] == ")":
+                depth -= 1
+                if depth == 0:
+                    return self.mapping.locate(token.start())[0]
+        raise ValueError("Cannot locate the end of an OpenSCAD asset call")
 
     def position(self, node):
         pos = node.position
         offset = self.start + pos.start_offset
+        origin, text, limit = self.origin, self.text, self.end
+        if self.mapping is not None:
+            # A source position names one file. For a node crossing a
+            # boundary, report its first contiguous physical run.
+            origin, text, offset, limit = self.mapping.locate(offset)
         return {
-            "origin": self.origin,
-            "line": self.text.count("\n", 0, self.start) + pos.line,
-            "column": pos.column
-            if pos.line > 1
-            else self.start - self.text.rfind("\n", 0, self.start) - 1 + pos.column,
+            "origin": origin,
+            "line": text.count("\n", 0, offset) + 1,
+            "column": offset - text.rfind("\n", 0, offset),
             "startOffset": offset,
-            "endOffset": self.start + pos.end_offset,
+            "endOffset": min(limit, offset + pos.end_offset - pos.start_offset),
         }
 
     def parse(self, parsers=None):
@@ -402,7 +460,7 @@ class Slice:
         return nodes[0]
 
 
-def declarations(text, origin, *, statements=False, start=0, end=None, fragments=None):
+def declarations(text, origin, *, statements=False, start=0, end=None, mapping=None):
     """Yield directives and top-level declarations, ignoring braces inside comments/strings."""
     tokens = _syntax_tokens(text, start, end)
     i = 0
@@ -416,7 +474,8 @@ def declarations(text, origin, *, statements=False, start=0, end=None, fragments
             close = next((j for j in range(i + 2, len(tokens)) if tokens[j][0] == ">"), None)
             if close is None:
                 raise ValueError(f"Unterminated {first} directive in {origin} at offset {tokens[i].start()}")
-            yield first, text[tokens[i + 1].end() : tokens[close].start()].strip(), None
+            directive = mapping.span(tokens[i].start(), tokens[close].end()) if mapping else None
+            yield first, text[tokens[i + 1].end() : tokens[close].start()], directive
             i = close + 1
             continue
         depth = 0
@@ -432,17 +491,12 @@ def declarations(text, origin, *, statements=False, start=0, end=None, fragments
                 if j < len(tokens) and tokens[j][0] == "else":
                     continue
                 break
-        # Native include is textual. A trailing modifier or an incomplete
-        # statement can bind to tokens in the including file. Our index
-        # treats file boundaries as statement boundaries, so retain the
-        # standalone syntax probe whenever that assumption is in doubt.
-        if fragments is not None and (depth != 0 or item not in (";", "}") or first in ("else", "}")):
-            fragments.add(origin)
         if i + 1 < j:
-            span = Slice(origin, text, tokens[i].start(), tokens[j - 1].end())
+            left, right = tokens[i].start(), tokens[j - 1].end()
+            span = mapping.span(left, right) if mapping else Slice(origin, text, left, right)
             if first == "{" and statements and item == "}":
                 yield from declarations(text, origin, statements=True,
-                                        start=tokens[i].end(), end=tokens[j - 1].start(), fragments=fragments)
+                                        start=tokens[i].end(), end=tokens[j - 1].start(), mapping=mapping)
             elif first in {"function", "module"}:
                 yield first, identifier_name(tokens[i + 1][0]), span
             elif tokens[i + 1][0] == "=":
@@ -455,7 +509,8 @@ def declarations(text, origin, *, statements=False, start=0, end=None, fragments
 SYNTAX_ERROR = re.compile(r"ERROR: Parser error: syntax error in file (.+), line ([0-9]+)")
 
 
-def validate_sources(root, paths, search_dirs, *, diagnose_use_errors=False, units=None, missing=None, deadline=None):
+def validate_sources(root, paths, search_dirs, *, diagnose_use_errors=False, units=None, missing=None, deadline=None,
+                     fonts=()):
     from scad_profile import native_command
 
     # A use-only probe asks OpenSCAD to parse the entire dependency closure
@@ -468,7 +523,7 @@ def validate_sources(root, paths, search_dirs, *, diagnose_use_errors=False, uni
         # Include files are parsed in their enclosing translation unit.
         # Probe root and use targets once, with a dependency manifest to
         # ensure OpenSCAD actually loaded the full indexed closure.
-        compact = units is not None and len(units) < len(paths) and not diagnose_use_errors
+        compact = units is not None and len(units) < len(paths)
         entries = units if compact else paths
         manifest = Path(tmp) / "loaded.d"
         probe.write_text("".join(f"use <{path}>\n" for path in entries), encoding="utf-8")
@@ -480,7 +535,7 @@ def validate_sources(root, paths, search_dirs, *, diagnose_use_errors=False, uni
             timeout=60 if deadline is None else min(60, max(0, deadline - time.monotonic())),
         )
         diagnostics = run.stderr + run.stdout
-        failures = [line for line in diagnostics.splitlines() if line.startswith(("ERROR:", "WARNING: Can't open"))]
+        failures = [line for line in diagnostics.splitlines() if line.startswith(("ERROR:", "WARNING: Can't open", "WARNING: Can't find"))]
         if missing:
             warning = f"WARNING: Can't open library '{missing}'."
             if run.returncode or set(failures) != {warning}:
@@ -494,10 +549,12 @@ def validate_sources(root, paths, search_dirs, *, diagnose_use_errors=False, uni
                 except (OSError, ValueError):
                     loaded = set()
                 expected = {Path(path).resolve() for path in paths}
-                if loaded - {probe.resolve()} != expected:
+                # Some versions also list binary font dependencies of use.
+                if loaded - {probe.resolve()} - set(fonts) != expected:
                     # Preserve full validation for incomplete or unfamiliar
                     # dependency manifests. Never reuse results between runs.
-                    return validate_sources(root, paths, search_dirs, deadline=deadline)
+                    return validate_sources(root, paths, search_dirs, diagnose_use_errors=diagnose_use_errors,
+                                            deadline=deadline)
             return set()
         if diagnose_use_errors and not run.returncode:
             # The same include can be parsed from multiple probe entries.
@@ -702,10 +759,7 @@ class Compiler:
         condition = self.expr(bound["condition"], env)
         if "message" in bound:
             msg = bound["message"]
-            loc = self.span.position(msg)
-            pos["messageExpression"] = self.span.text[
-                loc["startOffset"] : loc["endOffset"]
-            ]
+            pos["messageExpression"] = _fragment(self.span, msg)
             if type(msg).__name__ != "StringLiteral":
                 message = self.expr(msg, env)
                 # OpenSCAD evaluates both arguments even when the condition passes.
@@ -1086,7 +1140,8 @@ class SourceProject:
         self.scopes = {}
         self.parsed = {}
         self.parsers = {}
-        self.fragments = set()
+        # Match whole tokens so strings, comments and use paths remain opaque.
+        self.directives = re.compile(r"(include|use)\s*<([^>]+)>|" + token_pattern().pattern, re.S)
         self.allow_invalid_strings = allow_invalid_strings
         self.invalid_strings = False
         self.diagnose_use_errors = diagnose_use_errors
@@ -1096,7 +1151,7 @@ class SourceProject:
             raise ValueError("A missing use in the main translation unit cannot be diagnosed")
         args = self.root.parent, list(map(str, self.files)), self.search
         options = dict(missing=self.missing_use[1] if self.missing_use else None,
-                       units=None if self.fragments else list(map(str, self.scopes)),
+                       units=list(map(str, self.scopes)), fonts=tuple(self.fonts),
                        diagnose_use_errors=diagnose_use_errors, deadline=deadline)
         self.validation = None
         # Strict validation either succeeds or raises. Diagnostic mode may
@@ -1121,6 +1176,20 @@ class SourceProject:
             self.validation.result()
             self.validation = None
 
+    def resolve_file(self, path, kind, name):
+        paths = tuple(base / name for base in (path.parent, *self.search))
+        target = next((item.resolve() for item in paths if item.is_file()), None)
+        if self.snapshot is not None:
+            self.snapshot.lookup(paths, target)
+        if target is None:
+            if (kind == "use" and self.diagnose_use_errors and path != self.root
+                    and re.fullmatch(r"[a-zA-Z0-9_./ -]+", name)
+                    and self.missing_use in (None, (path, name))):
+                self.missing_use = (path, name)
+                return None
+            raise ValueError(f"Cannot resolve {kind} <{name}> from {path}")
+        return target
+
     def expand(self, path, included, ancestors=()):
         included.add(path)
         if path in ancestors:
@@ -1130,44 +1199,40 @@ class SourceProject:
             text = read_source(path, self.snapshot, allow_invalid_strings=self.allow_invalid_strings)
             if _BAD_BYTE.search(text):
                 self.invalid_strings = True
-            self.files[path] = list(declarations(text, str(path), statements=True, fragments=self.fragments))
-        for kind, name, span in self.files[path]:
-            if kind in ("include", "use"):
-                paths = tuple(base / name for base in (path.parent, *self.search))
-                target = next((item.resolve() for item in paths if item.is_file()), None)
-                if self.snapshot is not None:
-                    self.snapshot.lookup(paths, target)
-                # SourceFile::registerUse treats font paths as resources, never as SCAD scopes.
-                if kind == "use" and Path(name).suffix.lower() in (".ttf", ".otf"):
-                    if target is None:
-                        raise ValueError(f"Cannot resolve font <{name}> from {path}")
-                    self.fonts.setdefault(target, path)
+            self.files[path] = text
+        text = self.files[path]
+        offset = 0
+        if "include" in text:
+            for directive in self.directives.finditer(text):
+                if directive[1] != "include":
                     continue
-                if target is None:
-                    if (kind == "use" and self.diagnose_use_errors and path != self.root
-                            and re.fullmatch(r"[a-zA-Z0-9_./ -]+", name)
-                            and self.missing_use in (None, (path, name))):
-                        self.missing_use = (path, name)
-                        continue
-                    raise ValueError(f"Cannot resolve {kind} <{name}> from {path}")
-                if kind == "include":
-                    yield from self.expand(target, included, (*ancestors, path))
-                else:
-                    yield kind, target, None
-            else:
-                yield kind, name, span
+                yield str(path), text, offset, directive.start()
+                name = directive[2]
+                target = self.resolve_file(path, "include", name)
+                yield from self.expand(target, included, (*ancestors, path))
+                offset = directive.end()
+        yield str(path), text, offset, len(text)
 
     def scope(self, path):
         if path in self.scopes:
             return self.scopes[path]
         scope = SourceScope(path)
         self.scopes[path] = scope
-        for index, (kind, name, span) in enumerate(self.expand(path, scope.included)):
+        mapping = IncludeMap(self.expand(path, scope.included))
+        indexed = declarations(mapping.text, str(path), statements=True, mapping=mapping)
+        for index, (kind, name, span) in enumerate(indexed):
             # Repeated includes create distinct native module instantiations.
-            if span is not None:
-                span = replace(span, expansion=index)
+            span = replace(span, expansion=index)
+            if kind == "include":
+                raise ValueError(f"Unexpanded include <{name}> in {span.origin}")
             if kind == "use":
-                scope.uses.append(self.scope(name))
+                owner = Path(span.origin)
+                font = Path(name).suffix.lower() in (".ttf", ".otf")
+                target = self.resolve_file(owner, "font" if font else "use", name)
+                if font:
+                    self.fonts.setdefault(target, owner)
+                elif target is not None:
+                    scope.uses.append(self.scope(target))
             elif kind == "global":
                 scope.globals[name] = span
             elif kind == "statement":
@@ -1179,7 +1244,7 @@ class SourceProject:
     def node(self, span):
         if self.validation is not None and self.validation.done():
             self.finish_validation()
-        key = span.origin, span.start
+        key = span.mapping, span.origin, span.start
         if key not in self.parsed:
             self.parsed[key] = span.parse(self.parsers)
         return self.parsed[key]
@@ -1211,8 +1276,8 @@ class SourceScope:
 
 
 def _fragment(span, node):
-    pos = span.position(node)
-    return span.text[pos["startOffset"]:pos["endOffset"]]
+    pos = node.position
+    return span.text[span.start + pos.start_offset:span.start + pos.end_offset]
 
 
 def entry_file(source, kind, name, libraries=(), *, deadline=None):
@@ -1787,7 +1852,7 @@ class SourceCompiler(Compiler):
                         or Path(value[1]).suffix.lower() != ".dxf"):
                     return self.fail(n, "DXF measurement requires a literal .dxf filename")
                 # OpenSCAD 2021 resolves function paths relative to the document root.
-                origin = self.span.origin if modern_standard() else self.machine.project.root
+                origin = self.span.call_origin(n) if modern_standard() else self.machine.project.root
                 try:
                     asset = self.machine.snapshot_asset(origin, value[1], name)
                 except (OSError, ValueError, RuntimeError) as error:
@@ -1818,7 +1883,7 @@ class SourceCompiler(Compiler):
             return ["op", "index", ["var", "$#moduleStack"], index]
         missing = self.machine.project.missing_use
         if name not in BUILTINS and (("function", name) in self.scope.unavailable
-                                     or (missing and str(missing[0]) == self.span.origin)):
+                                     or (missing and str(missing[0]) == self.span.node_origin(n))):
             # A rejected use exports no declarations. Unknown functions
             # evaluate to undef without evaluating any supplied arguments.
             self.machine.unavailable_calls.append({"name": name, **self.span.position(n)})
@@ -1858,7 +1923,7 @@ class SourceCompiler(Compiler):
                 return self.fail(n, "Expected JSON import")
             try:
                 from scad_data import json_expression
-                return json_expression(self.machine.asset_content(self.span.origin, filename))
+                return json_expression(self.machine.asset_content(self.span.call_origin(n), filename))
             except (OSError, ValueError, OverflowError, RecursionError) as error:
                 return self.fail(n, f"Cannot import JSON: {error}")
         radius = ["op", "/", bound["d"], lit(2)] if "d" in bound else bound.get("r", lit(1))
@@ -1880,7 +1945,7 @@ class SourceCompiler(Compiler):
         if not env and recursive is None and not self.local_symbols:
             # Library initialization can recur while compiling a closure body.
             # Queue each file-scope definition once, independently of its runtime frame.
-            site = self.scope, self.span.origin, self.span.start, node.position.start_offset
+            site = self.scope, self.span.mapping, self.span.origin, self.span.start, node.position.start_offset
             if site not in self.machine.global_lambdas:
                 key = self.fresh("lambda")
                 self.machine.global_lambdas[site] = key
@@ -2344,7 +2409,7 @@ class SourceCompiler(Compiler):
         args = self.builtin_arguments(n, env, name)
         # In 2021 an include shares its translation unit's directory. A use
         # starts a new unit. Modern geometry uses the declaring file instead.
-        origin = self.span.origin if modern_standard() else self.scope.path
+        origin = self.span.call_origin(n) if modern_standard() and name in ("import", "surface") else self.scope.path
         legacy_linear = not modern_standard() and name == "linear_extrude"
         if legacy_linear and any(k is None for k, _ in args) and any(k == "file" for k, _ in args):
             return self.fail(n, "Conflicting legacy extrusion file arguments")

@@ -16,7 +16,7 @@ from openscad_parser.tokens_2021 import identifier_name, is_identifier
 
 _ASSERTION = re.compile(r"ERROR: Assertion .* failed(?:: .*)? in file ([^\n]+), line (\d+)", re.S)
 _LOAD_FAILURE = re.compile(
-    r"can't open|cannot open|could not open|unable to open|can't read|cannot find|"
+    r"can't open|cannot open|could not open|unable to open|can't read|cannot find|can't find|"
     r"not found|ignoring unknown (?:module|function)", re.I,
 )
 

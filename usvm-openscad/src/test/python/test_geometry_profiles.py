@@ -61,6 +61,64 @@ class GeometryProfileTest(unittest.TestCase):
                     report = self.analyze(profile, source, bounds((opposite, opposite, 1)), "confirmed")
                     self.assertEqual([end, end, 1], report["replay"]["observation"]["max"])
 
+    def test_fragment_asset_uses_physical_origin_in_modern_profiles(self):
+        (self.root / "lib").mkdir()
+        (self.root / "lib/operand.scad").write_text('import("part.dxf");')
+        (self.root / "lib/part.dxf").write_text(dxf(5))
+        (self.root / "part.dxf").write_text(dxf(2))
+        for profile in profiles():
+            with self.subTest(profile=profile[0]):
+                end = 3 if profile[0] == "2021.01" else 6
+                source = "linear_extrude(1) include <lib/operand.scad>"
+                self.analyze(profile, source, bounds((end, end, 1)))
+                report = self.analyze(profile, source, bounds((4, 4, 1)), "confirmed")
+                self.assertEqual([end, end, 1], report["replay"]["observation"]["max"])
+
+    def test_split_import_uses_file_that_closes_arguments(self):
+        (self.root / "lib").mkdir()
+        (self.root / "lib/part.dxf").write_text(dxf(5))
+        (self.root / "part.dxf").write_text(dxf(2))
+        operand = self.root / "lib/operand.scad"
+        for start, middle, tail, modern in (
+            ("", 'import(/* ) */', '"part.dxf");', 3),
+            ('import("part.dxf", convexity=max(2,3)', ")", ";", 6),
+            ('import("part.dxf")', ";", "", 3),
+        ):
+            operand.write_text(middle)
+            source = f"linear_extrude(1) {start}include <lib/operand.scad>{tail}"
+            for profile in profiles():
+                with self.subTest(profile=profile[0], middle=middle):
+                    end = 3 if profile[0] == "2021.01" else modern
+                    report = self.analyze(profile, source, bounds((9 - end, 9 - end, 1)), "confirmed")
+                    self.assertEqual([end, end, 1], report["replay"]["observation"]["max"])
+
+    def test_split_data_and_measurement_calls(self):
+        from test_measurements import DRAWING
+        (self.root / "lib").mkdir()
+        (self.root / "lib/part.json").write_text('{"v":2}')
+        (self.root / "part.json").write_text('{"v":1}')
+        (self.root / "part.dxf").write_text(DRAWING)
+        (self.root / "lib/part.dxf").write_text(DRAWING.replace("14\n3\n", "14\n0\n"))
+        for profile in profiles():
+            if profile[0] == "2021.01":
+                continue
+            for function, arguments, field, root_value, lib_value in (
+                ("import", '"part.json"', ".v", 1, 2),
+                ("dxf_dim", 'file="part.dxf",name="width"', "", 5, 4),
+            ):
+                for start, middle, tail, expected in (
+                    ("", function + "(", arguments + ");", root_value),
+                    (function + "(", arguments + ")", ";", lib_value),
+                ):
+                    with self.subTest(profile=profile[0], middle=middle):
+                        (self.root / "lib/part.scad").write_text(middle)
+                        self.model.write_text(f"n={start}include <lib/part.scad>{tail}\nassert(n{field}!={expected});")
+                        cmd = [os.environ["USVM_OPENSCAD_TEST_CLI"], "analyze", self.model,
+                               "--standard", profile[0], "--openscad", profile[1]]
+                        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+                        self.assertEqual(1, proc.returncode, (proc.stdout, proc.stderr))
+                        self.assertEqual("confirmed", json.loads(proc.stdout)["status"])
+
     def test_selected_asset(self):
         for name, size in (("a", 2), ("b", 4)):
             (self.root / (name + ".dxf")).write_text(dxf(size))
