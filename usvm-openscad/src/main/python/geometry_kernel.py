@@ -68,7 +68,7 @@ def validate_query(query):
     elif kind == "volume":
         if set(q) != {"kind", "min", "max"} or not 0 <= _number(q["min"]) <= _number(q["max"]):
             raise ValueError("volume requires an inclusive nonnegative min/max interval")
-    elif kind in ("bounds", "disjoint_box", "contains_box"):
+    elif kind in ("bounds", "disjoint_box", "contains_box", "intersects_box"):
         if kind == "bounds":
             if _number(q.setdefault("tolerance", 0)) < 0:
                 raise ValueError("bounds tolerance must be nonnegative")
@@ -274,7 +274,7 @@ def _manifold_box(work, index, check, settings):
     vertices = [[check["max" if i & (1 << d) else "min"][d] for d in range(3)] for i in range(8)]
     faces = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]]
     box = f"polyhedron({json.dumps(vertices)}, {json.dumps(faces)});"
-    op = "intersection" if check["kind"] == "disjoint_box" else "difference"
+    op = "difference" if check["kind"] == "contains_box" else "intersection"
     wrapper = work / f"probe-{index}.scad"
     wrapper.write_text(f'{op}(){{{box}import("shape.stl");}}\n', encoding="ascii")
     output = wrapper.with_suffix(".stl")
@@ -763,7 +763,7 @@ def observe(source, query, *, libraries=(), definitions=(), timeout=60, preset=N
                 _probe_box(box_source, box_nef, check, settings)
                 box = f'import("{box_nef.name}");'
                 solid = f'import("{native.name}");'
-                expr = f"intersection(){{{solid}{box}}}" if kind == "disjoint_box" else f"difference(){{{box}{solid}}}"
+                expr = f"difference(){{{box}{solid}}}" if kind == "contains_box" else f"intersection(){{{solid}{box}}}"
                 wrapper.write_text(expr + "\n")
                 status = _render(wrapper, output, nef=True, **settings)
                 if status == "polyset":
@@ -771,6 +771,8 @@ def observe(source, query, *, libraries=(), definitions=(), timeout=60, preset=N
                 interior = status != "empty" and _nef(output)[0]
             elif kind == "contains_box":
                 interior = True
+            if kind == "intersects_box":
+                return {"kind": kind, "passed": interior, "intersection_has_interior": interior}
             return {"kind": kind, "passed": not interior, "residual_has_interior": interior}
         observation = measure(q)
         if time.monotonic() > settings["deadline"]:

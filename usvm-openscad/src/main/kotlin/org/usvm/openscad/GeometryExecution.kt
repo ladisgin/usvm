@@ -523,7 +523,14 @@ internal class GeometryExecution(
                                 // probes must not block a later check or its native fallback.
                                 coversByPair(check.box, (maxNodes - visits) / cost - remainingChecks, ::relationAt)
                             ) return@all true
-                            if (pointProbe && relation == BoxRelation.UNKNOWN) {
+                            if (check.partialOverlap && relation == BoxRelation.UNKNOWN) {
+                                // One strictly interior strip proves overlap. An exterior
+                                // strip never excludes material elsewhere in the box.
+                                for (strip in faceStrips(check.box)) {
+                                    if (cost > maxNodes - visits - cost * remainingChecks.toLong()) break
+                                    if (relationAt(strip) == BoxRelation.INSIDE) return@all true
+                                }
+                            } else if (pointProbe && relation == BoxRelation.UNKNOWN) {
                                 // One strictly opposite subvolume refutes the universal
                                 // requirement. Passing subvolumes never prove it.
                                 for (strip in faceStrips(check.box)) {

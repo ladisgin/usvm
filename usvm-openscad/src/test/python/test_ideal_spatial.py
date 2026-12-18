@@ -44,6 +44,15 @@ class IdealSpatialTests(unittest.TestCase):
         self.run_model(plate.replace("r=2", "r=-2"), BOX, (3, "inconclusive"))
         self.run_model(plate + 'assert(false);', BOX, (3, "inconclusive"))
 
+    def test_intersection_needs_only_one_interior_strip(self):
+        body = "translate([x,0,0]) cube(2);"
+        probe = dict(kind="intersects_box", min=[-1, .25, .25], max=[1, 1.75, 1.75])
+        self.run_model(body, probe, (0, "ideal_satisfied"))
+        self.run_model(body, probe, (1, "ideal_violated"), domain=(3, 4))
+        layer = "cube([4,4,0.1],center=true);"
+        self.run_model(layer, dict(probe, min=[-1]*3, max=[1]*3), (3, "inconclusive"), domain=(0, 0))
+        self.run_model(body, dict(probe, kind="contains_box"), (3, "inconclusive"), domain=(0, 0))
+
     def test_moving_prisms_both_windings_and_reversed_query(self):
         source = "intersection(){" + PRISM + """
             translate([x,.25,0]) rotate(x) linear_extrude(height=2) polygon([[0,0],[0,.5],[.5,0]]);

@@ -478,6 +478,35 @@ translate([0,0,-0.001]) linear_extrude(height=4.002) {
         result = self.analyze(0, "no_violation", center, "--inputs", '{"fit":[2.89]}', "--geometry-engine", "hybrid")
         self.assertEqual(1, result["analysis"]["metrics"]["geometryFallbacks"])
 
+    def test_intersects_box_partial_overlap_contact_and_empty(self):
+        self.model.write_text("x=0; translate([x,0,0]) cube(2);")
+        probe = dict(kind="intersects_box", min=[1, .25, .25], max=[3, 1.75, 1.75])
+        for engine in ("native", "symbolic", "hybrid"):
+            opts = ("--geometry-engine", engine, "--inputs")
+            self.analyze(0, "no_violation", probe, *opts, '{"x":[0]}')
+            report = self.analyze(1, "confirmed", probe, *opts, '{"x":[0,-1]}')
+            self.assertEqual({"x": -1}, report.get("analysis", report)["inputs"])
+            if engine != "native":
+                self.assertIs(report["replay"]["observation"]["intersection_has_interior"], False)
+        self.model.write_text("difference(){cube();cube();}")
+        self.analyze(1, "confirmed", probe)
+        self.analyze(2, "error", dict(probe, min=probe["max"]))
+
+    def test_interior_layer_between_strips_uses_native_fallback(self):
+        self.model.write_text("cube([4,4,0.1],center=true);")
+        probe = dict(kind="intersects_box", min=[-1]*3, max=[1]*3)
+        report = self.analyze(0, "no_violation", probe, "--geometry-engine", "hybrid")
+        self.assertEqual(1, report["analysis"]["metrics"]["geometryFallbacks"])
+
+    def test_interval_intersection_uses_interior_not_exterior_strip(self):
+        self.model.write_text("x=0; translate([x,0,0]) cube(2);")
+        probe = dict(kind="intersects_box", min=[-1, .25, .25], max=[1, 1.75, 1.75])
+        opts = ("--trig-mode", "interval", "--interval-max-boxes", "1", "--inputs")
+        report = self.analyze(0, "no_violation", probe, *opts, '{"x":{"real":[0,0.1]}}')
+        m = report["analysis"]["metrics"]
+        self.assertEqual((1, 0, 0), (m["boxesChecked"], m["pointsChecked"], m["geometryEvaluations"]))
+        self.analyze(1, "confirmed", probe, *opts, '{"x":{"real":[3,4]}}')
+
     def test_joint_cube_coverage_and_gap(self):
         query = {"kind": "contains_box", "min": [0.5, 0.5, 0.5], "max": [2.5, 1.5, 1.5]}
         source = "h=3; cube([2,2,h]); translate([%s,0,0]) cube([2,2,h]);"

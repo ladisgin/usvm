@@ -16,7 +16,7 @@ internal fun readIdealCsgContract(value: JsonElement): IdealSpatialContract {
         }) { error }
         return IdealSpatialContract(kind, null)
     }
-    require(kind == "contains_box" || kind == "disjoint_box") { error }
+    require(kind == "contains_box" || kind == "disjoint_box" || kind == "intersects_box") { error }
     val probe = try {
         intervalGeometryChecks(value.toString()).singleOrNull() as? IntervalGeometryCheck.Probe
     } catch (e: UnsupportedOperationException) {
@@ -37,8 +37,10 @@ internal fun idealSpatialObservation(
     val result = JsonObject()
     val probe = contract.probe
     val passed = if (probe != null) {
-        when (val relation = unionRelations(roots.map { classify(it, probe.box) })) {
-            BoxRelation.UNKNOWN -> null
+        fun relationAt(box: GeometryBox) = unionRelations(roots.map { classify(it, box) })
+        when (val relation = relationAt(probe.box)) {
+            BoxRelation.UNKNOWN -> if (probe.partialOverlap &&
+                faceStrips(probe.box).any { relationAt(it) == BoxRelation.INSIDE }) true else null
             else -> relation == probe.required
         }
     } else {

@@ -18,7 +18,7 @@ internal data class GeometryBox(
     val distortion: Double = 1.0,
 )
 
-/** Positive-volume subsets of a probe, used only for refuting a point contract. */
+/** Positive-volume subsets of a probe for checking partial overlap. */
 internal fun faceStrips(box: GeometryBox): Sequence<GeometryBox> = sequence {
     if (box.axes.any { it.lower >= it.upper }) return@sequence
     // Try Z first to reuse the exact XY key of a cached extrusion section.
@@ -452,7 +452,7 @@ internal fun classifyGeometry(
 }
 
 internal sealed interface IntervalGeometryCheck {
-    data class Probe(val box: GeometryBox, val required: BoxRelation) : IntervalGeometryCheck
+    data class Probe(val box: GeometryBox, val required: BoxRelation, val partialOverlap: Boolean = false) : IntervalGeometryCheck
     data class AxisBounds(val axis: Int, val min: Double?, val max: Double?, val tolerance: Double) : IntervalGeometryCheck {
         /** Each interval encloses the attained extremum for every configuration on this path. */
         fun check(extrema: Pair<RealInterval, RealInterval>): Boolean {
@@ -556,15 +556,15 @@ internal fun intervalGeometryChecks(contract: String): List<IntervalGeometryChec
         }
         if (fields != setOf("kind", "min", "max")) unsupported("invalid geometry box query")
         val required = when (kind) {
-            "contains_box" -> BoxRelation.INSIDE
+            "contains_box", "intersects_box" -> BoxRelation.INSIDE
             "disjoint_box" -> BoxRelation.OUTSIDE
-            else -> unsupported("expected disjoint_box, contains_box or all")
+            else -> unsupported("expected disjoint_box, contains_box, intersects_box or all")
         }
         val axes = low.zip(high).map { (a, b) ->
             if (a == null || b == null || a >= b) unsupported("probe must have positive side lengths")
             RealInterval(a, b)
         }
-        checks.add(IntervalGeometryCheck.Probe(GeometryBox(axes), required))
+        checks.add(IntervalGeometryCheck.Probe(GeometryBox(axes), required, kind == "intersects_box"))
     }
 
     try {

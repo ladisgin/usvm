@@ -234,8 +234,10 @@ class NativeProfileTest(unittest.TestCase):
                     checks = [dict(kind="bounds", min=[0, 0, 0], max=[0.5, 1, 1]),
                               dict(kind="contains_box", min=[0.1]*3, max=[0.25]*3),
                               dict(kind="disjoint_box", min=[0.5]*3, max=[0.9]*3),
+                              dict(kind="intersects_box", min=[0.4]*3, max=[0.9]*3),
                               dict(kind="volume", min=0.5, max=0.5)]
                     self.assertTrue(observe(source, dict(kind="all", checks=checks))["passed"])
+                    self.assertFalse(observe(source, dict(checks[2], kind="intersects_box"))["passed"])
                     source.write_text("intersection(){cube();translate([1,0,0])cube();}")
                     self.assertTrue(observe(source, dict(kind="empty", dimension=3))["passed"])
                     source.write_text("intersection(){cube();translate([0.5,0,0])cube();}")

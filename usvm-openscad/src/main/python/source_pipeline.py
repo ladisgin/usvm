@@ -523,8 +523,8 @@ def execute(args, *, series=None, specs=None):
         if ideal_csg:
             if args.trig_mode != "interval" or args.trig_check:
                 raise InputError("ideal-csg uses interval rotations and requires --trig-mode interval without --trig-check")
-            if geometry["kind"] not in ("contains_box", "disjoint_box", "empty", "nonempty") or geometry.get("dimension", 3) != 3:
-                raise InputError("ideal-csg requires one 3D contains_box, disjoint_box, empty or nonempty check")
+            if geometry["kind"] not in ("contains_box", "disjoint_box", "intersects_box", "empty", "nonempty") or geometry.get("dimension", 3) != 3:
+                raise InputError("ideal-csg requires one 3D contains_box, disjoint_box, intersects_box, empty or nonempty check")
         if ideal_z and (geometry["kind"] != "bounds" or len(geometry["min"]) != 3 or
                        any(v is not None for k in ("min", "max") for v in geometry[k][:2])):
             raise InputError("ideal-csg-z requires one 3D bounds contract on the Z axis only")
@@ -532,9 +532,9 @@ def execute(args, *, series=None, specs=None):
             def supported(check):
                 if check["kind"] == "all":
                     return all(map(supported, check["checks"]))
-                return check["kind"] in ("bounds", "contains_box", "disjoint_box") and len(check["min"]) == 3
+                return check["kind"] in ("bounds", "contains_box", "disjoint_box", "intersects_box") and len(check["min"]) == 3
             if not supported(geometry):
-                raise InputError("hybrid requires 3D bounds, contains_box, disjoint_box or their conjunction")
+                raise InputError("hybrid requires 3D bounds, contains_box, disjoint_box, intersects_box or their conjunction")
         engine = args.geometry_engine or "symbolic"
         report.update(geometry=geometry, geometryEngine=engine)
         if args.profile:
