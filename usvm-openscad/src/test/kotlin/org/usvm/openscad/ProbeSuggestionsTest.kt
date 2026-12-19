@@ -73,6 +73,33 @@ class ProbeSuggestionsTest {
     }
 
     @Test
+    fun boxPreservingMatricesCanExchangeAndReflectAxes() {
+        val rows = listOf(listOf(0, 0, -2, 10), listOf(0, 3, 0, 1), listOf(1, 0, 0, 5))
+        val affine = rows + listOf(listOf(0, 0, 0, 1))
+        val report = cuts(wrapper("multmatrix", rows, cylinder))
+        assertEquals(report, cuts(node("multmatrix", "m" to affine, children = listOf(cylinder))))
+        checkBox(report.pair(0), "inner", "[4,-2,4]", "[8,4,6]")
+        checkBox(report.pair(1), "outer", "[-76,-2,4]", "[-72,4,6]")
+        assertTrue(report.getAsJsonObject("skippedByOperator").entrySet().isEmpty())
+    }
+
+    @Test
+    fun unsupportedMatricesSkipEachBranchOnce() {
+        val unit = listOf(listOf(1, 0, 0, 0), listOf(0, 1, 0, 0), listOf(0, 0, 1, 0))
+        val invalid = listOf(
+            unit.take(2), unit.map { it.take(3) }, unit + listOf(listOf(0, 0, 0, 2)),
+            unit + listOf(listOf(1, 0, 0, 1)), unit.take(2) + listOf(unit[1]),
+            unit.take(2) + listOf(listOf(0, 0, 0, 1)), unit.take(2) + listOf(listOf(0, 1e-16, 1, 0)),
+            unit.take(2) + listOf(listOf(0, 0, 1, Double.NaN)),
+        )
+        val branches = invalid.map { wrapper("multmatrix", it, wrapper("rotate", 37, cylinder)) }
+        val report = cuts(*branches.toTypedArray(), wrapper("rotate", 47, cube), cylinder)
+        assertEquals(invalid.size + 1, report["skipped"].asInt)
+        assertEquals(JsonParser.parseString("""{"multmatrix":8,"rotate":1}"""), report["skippedByOperator"])
+        assertEquals(2, report.getAsJsonArray("pairs").size())
+    }
+
+    @Test
     fun pathIndicesIncludeBackgroundButPolarityIgnoresIt() {
         val background = node("background", children = listOf(cylinder))
         val nested = node("difference", children = listOf(cylinder, cube))

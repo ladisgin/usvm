@@ -29,6 +29,26 @@ if ($preview) cube(1); else part(depth);
         self.assertEqual(status, p.returncode, (p.stdout, p.stderr))
         return json.loads(p.stdout)
 
+    def test_matrix_and_forwarded_dimensions_match_native_material(self):
+        self.file.write_text("""
+            difference() {
+                cube(20,center=true);
+                multmatrix([[0,0,-1,3], [0,1,0,0], [1,0,0,2]])
+                    rotate(a=[0,0,90], v=undef)
+                        cylinder(h=16,r=undef,r1=2,r2=2,d1=undef,d2=undef,$fn=32);
+            }
+        """)
+        r = self.cli(0, "--suggest-probes", "--inputs", "{}")
+        suggestions = r["analysis"]["probeSuggestions"]
+        self.assertEqual({}, suggestions["skippedByOperator"])
+        first, last = suggestions["pairs"]
+        self.assertEqual([2.625,-.125,1.875], first["inner"]["min"])
+        prop = {"kind": "all", "checks": [{"kind": "disjoint_box", **first["inner"]},
+                                         {"kind": "intersects_box", **first["outer"]},
+                                         {"kind": "disjoint_box", **last["outer"]}]}
+        self.assertEqual("no_violation", self.cli(0, "--inputs", "{}", "--geometry-engine", "native",
+                                                  "--geometry", json.dumps(prop))["status"])
+
     def test_fixed_cut_and_native_change(self):
         r = self.cli(0, "--suggest-probes", "--inputs", "{}")
         self.assertEqual("observed", r["status"])

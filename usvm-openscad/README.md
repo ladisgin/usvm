@@ -388,8 +388,14 @@ cube or cylinder, the local half-side a is 1/16 of the minimum of the
 height and both horizontal half-widths or end radii. Each box center lies
 2a from the end along local Z, inward or outward. Axis-aligned mappings
 include translation, nonzero scale, axial reflections and quarter turns.
-The observation skips background geometry. `skipped` counts unsupported
-subtrees, including unsupported transforms, once each. `truncated` means
+For `multmatrix` the linear part must have one nonzero entry per row
+and per column. The finite matrix must be 3×4 or 4×4 with affine last
+row [0,0,0,1]. Shears and arbitrary rotations are skipped. Wrappers may
+forward an undefined optional rotation axis or unused cylinder radii
+and diameters. The observation skips background geometry. `skipped`
+counts unsupported subtrees, including unsupported transforms, once
+each. `skippedByOperator` groups these counts by the first unsupported
+operator of each such subtree. `truncated` means
 more than 16 pairs were available. A moved part can invalidate a fixed
 probe even if its shape is unchanged.
 

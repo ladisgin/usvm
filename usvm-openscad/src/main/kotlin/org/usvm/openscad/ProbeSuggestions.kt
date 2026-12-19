@@ -28,7 +28,7 @@ private fun axis(v: Position): Int {
 private fun rotation(args: Map<String, Any?>): QuarterTurns {
     val a = args["a"]
     val angles = when {
-        "v" in args -> {
+        args["v"] != null -> {
             val v = vector(args["v"], 0.0)
             val i = axis(v)
             val angle = number(a) * (if (v[i] < 0) -1 else 1)
@@ -38,6 +38,19 @@ private fun rotation(args: Map<String, Any?>): QuarterTurns {
         else -> listOf(0.0, 0.0, number(a))
     }
     return QuarterTurns.parse(listOf("a"), listOf(angles.map { it % 360.0 })) ?: invalid()
+}
+
+private fun matrixTransform(value: Any?): Transform {
+    // Each output axis must depend on exactly one distinct input axis.
+    if (value !is List<*> || value.size !in 3..4) invalid()
+    val rows = value.map { row ->
+        if (row !is List<*> || row.size != 4) invalid()
+        row.map(::number)
+    }
+    if (rows.size == 4 && (rows[3].take(3).any { it != 0.0 } || rows[3][3] != 1.0)) invalid()
+    val columns = rows.take(3).map { row -> (0..2).singleOrNull { row[it] != 0.0 } ?: invalid() }
+    if (columns.toSet().size != 3) invalid()
+    return { p -> List(3) { i -> rows[i][columns[i]] * p[columns[i]] + rows[i][3] } }
 }
 
 // Only signed axis permutations with nonzero scale preserve a box under this mapping.
@@ -52,6 +65,7 @@ private fun BoundsNode.transform(): Transform {
             val turns = rotation(geometryArguments(labels, values, listOf("a", "v")))
             return { p -> turns.apply(p, inverse = false) { -it } }
         }
+        "multmatrix" -> return matrixTransform(geometryArguments(labels, values, listOf("m"))["m"])
         "mirror" -> {
             val i = axis(vector(v(), 0.0))
             return { p -> List(3) { if (it == i) -p[it] else p[it] } }
@@ -100,7 +114,9 @@ private fun BoundsNode.cutter(): Cutter {
     if (fn < 0 || fn % 1.0 != 0.0 || number(args.getOrDefault("\$fa", 12)) < 0.01 ||
         number(args.getOrDefault("\$fs", 2)) < 0.01 || number(args["\$fe"] ?: 0) < 0.0) invalid()
     val h = number(args.getOrDefault("h", 1))
-    val (r1, r2) = when (args.keys.intersect(setOf("r", "d", "r1", "r2", "d1", "d2"))) {
+    // Wrappers can forward all six options and leave the unused radii undefined.
+    val given = args.filterValues { it != null }.keys
+    val (r1, r2) = when (given.intersect(setOf("r", "d", "r1", "r2", "d1", "d2"))) {
         emptySet<String>() -> 1.0 to 1.0
         setOf("r") -> number(args["r"]).let { it to it }
         setOf("d") -> (number(args["d"]) / 2).let { it to it }
@@ -212,7 +228,7 @@ internal fun probeSuggestions(
     // Retain the previous worst-case work per tree without limiting any individual chain.
     val transformBudget = 128L * maxNodes
     var remaining = transformBudget
-    var skipped = 0
+    val skipped = mutableMapOf<String, Int>()
     var truncated = false
     while (stack.isNotEmpty()) {
         val frame = stack.last()
@@ -259,14 +275,15 @@ internal fun probeSuggestions(
             if (local !== identity) transforms.add(local)
             stack.add(ProbeFrame(node.children, negative, node.operator == "difference", local))
         } catch (_: UnsupportedOperationException) {
-            skipped++
+            skipped[node.operator] = 1 + (skipped[node.operator] ?: 0)
         }
     }
     return JsonObject().apply {
         add("pairs", Gson().toJsonTree(pairs))
         addProperty("maxDepth", census.depth)
         addProperty("visited", census.visits)
-        addProperty("skipped", skipped)
+        addProperty("skipped", skipped.values.sum())
+        add("skippedByOperator", Gson().toJsonTree(skipped))
         addProperty("truncated", truncated)
     }
 }

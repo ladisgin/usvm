@@ -33,6 +33,32 @@ class ProbeTrackingTest(unittest.TestCase):
         self.assertEqual(list(range(1, len(values))), [c["index"] for c in tracking["comparisons"]])
         return tracking
 
+    def test_forwarded_optional_arguments_and_matrix(self):
+        report = self.track("""
+            x=5;
+            module drill(h,r1,r2,r,d,d1,d2) {
+                cylinder(h, r1=r1,r2=r2,r=r,d=d,d1=d1,d2=d2,center=true);
+            }
+            module tilted(a,v) { rotate(a=a,v=v) children(); }
+            difference() {
+                cube(40, center=true);
+                multmatrix(m=[[1,0,0,x], [0,0,-1,0], [0,1,0,0], [0,0,0,1]])
+                    tilted([90,0,0]) drill(16,2,2);
+                multmatrix([[1,0,0,0],[0,1,0,0],[0,0,1,0.5*x]]) drill(8,d=2);
+                multmatrix([[1,1,0,0],[0,1,0,0],[0,0,1,0]]) cube(1);
+            }
+        """, [5, 8])
+        for frame in report["frames"]:
+            x = frame["value"]
+            self.assertEqual({"multmatrix": 1}, frame["skippedByOperator"])
+            self.assertEqual(4, len(frame["pairs"]))
+            first, _, second, _ = frame["pairs"]
+            self.assertEqual([x-2,-2,8], first["faces"][0]["min"])
+            self.assertEqual([1,1,x/2+4], second["faces"][1]["max"])
+        for m in report["comparisons"][0]["matches"]:
+            self.assertEqual("matched", m["state"])
+            self.assertTrue(m["probeChanged"] and m["cutterChanged"])
+
     def test_distinguish_nominal_faces_from_probe_coordinates(self):
         report = self.track("""
             x=4; depth=5;
