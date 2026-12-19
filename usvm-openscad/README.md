@@ -414,6 +414,7 @@ The symbolic engine represents the ordered CSG tree as a value of the finite-dom
 | `bounds` | Expected lower and upper coordinates in `min` and `max`. Use `null` to ignore individual coordinates. `tolerance` is absolute in model units and defaults to zero. |
 | `ascii_stl_nondegenerate` | Standalone finite-domain query with no parameters. Tests each triangle of the final OpenSCAD ASCII STL for zero area using exact arithmetic on the printed decimal coordinates. The symbolic engine caches native exports by CSG tree. Empty or invalid exports yield `unsupported` in symbolic search, `inconclusive` in native search or `unconfirmed` during candidate replay. |
 | `volume` | Inclusive lower and upper limits in cubic model units. Measured from a closed oriented binary STL triangle mesh. |
+| `genus` | `value` is the expected genus of one solid's exterior boundary, an integer from 0 to 2147483647. A handle or independent tunnel adds one. Sealed cavities are counted separately. |
 | `intersects_box` | Positive-volume intersection of the model with the 3D box between `min` and `max`. A partial overlap passes. Face contact and an empty model fail. Use this to find a missing wall across a probe that extends beyond the wall. |
 | `disjoint_box`, `contains_box` | 3D axis-aligned box given by positive side lengths between `min` and `max`. Tests whether the intersection or the uncovered part of the box has interior. Contact at a face, edge or point alone has zero volume. |
 | `all` | Nonempty array `checks` of properties of the same dimension. Each measurement appears in the witness report. |
@@ -570,6 +571,31 @@ The trimmed copies can also have a matched pair of inward and outward round offs
 
 When attained Z bounds remain unresolved, a concrete probe in a continuous search can also use an outer box around the selected geometry. For example, the box of a 3D Minkowski sum can exclude the requested top plane. The interpreter records `candidateBasis: "outer_geometry_bounds"` for such a root postcondition candidate. The source CLI checks the original OpenSCAD model before reporting `confirmed`. A box that reaches the plane leaves the attained bound unresolved.
 
+### Counting exterior handles
+
+Check a blind bore without specifying a probe or choosing an axis.
+
+```sh
+usvm-openscad analyze bushing.scad --inputs '{"depth":[10.5,12]}' \
+  --geometry '{"kind":"genus","value":0}'
+```
+
+For a model or module on finite inputs, `symbolic` measures each distinct
+CSG result and replays a violation on the original source. `native` checks
+the source directly. Both inspect the rendered binary STL boundary. They
+check oriented edge incidence, vertex links, triangle intersections and
+shell nesting using the exported coordinates. The observation reports
+`vertices`, `edges`, `faces`, `euler` and `genus` for the exterior only,
+plus the number of `cavities`. Genus is (2 − Euler characteristic) / 2.
+A mug handle counts even when no hole was drilled. Genus alone cannot
+distinguish the location or dimensions of a channel.
+
+Empty, disconnected, nonmanifold and ambiguous boundaries do not establish
+a genus violation. They stop symbolic search as unsupported, native search
+as inconclusive, or leave a candidate unconfirmed. Facet resolution and
+binary32 STL rounding can change topology. A failed or ambiguous shell
+check cannot certify the original solid.
+
 ### Checking ideal spatial geometry
 
 Use `--geometry-engine ideal-csg --trig-mode interval` with one real parameter,
@@ -587,6 +613,15 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   --geometry '{"kind":"contains_box","min":[-0.1,-0.1,1],"max":[0.1,0.1,1.2]}'
 ```
 
+* `{"kind":"genus","value":2}` checks a straight, positive-height
+  `linear_extrude` of a rectangular plate with rectangular or circular
+  cuts. For example, move a centered square cut of side 2 at [x,5] across
+  x in [3,7] inside a 20 by 10 plate with a fixed circular cut of radius
+  1 at [15,5] and `$fn=16`. Each cutter must have positive size throughout,
+  a circle needs a fixed integer `$fn` from 3 to 256, and the enclosing
+  rectangles must remain strictly inside the plate and pairwise separated.
+  The interpreter counts these holes without rendering. Contact, overlapping
+  enclosures and unsupported profiles may leave the result unresolved.
 * `contains_box`, `intersects_box` and `disjoint_box` operate on cubes, faceted cylinders,
   translations, rotations, unions, differences and intersections. The probe
   classifier retains conservative spatial margins. A fully covered positive-volume

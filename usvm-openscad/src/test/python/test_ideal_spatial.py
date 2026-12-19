@@ -53,6 +53,19 @@ class IdealSpatialTests(unittest.TestCase):
         self.run_model(layer, dict(probe, min=[-1]*3, max=[1]*3), (3, "inconclusive"), domain=(0, 0))
         self.run_model(body, dict(probe, kind="contains_box"), (3, "inconclusive"), domain=(0, 0))
 
+    def test_genus_of_a_plate_with_two_separated_cuts(self):
+        body = """linear_extrude(height=1) difference() {
+            square([20,10]);
+            translate([x,5]) square([2,2], center=true);
+            translate([15,5]) circle(r=1, $fn=16);
+        }"""
+        query = dict(kind="genus", value=2)
+        result = self.run_model(body, query, (0, "ideal_satisfied"), domain=(3, 7))
+        self.assertEqual([2], [leaf["idealCsg"]["genus"] for leaf in result["leaves"]])
+        self.run_model(body, dict(query, value=1), (1, "ideal_violated"), domain=(3, 7))
+        self.run_model(body, query, (3, "inconclusive"), domain=(1, 1))
+        self.run_model(body, query, (3, "inconclusive"), domain=(15, 15))
+
     def test_moving_prisms_both_windings_and_reversed_query(self):
         source = "intersection(){" + PRISM + """
             translate([x,.25,0]) rotate(x) linear_extrude(height=2) polygon([[0,0],[0,.5],[.5,0]]);

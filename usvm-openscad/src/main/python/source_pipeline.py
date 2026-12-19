@@ -518,13 +518,17 @@ def execute(args, *, series=None, specs=None):
         if mode not in ("model", "module"):
             raise InputError("--geometry requires a model or --module")
         geometry = validate_query(read_json_argument(args.geometry))
+        def contains_genus(check):
+            return check["kind"] == "genus" or any(map(contains_genus, check.get("checks", ())))
+        if continuous and not ideal_csg and contains_genus(geometry):
+            raise InputError("genus requires finite inputs or ideal-csg")
         if geometry["kind"] in ("polyhedron_edges", "polyhedron_simple", "ascii_stl_nondegenerate", "csg_complexity") and continuous:
             raise InputError(f"{geometry['kind']} requires finite inputs")
         if ideal_csg:
             if args.trig_mode != "interval" or args.trig_check:
                 raise InputError("ideal-csg uses interval rotations and requires --trig-mode interval without --trig-check")
-            if geometry["kind"] not in ("contains_box", "disjoint_box", "intersects_box", "empty", "nonempty") or geometry.get("dimension", 3) != 3:
-                raise InputError("ideal-csg requires one 3D contains_box, disjoint_box, intersects_box, empty or nonempty check")
+            if geometry["kind"] not in ("contains_box", "disjoint_box", "intersects_box", "empty", "nonempty", "genus") or geometry.get("dimension", 3) != 3:
+                raise InputError("ideal-csg requires one 3D box, empty, nonempty or genus check")
         if ideal_z and (geometry["kind"] != "bounds" or len(geometry["min"]) != 3 or
                        any(v is not None for k in ("min", "max") for v in geometry[k][:2])):
             raise InputError("ideal-csg-z requires one 3D bounds contract on the Z axis only")

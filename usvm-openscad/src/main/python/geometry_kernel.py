@@ -26,7 +26,7 @@ def _number(value):
 
 
 def _dimension(q):
-    if q["kind"] == "volume":
+    if q["kind"] in ("volume", "genus"):
         return 3
     if q["kind"] in ("empty", "nonempty"):
         return q["dimension"]
@@ -65,6 +65,9 @@ def validate_query(query):
     elif kind in ("empty", "nonempty"):
         if set(q) != {"kind", "dimension"} or type(q["dimension"]) is not int or q["dimension"] not in (2, 3):
             raise ValueError("empty and nonempty require dimension 2 or 3")
+    elif kind == "genus":
+        if set(q) != {"kind", "value"} or type(q["value"]) is not int or not 0 <= q["value"] <= 2**31 - 1:
+            raise ValueError("genus requires an integer value from 0 to 2147483647")
     elif kind == "volume":
         if set(q) != {"kind", "min", "max"} or not 0 <= _number(q["min"]) <= _number(q["max"]):
             raise ValueError("volume requires an inclusive nonnegative min/max interval")
@@ -535,6 +538,10 @@ def _polyhedron_simple(path, query, deadline):
     check_time()
     if not faces or any(len(face) != 3 for face in faces):
         raise ValueError("polyhedron_simple requires a nonempty triangle mesh")
+    return _triangle_report(_integer_vertices(points, check_time), faces, query, check_time)
+
+
+def _integer_vertices(points, check_time):
     # Printed coordinates are interpreted as binary64, even for integer
     # literals. All denominators are powers of two, so their max is an LCM.
     ratios = []
@@ -545,8 +552,10 @@ def _polyhedron_simple(path, query, deadline):
         row = [float(x).as_integer_ratio() for x in point]
         scale = max(scale, *(d for _, d in row))
         ratios.append(row)
-    vertices = [tuple(n * (scale // d) for n, d in row) for row in ratios]
-    del ratios
+    return [tuple(n * (scale // d) for n, d in row) for row in ratios]
+
+
+def _triangle_report(vertices, faces, query, check_time):
     report = {**query, "vertices": len(set(vertices)), "faces": len(faces)}
     triangles, normals, bounds = [], [], []
     for i, face in enumerate(faces):
@@ -586,6 +595,110 @@ def _polyhedron_simple(path, query, deadline):
                 if reason:
                     first, defect = pair, reason
     return {**report, "passed": first is None, "defect": defect, "faceIndices": list(first or ())}
+
+
+def _inside_shell(point, triangles, check_time):
+    """Ray parity in exact coordinates. Retry ambiguous edge and coplanar hits."""
+    for k in range(1, 17):
+        direction = (1, k, k * k)
+        crossings = 0
+        for i, (a, b, c) in enumerate(triangles):
+            if i % 256 == 0:
+                check_time()
+            normal = _cross(_sub(b, a), _sub(c, a))
+            height = _dot(normal, _sub(a, point))
+            den = _dot(normal, direction)
+            if not den and not height:
+                break
+            if height * den <= 0:
+                continue
+            sides = [_dot(direction, _cross(_sub(x, point), _sub(y, point)))
+                     for x, y in ((a, b), (b, c), (c, a))]
+            if min(sides) < 0 < max(sides):
+                continue
+            if 0 in sides:
+                break
+            crossings += 1
+        else:
+            return crossings % 2 == 1
+    raise ValueError("genus: ambiguous shell nesting")
+
+
+def _exterior_genus(mesh, deadline):
+    """One solid, possibly with sealed cavities. _mesh already paired oriented edges."""
+    budget = max(deadline - time.monotonic(), 0)
+
+    def check_time():
+        if time.monotonic() > deadline:
+            raise subprocess.TimeoutExpired("genus measurement", budget)
+
+    check_time()
+    if not mesh:
+        raise ValueError("genus requires a nonempty solid")
+    indices = {}
+    faces = [tuple(indices.setdefault(p, len(indices)) for p in triangle) for triangle in mesh]
+    vertices = _integer_vertices(indices, check_time)
+    report = _triangle_report(vertices, faces, {}, check_time)
+    if not report["passed"]:
+        raise ValueError(f"genus: {report['defect']} at faces {report['faceIndices']}")
+
+    # Oppositely paired edges alone permit two shells touching at a vertex.
+    # The link of every vertex must consist of exactly one oriented cycle.
+    links = [{} for _ in vertices]
+    for a, b, c in faces:
+        links[a][b], links[b][c], links[c][a] = c, a, b
+    for link in links:
+        start = current = next(iter(link))
+        for n in range(1, len(link) + 1):
+            current = link[current]
+            if current == start:
+                break
+        if n != len(link) or current != start:
+            raise ValueError("genus: nonmanifold vertex")
+
+    labels = [None] * len(vertices)
+    shells = []
+    for index in range(len(vertices)):
+        if labels[index] is not None:
+            continue
+        check_time()
+        labels[index] = len(shells)
+        stack = [index]
+        while stack:
+            for neighbor in links[stack.pop()]:
+                if labels[neighbor] is None:
+                    labels[neighbor] = len(shells)
+                    stack.append(neighbor)
+        shells.append([])
+    for a, b, c in faces:
+        shells[labels[a]].append((vertices[a], vertices[b], vertices[c]))
+
+    exterior = []
+    cavities = []
+    for shell in shells:
+        signed = sum(_dot(a, _cross(b, c)) for a, b, c in shell)
+        if not signed:
+            raise ValueError("genus: shell with zero signed volume")
+        (exterior if signed > 0 else cavities).append(shell)
+    if len(exterior) != 1:
+        raise ValueError("genus requires one solid with an outward oriented exterior")
+    outer, = exterior
+    # After the global intersection check, one point suffices per connected
+    # shell. Reject reversed free-standing components and nested cavities.
+    for cavity in cavities:
+        point = cavity[0][0]
+        if not _inside_shell(point, outer, check_time) or any(
+                _inside_shell(point, other, check_time) for other in cavities if other is not cavity):
+            raise ValueError("genus: inconsistent orientation or nesting")
+
+    v = len({p for tri in outer for p in tri})
+    f = len(outer)
+    e = 3 * f // 2
+    chi = v - e + f
+    if f % 2 or chi % 2 or chi > 2:
+        raise ValueError("genus: invalid Euler characteristic")
+    return dict(genus=(2 - chi) // 2, euler=chi, cavities=len(cavities),
+                vertices=v, edges=e, faces=f)
 
 
 def _probe_box(source, target, check, settings):
@@ -708,8 +821,9 @@ def observe(source, query, *, libraries=(), definitions=(), timeout=60, preset=N
                 elif not points:
                     raise ValueError("Marked Nef volume without bounded vertices")
         box_index = 0
+        topology = None
         def measure(check):
-            nonlocal mesh, box_index
+            nonlocal mesh, box_index, topology
             kind = check["kind"]
             if kind == "all":
                 children = [measure(item) for item in check["checks"]]
@@ -729,12 +843,16 @@ def observe(source, query, *, libraries=(), definitions=(), timeout=60, preset=N
                     for expected, measured in ((check["min"], low), (check["max"], high))
                     for target, actual in zip(expected, measured))
                 return {"kind": kind, "passed": passed, "min": low, "max": high}
-            if kind == "volume":
+            if kind in ("volume", "genus"):
                 if points and mesh is None:
                     wrapper = work / "measure-volume.scad"
                     wrapper.write_text('import("shape.nef3");\n')
                     _render(wrapper, mesh_path, fmt="binstl", **settings)
                     mesh = _mesh(mesh_path)
+                if kind == "genus":
+                    if topology is None:
+                        topology = _exterior_genus(mesh if points else None, settings["deadline"])
+                    return {**check, **topology, "passed": topology["genus"] == check["value"]}
                 value = _volume(mesh) if points else 0
                 return {"kind": kind, "passed": check["min"] <= value <= check["max"], "volume": value}
             interior = False

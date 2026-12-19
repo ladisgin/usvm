@@ -9,10 +9,38 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "main/python"))
-from geometry_kernel import _ascii_triangles, _mesh, _polyhedron_simple, observe, validate_query
+from geometry_kernel import _ascii_triangles, _exterior_genus, _mesh, _polyhedron_simple, observe, validate_query
 
 
 class GeometryQueryTests(unittest.TestCase):
+    @staticmethod
+    def tetra(x, y, z, size, *, invert=False):
+        a, b = (x, y, z), (x + size, y, z)
+        c, d = (x, y + size, z), (x, y, z + size)
+        triangles = [(a, c, b), (a, b, d), (b, c, d), (c, a, d)]
+        return [t[::-1] for t in triangles] if invert else triangles
+
+    def test_genus_ignores_disjoint_cavities_and_rejects_invalid_nesting(self):
+        outer = self.tetra(0, 0, 0, 20)
+        inner = self.tetra(1, 1, 1, 4, invert=True)
+        second = self.tetra(8, 1, 1, 1, invert=True)
+        result = _exterior_genus(second + outer + inner, math.inf)
+        self.assertEqual(dict(genus=0, euler=2, vertices=4, edges=6, faces=4, cavities=2), result)
+        for shell in (self.tetra(25, 1, 1, 1, invert=True), self.tetra(2, 2, 2, .5, invert=True)):
+            with self.assertRaisesRegex(ValueError, "nesting"):
+                _exterior_genus(outer + inner + shell, math.inf)
+        with self.assertRaisesRegex(ValueError, "orientation|outward"):
+            _exterior_genus(inner, math.inf)
+
+    def test_genus_rejects_intersections_and_disconnected_vertex_links(self):
+        first = self.tetra(0, 0, 0, 3)
+        with self.assertRaisesRegex(ValueError, "intersection"):
+            _exterior_genus(first + self.tetra(1, 1, 0.5, 2), math.inf)
+        with self.assertRaisesRegex(ValueError, "nonmanifold vertex"):
+            _exterior_genus(first + self.tetra(0, 0, 0, -3, invert=True), math.inf)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            _exterior_genus(first, 0)
+
     def test_binary_stl_reports_first_collapsed_triangle_in_file_order(self):
         a, b, c, d = (0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)
         tetrahedron = [(a, b, c), (a, d, b), (a, c, d), (b, d, c)]

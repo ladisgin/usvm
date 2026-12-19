@@ -3,13 +3,19 @@ package org.usvm.openscad
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 
-internal data class IdealSpatialContract(val kind: String, val probe: IntervalGeometryCheck.Probe?)
+internal data class IdealSpatialContract(val kind: String, val probe: IntervalGeometryCheck.Probe?, val genus: Int? = null)
 
 internal fun readIdealCsgContract(value: JsonElement): IdealSpatialContract {
-    val error = "idealCsgContract requires a single 3D box or emptiness check"
+    val error = "idealCsgContract requires a single 3D box, genus or emptiness check"
     require(value.isJsonObject) { error }
     val obj = value.asJsonObject
     val kind = obj["kind"]?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+    if (kind == "genus") {
+        require(obj.keySet() == setOf("kind", "value")) { error }
+        val expected = obj["value"].takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }
+            ?.asString?.toIntOrNull()?.takeIf { it >= 0 }
+        return IdealSpatialContract(kind, null, requireNotNull(expected) { "genus requires a nonnegative integer" })
+    }
     if (kind == "empty" || kind == "nonempty") {
         require(obj.keySet() == setOf("kind", "dimension") && obj["dimension"].let {
             it.isJsonPrimitive && it.asJsonPrimitive.isNumber && it.asString == "3"
@@ -36,7 +42,12 @@ internal fun idealSpatialObservation(
     }
     val result = JsonObject()
     val probe = contract.probe
-    val passed = if (probe != null) {
+    val passed = if (contract.genus != null) {
+        idealPlateGenus(roots, maxNodes)?.let {
+            result.addProperty("genus", it)
+            it == contract.genus
+        }
+    } else if (probe != null) {
         fun relationAt(box: GeometryBox) = unionRelations(roots.map { classify(it, box) })
         when (val relation = relationAt(probe.box)) {
             BoxRelation.UNKNOWN -> if (probe.partialOverlap &&
