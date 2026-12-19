@@ -494,6 +494,13 @@ Pass `--geometry @property.json` for a compound check. The result describes Open
 
 For example, `{"kind":"intersects_box","min":[-1,-1,-0.5],"max":[1,1,8]}` requires material somewhere along a 2 by 2 column. Failure shows a clear column through the specified height. A pass alone cannot establish minimum thickness or watertightness.
 
+For CGAL box checks, the native kernel renders the model and validates each
+probe for a nonempty solid. It can skip the Boolean if their Nef vertex bounds are
+strictly separated along an axis after expanding both rounded intervals by
+one binary64 step at each end. The intersection then has no interior and
+subtracting the model leaves the entire probe. Touching or overlapping
+bounds still require the native operation.
+
 For 3D `empty` and `nonempty` checks, a marked bounded CGAL Nef volume
 establishes nonempty interior even when the boundary is nonmanifold.
 For example, two cubes sharing only one edge have material. The same

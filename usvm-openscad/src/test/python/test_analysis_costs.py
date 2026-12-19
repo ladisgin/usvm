@@ -70,11 +70,16 @@ class AnalysisCostsTest(unittest.TestCase):
             self.assertFalse(geometry_kernel.observe(self.main, query)["passed"])
             self.main.write_text("union(){cube(0.5);cube(0.5);}")
             self.assertTrue(geometry_kernel.observe(self.main, query)["passed"])
-            self.assertEqual(5, render.call_count)  # two bodies, two intersections, one box
+            def counts():
+                return tuple(sum(c.args[0].match(pattern) for c in render.call_args_list)
+                             for pattern in ("main.scad", "box-*.scad", "probe-*.scad"))
+
+            # Reuse the same probe, but only the first body needs an intersection.
+            self.assertEqual((2, 1, 1), counts())
             geometry_kernel.observe(self.main, dict(query, max=[3,3,3]))
             os.environ["USVM_OPENSCAD_PROFILE_ID"] = "second"
             geometry_kernel.observe(self.main, query)
-            self.assertEqual(11, render.call_count)
+            self.assertEqual((4, 3, 1), counts())
 
     @unittest.skipUnless(os.name == "posix", "Unix launcher")
     def test_unavailable_python_reports_a_configuration_error(self):

@@ -728,6 +728,15 @@ def _probe_box(source, target, check, settings):
         Path(tmp.name).replace(cached)
 
 
+def _separated(bounds, check):
+    """Prove strict separation despite binary64 rounding of homogeneous Nef vertices."""
+    # _probe_box has checked the rounded extrema against the query. Expand
+    # both intervals outwards. Contact and near contact still go through CGAL.
+    return any(math.nextafter(hi, math.inf) < math.nextafter(a, -math.inf)
+               or math.nextafter(b, math.inf) < math.nextafter(lo, -math.inf)
+               for (lo, hi), a, b in zip(bounds, check["min"], check["max"]))
+
+
 def observe(source, query, *, libraries=(), definitions=(), timeout=60, preset=None):
     q = validate_query(query)
     backend = os.environ.get("USVM_OPENSCAD_BACKEND", "CGAL")
@@ -822,8 +831,9 @@ def observe(source, query, *, libraries=(), definitions=(), timeout=60, preset=N
                     raise ValueError("Marked Nef volume without bounded vertices")
         box_index = 0
         topology = None
+        nef_bounds = None
         def measure(check):
-            nonlocal mesh, box_index, topology
+            nonlocal mesh, box_index, topology, nef_bounds
             kind = check["kind"]
             if kind == "all":
                 children = [measure(item) for item in check["checks"]]
@@ -879,14 +889,21 @@ def observe(source, query, *, libraries=(), definitions=(), timeout=60, preset=N
                 box_source.write_text('module unit(){union(){cube();cube();}}\n'
                                       f'intersection(){{{forward}{backward}}}\n')
                 _probe_box(box_source, box_nef, check, settings)
-                box = f'import("{box_nef.name}");'
-                solid = f'import("{native.name}");'
-                expr = f"difference(){{{box}{solid}}}" if kind == "contains_box" else f"intersection(){{{solid}{box}}}"
-                wrapper.write_text(expr + "\n")
-                status = _render(wrapper, output, nef=True, **settings)
-                if status == "polyset":
-                    raise ValueError("Box Boolean produced no Nef complex")
-                interior = status != "empty" and _nef(output)[0]
+                if nef_bounds is None:
+                    nef_bounds = tuple((min(col), max(col)) for col in zip(*points))
+                if _separated(nef_bounds, check):
+                    # The intersection is empty. Subtracting the body leaves
+                    # the entire validated, positive-volume box unchanged.
+                    interior = kind == "contains_box"
+                else:
+                    box = f'import("{box_nef.name}");'
+                    solid = f'import("{native.name}");'
+                    expr = f"difference(){{{box}{solid}}}" if kind == "contains_box" else f"intersection(){{{solid}{box}}}"
+                    wrapper.write_text(expr + "\n")
+                    status = _render(wrapper, output, nef=True, **settings)
+                    if status == "polyset":
+                        raise ValueError("Box Boolean produced no Nef complex")
+                    interior = status != "empty" and _nef(output)[0]
             elif kind == "contains_box":
                 interior = True
             if kind == "intersects_box":
