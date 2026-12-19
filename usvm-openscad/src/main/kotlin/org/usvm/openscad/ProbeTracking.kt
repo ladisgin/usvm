@@ -9,10 +9,11 @@ import com.google.gson.JsonObject
 internal class ProbeTracking(val axis: Int, private val parameter: String, val choices: JsonArray) {
     private val frames = arrayOfNulls<JsonObject>(choices.size())
     private val keys = linkedMapOf<List<*>, Int>()
+    private val paths = ProbePathBudget()
 
     fun record(index: Int, value: Any?, geometry: GeometryExecution) {
         if (frames[index] != null) unsupportedGeometry("Overlapping tracking paths")
-        frames[index] = geometry.trackingFrame(value, keys).apply { add("value", choices[index]) }
+        frames[index] = geometry.trackingFrame(value, keys, paths).apply { add("value", choices[index]) }
     }
 
     private fun match(reference: JsonObject, index: Int, current: JsonArray): JsonObject {

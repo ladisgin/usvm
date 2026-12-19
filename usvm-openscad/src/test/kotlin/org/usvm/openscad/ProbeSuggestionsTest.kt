@@ -4,6 +4,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -17,7 +18,7 @@ class ProbeSuggestionsTest {
     private fun wrapper(name: String, arg: Any, child: BoundsNode) = node(name, null to arg, children = listOf(child))
 
     private fun cuts(vararg cutters: BoundsNode) =
-        probeSuggestions(listOf(node("difference", children = listOf(cube) + cutters)))
+        probeSuggestions(listOf(node("difference", children = listOf(cube) + cutters)), maxNodes = 100)
 
     private fun JsonObject.pair(index: Int) = getAsJsonArray("pairs")[index].asJsonObject
 
@@ -77,7 +78,7 @@ class ProbeSuggestionsTest {
         val nested = node("difference", children = listOf(cylinder, cube))
         val both = node("intersection", children = listOf(cube, cylinder))
         val root = node("difference", children = listOf(background, cube, nested, both))
-        val report = probeSuggestions(listOf(cube, node("union", children = listOf(root))))
+        val report = probeSuggestions(listOf(cube, node("union", children = listOf(root))), maxNodes = 100)
         assertEquals(0, report["skipped"].asInt)
         assertEquals(6, report.getAsJsonArray("pairs").size())
         assertEquals("cylinder", report.pair(0)["operator"].asString)
@@ -112,5 +113,80 @@ class ProbeSuggestionsTest {
         assertTrue(report["truncated"].asBoolean)
         assertEquals(16, report.getAsJsonArray("pairs").size())
         assertEquals("[0,8]", report.pair(15)["path"].toString())
+    }
+
+    private fun GeometryExecution.shape(name: String, children: List<Any> = emptyList(), vararg values: Any) =
+        node(listOf(name, values.map { null }, values.toList(), children, listOf(name)))
+
+    @Test
+    fun deepTransformChainAtExactBudgetKeepsPathAndLocalOrder() {
+        val depth = 4096
+        val geometry = GeometryExecution(depth + 4, 1)
+        val base = geometry.shape("cube")
+        var tool = geometry.shape("cylinder", emptyList(), 40, 16, 16)
+        repeat(depth) { tool = geometry.shape("translate", tool, listOf(1, 0, 0)) }
+        tool = geometry.shape("scale", tool, listOf(2, 1, 1))
+        val tree = geometry.shape("difference", base + tool)
+        for (report in listOf(geometry.suggestProbes(tree), geometry.trackingFrame(tree, mutableMapOf()))) {
+            val lower = report.pair(0)
+            assertEquals(depth + 3, report["maxDepth"].asInt)
+            assertEquals(depth + 4, report["visited"].asInt)
+            assertEquals(listOf(0, 1) + List(depth + 1) { 0 }, lower.getAsJsonArray("path").map { it.asInt })
+            checkBox(lower, "inner", "[8190,-1,1]", "[8194,1,3]")
+            checkBox(report.pair(1), "outer", "[8190,-1,41]", "[8194,1,43]")
+        }
+    }
+
+    @Test
+    fun hiddenAndTruncatedDuplicatesAreCountedEvenForSharedHandles() {
+        val geometry = GeometryExecution(15, 1)
+        val tool = geometry.shape("cylinder")
+        val background = geometry.shape("background", tool)
+        val hidden = geometry.shape("hull", tool)
+        val children = background + geometry.shape("cube") + List(9) { tool.single() } + hidden
+        val tree = geometry.shape("difference", children)
+        val report = geometry.trackingFrame(tree, mutableMapOf())
+        assertTrue(report["truncated"].asBoolean)
+        assertEquals(1, report["skipped"].asInt)
+        assertEquals(11, report.pair(0)["occurrences"].asInt)
+        assertEquals("[0,9]", report.pair(15)["path"].toString())
+        for (overflow in listOf(tree + tool, geometry.shape("difference", children + background))) {
+            for (track in listOf(false, true)) {
+                val failure = assertFailsWith<DiagramBudgetExceeded> {
+                    if (track) geometry.trackingFrame(overflow, mutableMapOf()) else geometry.suggestProbes(overflow)
+                }
+                assertEquals("Probe traversal exceeds 15 CSG occurrences", failure.message)
+            }
+        }
+    }
+
+    @Test
+    fun reportSizeBudgetCoversRepeatedPathsAcrossFrames() {
+        val geometry = GeometryExecution(5000, 1)
+        var tree = geometry.shape("difference", geometry.shape("cube") + geometry.shape("cylinder"))
+        repeat(4094) { tree = geometry.shape("union", tree) }
+        val budget = ProbePathBudget()
+        repeat(4) { geometry.trackingFrame(tree, mutableMapOf(), budget) }
+        val failure = assertFailsWith<DiagramBudgetExceeded> {
+            geometry.trackingFrame(tree, mutableMapOf(), budget)
+        }
+        assertEquals("Probe report exceeds 32768 path indices", failure.message)
+    }
+
+    @Test
+    fun checkOccurrenceLimitBeforeReportingMissingKeys() {
+        val roots = listOf(node("union", children = listOf(cube, cube)), cube)
+        assertFailsWith<DiagramBudgetExceeded> { probeSuggestions(roots, 3, mutableMapOf()) }
+        assertFailsWith<UnsupportedOperationException> { probeSuggestions(roots, 4, mutableMapOf()) }
+    }
+
+    @Test
+    fun deepTransformsOverManyCuttersHaveASeparateWorkLimit() {
+        val geometry = GeometryExecution(522, 1)
+        val tool = geometry.shape("cylinder").single()
+        var tree = geometry.shape("difference", geometry.shape("cube") + List(260) { tool })
+        repeat(260) { tree = geometry.shape("translate", tree, listOf(1, 0, 0)) }
+        val failure = assertFailsWith<DiagramBudgetExceeded> { geometry.suggestProbes(tree) }
+        assertEquals("Probe transformation work exceeds 66816 steps", failure.message)
     }
 }

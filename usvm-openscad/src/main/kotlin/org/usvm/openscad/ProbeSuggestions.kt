@@ -116,7 +116,7 @@ private fun BoundsNode.cutter(): Cutter {
 
 private data class ProbeBox(val min: Position, val max: Position)
 private data class ProbePair(
-    val operator: String, val path: List<Int>, val cap: String, val inner: ProbeBox, val outer: ProbeBox,
+    val operator: String, val path: List<Int> = emptyList(), val cap: String, val inner: ProbeBox, val outer: ProbeBox,
     val key: Int? = null, val occurrences: Int? = null, val faces: List<ProbeBox>? = null,
 )
 
@@ -129,7 +129,7 @@ private fun Cutter.faces(world: Transform) = listOf(lower, upper).map { end ->
     ProbeBox(List(3) { minOf(a[it], b[it]) }, List(3) { maxOf(a[it], b[it]) })
 }
 
-private fun Cutter.pair(operator: String, path: List<Int>, top: Boolean, world: Transform): ProbePair {
+private fun Cutter.pair(operator: String, top: Boolean, world: Transform): ProbePair {
     fun box(z: Double): ProbeBox {
         // The two opposite corners remain opposite even through reflections.
         val a = world(listOf(x - half, y - half, z - half))
@@ -144,66 +144,128 @@ private fun Cutter.pair(operator: String, path: List<Int>, top: Boolean, world: 
     val inner = box(cap + offset)
     val outer = box(cap - offset)
     if (inner.min.indices.none { inner.max[it] < outer.min[it] || outer.max[it] < inner.min[it] }) invalid()
-    return ProbePair(operator, path, if (top) "upper" else "lower", inner, outer)
+    return ProbePair(operator, cap = if (top) "upper" else "lower", inner = inner, outer = outer)
+}
+
+private fun BoundsNode.isCutter() = operator == "cube" || operator == "cylinder"
+
+// Charge the full selected tree before filtering or truncating the output. Even
+// a background or unsupported subtree can make a visible cutter key ambiguous.
+private class Census(val counts: Map<List<*>, Int>, val depth: Int, val visits: Int)
+
+private fun countOccurrences(roots: List<BoundsNode>, maxNodes: Int, track: Boolean): Census {
+    val counts = mutableMapOf<List<*>, Int>()
+    val pending = ArrayDeque<Pair<BoundsNode, Int>>()
+    var remaining = maxNodes
+    var deepest = 0
+    var missingKey = false
+    fun enqueue(children: List<BoundsNode>, depth: Int) {
+        if (children.size > remaining) throw DiagramBudgetExceeded("Probe traversal exceeds $maxNodes CSG occurrences")
+        remaining -= children.size
+        for (child in children) pending.addLast(child to depth)
+    }
+    enqueue(roots, 1)
+    while (pending.isNotEmpty()) {
+        val (node, depth) = pending.removeLast()
+        deepest = maxOf(deepest, depth)
+        if (track && node.isCutter()) {
+            val key = node.probeKey
+            if (key == null) missingKey = true else counts[key] = (counts[key] ?: 0) + 1
+        }
+        enqueue(node.children, depth + 1)
+    }
+    if (missingKey) unsupportedGeometry("Missing cutter identity")
+    return Census(counts, deepest, maxNodes - remaining)
+}
+
+// Gson expands even shared paths for every end in every frame. Allow one
+// full-depth cutter or all previously supported paths, whichever is larger.
+internal class ProbePathBudget {
+    private var indices = 0L
+    fun charge(depth: Int, maxNodes: Int) {
+        val limit = maxOf(128L * maxPairs * 16, 2L * maxNodes)
+        indices += 2L * depth
+        if (indices > limit) throw DiagramBudgetExceeded("Probe report exceeds $limit path indices")
+    }
+}
+
+private class ProbeFrame(
+    val children: List<BoundsNode>, val negative: Boolean = false,
+    val difference: Boolean = false, val local: Transform = identity,
+) {
+    var next = 0
+    var first = true
 }
 
 /** Propose fixed boxes from one evaluated CSG, without asserting that either contains material.
  * The caller must check the hypothesis on the original model. Paths use unfiltered child indices. */
-internal fun probeSuggestions(roots: List<BoundsNode>, keys: MutableMap<List<*>, Int>? = null): JsonObject {
+internal fun probeSuggestions(
+    roots: List<BoundsNode>, maxNodes: Int, keys: MutableMap<List<*>, Int>? = null,
+    paths: ProbePathBudget = ProbePathBudget(),
+): JsonObject {
+    val census = countOccurrences(roots, maxNodes, keys != null)
     val pairs = mutableListOf<ProbePair>()
-    // Count before filtering, including occurrences beyond the output limit
-    // and under unsupported transforms. An unseen duplicate cannot be unique.
-    val counts = mutableMapOf<List<*>, Int>()
-    fun count(node: BoundsNode) {
-        if (node.operator == "cube" || node.operator == "cylinder") {
-            val key = node.probeKey ?: unsupportedGeometry("Missing cutter identity")
-            counts[key] = (counts[key] ?: 0) + 1
-        }
-        node.children.forEach(::count)
-    }
-    if (keys != null) roots.forEach(::count)
+    val stack = mutableListOf(ProbeFrame(roots))
+    val transforms = mutableListOf<Transform>()
+    // Evaluate from cutter to root. Composing the mappings in advance changes binary64 rounding.
+    val world: Transform = { p -> transforms.foldRight(p) { transform, point -> transform(point) } }
+    // Retain the previous worst-case work per tree without limiting any individual chain.
+    val transformBudget = 128L * maxNodes
+    var remaining = transformBudget
     var skipped = 0
     var truncated = false
-    fun visit(node: BoundsNode, path: List<Int>, negative: Boolean, world: Transform) {
-        if (node.operator == "background") return
+    while (stack.isNotEmpty()) {
+        val frame = stack.last()
+        if (frame.next == frame.children.size) {
+            if (frame.local !== identity) transforms.removeLast()
+            stack.removeLast()
+            continue
+        }
+        val node = frame.children[frame.next++]
+        if (node.operator == "background") continue
+        val negative = frame.negative xor (frame.difference && !frame.first)
+        frame.first = false
         try {
             if (node.labels.size != node.values.size || node.labels.any { it != null && it !is String }) invalid()
-            if (node.operator == "cube" || node.operator == "cylinder") {
+            if (node.isCutter()) {
                 val cutter = node.cutter()
-                if (negative) {
-                    // Keep the two ends together even if rounding collapses the second pair.
-                    val lower = cutter.pair(node.operator, path, false, world)
-                    val upper = cutter.pair(node.operator, path, true, world)
-                    if (pairs.size == maxPairs) truncated = true else if (keys == null) {
-                        pairs.add(lower)
-                        pairs.add(upper)
-                    } else {
-                        val site = requireNotNull(node.probeKey)
-                        val faces = cutter.faces(world)
-                        val id = keys.getOrPut(site) { keys.size }
-                        val count = counts.getValue(site)
-                        pairs.add(lower.copy(key = id, occurrences = count, faces = faces))
-                        pairs.add(upper.copy(key = id, occurrences = count, faces = faces))
-                    }
+                if (!negative) continue
+                remaining -= transforms.size
+                if (remaining < 0) throw DiagramBudgetExceeded("Probe transformation work exceeds $transformBudget steps")
+                // Keep the two ends together even if rounding collapses the second pair.
+                val lower = cutter.pair(node.operator, false, world)
+                val upper = cutter.pair(node.operator, true, world)
+                if (pairs.size == maxPairs) {
+                    truncated = true
+                    continue
                 }
-                return
+                // Snapshot only emitted paths, so deep or rejected cutters cannot cause quadratic copying.
+                val faces = if (keys == null) null else cutter.faces(world)
+                paths.charge(stack.size, maxNodes)
+                val path = stack.map { it.next - 1 }
+                if (keys == null) {
+                    pairs.add(lower.copy(path = path))
+                    pairs.add(upper.copy(path = path))
+                } else {
+                    val site = requireNotNull(node.probeKey)
+                    val id = keys.getOrPut(site) { keys.size }
+                    val count = census.counts.getValue(site)
+                    pairs.add(lower.copy(path = path, key = id, occurrences = count, faces = faces))
+                    pairs.add(upper.copy(path = path, key = id, occurrences = count, faces = faces))
+                }
+                continue
             }
             val local = node.transform()
-            val childWorld: Transform = if (local === identity) world else { point -> world(local(point)) }
-            var first = true
-            for ((index, child) in node.children.withIndex()) {
-                if (child.operator == "background") continue
-                val subtract = node.operator == "difference" && !first
-                visit(child, path + index, negative xor subtract, childWorld)
-                first = false
-            }
+            if (local !== identity) transforms.add(local)
+            stack.add(ProbeFrame(node.children, negative, node.operator == "difference", local))
         } catch (_: UnsupportedOperationException) {
             skipped++
         }
     }
-    for ((index, root) in roots.withIndex()) visit(root, listOf(index), false, identity)
     return JsonObject().apply {
         add("pairs", Gson().toJsonTree(pairs))
+        addProperty("maxDepth", census.depth)
+        addProperty("visited", census.visits)
         addProperty("skipped", skipped)
         addProperty("truncated", truncated)
     }

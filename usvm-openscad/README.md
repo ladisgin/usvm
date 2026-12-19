@@ -386,6 +386,20 @@ subtrees, including unsupported transforms, once each. `truncated` means
 more than 16 pairs were available. A moved part can invalidate a fixed
 probe even if its shape is unchanged.
 
+Both `--suggest-probes` and `--track-probes` traverse the selected CSG
+iteratively. Each configuration allows up to `--max-nodes` node occurrences,
+including repeated uses of shared subtrees, background geometry and skipped
+branches. There is no separate depth limit on this traversal. For each
+valid negative cutter, the machine applies the transforms from the cutter
+out to the root in order. The sum of these chain lengths, including cutters
+beyond the output limit, may reach 128 times `--max-nodes`. This bounds
+the cost of long chains shared by many cutters. A diagnostic distinguishes
+excess occurrences from excess transformation work. Each frame reports
+`visited` occurrences and `maxDepth` before filtering, with roots at depth
+one. To bound JSON size across frames, the sum of all reported path lengths
+may reach the larger of 32,768 and twice `--max-nodes`. The source evaluator's
+`--max-call-depth` remains independent.
+
 ### Tracking probes when one parameter varies
 
 ```sh

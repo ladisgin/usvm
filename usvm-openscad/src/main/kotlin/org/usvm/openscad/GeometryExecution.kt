@@ -338,15 +338,23 @@ internal class GeometryExecution(
         return shapes.map { tree(it, 1) }
     }
 
-    fun suggestProbes(value: Any?): JsonObject {
-        var visits = 0
-        return probeSuggestions(boundsTrees(selectedRoots(value)) { ++visits })
+    // Expose one level at a time. Probe traversal budgets every occurrence before
+    // expanding it, even if the same interned handle occurs under multiple parents.
+    private inner class ProbeChildren(private val shapes: List<Shape>) : AbstractList<BoundsNode>() {
+        override val size get() = shapes.size
+
+        override fun get(index: Int): BoundsNode {
+            val node = nodes[shapes[index].handle]
+            return BoundsNode(node.operator, node.labels, node.values, ProbeChildren(node.children), node.probeKey)
+        }
     }
 
-    fun trackingFrame(value: Any?, keys: MutableMap<List<*>, Int>): JsonObject {
-        var visits = 0
-        return probeSuggestions(boundsTrees(selectedRoots(value)) { ++visits }, keys)
-    }
+    fun suggestProbes(value: Any?): JsonObject =
+        probeSuggestions(ProbeChildren(selectedRoots(value)), maxNodes)
+
+    fun trackingFrame(
+        value: Any?, keys: MutableMap<List<*>, Int>, paths: ProbePathBudget = ProbePathBudget(),
+    ): JsonObject = probeSuggestions(ProbeChildren(selectedRoots(value)), maxNodes, keys, paths)
 
     fun idealSpatial(value: Any?, contract: IdealSpatialContract): JsonObject {
         boxChecks++
