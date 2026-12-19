@@ -133,6 +133,70 @@ class ProbeSuggestionsTest {
         assertEquals("cylinder", report.pair(0)["operator"].asString)
     }
 
+    private fun radial(vararg cutters: BoundsNode) =
+        probeSuggestions(listOf(node("difference", children = listOf(cube) + cutters)), 100, radial = true)
+
+    @Test
+    fun radialBoxesUseLocalDirectionsAndMidHeight() {
+        val tool = node("cylinder", "r" to 16, "h" to 40, "\$fn" to 10)
+        val report = radial(cube, node("cylinder", "r1" to 3, "r2" to 2), tool)
+        assertEquals(listOf("x-", "x+", "y-", "y+"), report.getAsJsonArray("pairs").map { it.asJsonObject["cap"].asString })
+        assertEquals("[0,3]", report.pair(0)["path"].toString())
+        checkBox(report.pair(0), "inner", "[-15,-1,19]", "[-13,1,21]")
+        checkBox(report.pair(1), "outer", "[17,-1,19]", "[19,1,21]")
+        checkBox(report.pair(2), "outer", "[-1,-19,19]", "[1,-17,21]")
+        checkBox(report.pair(3), "inner", "[-1,13,19]", "[1,15,21]")
+        val reflected = radial(wrapper("scale", listOf(-2, 1, 1), tool))
+        checkBox(reflected.pair(0), "inner", "[26,-1,19]", "[30,1,21]")
+    }
+
+    @Test
+    fun coarseOrUnknownFacetingMovesInnerBoxesCloserToAxis() {
+        for (fn in listOf(0, 3, 9, 10, 256, 257)) {
+            val tool = node("cylinder", "h" to 40, "center" to true, "d1" to 32, "d2" to 32, "\$fn" to fn)
+            val pair = radial(tool).pair(1)
+            val x = if (fn in 10..256) 14 else 6
+            checkBox(pair, "inner", "[${x-1},-1,-1]", "[${x+1},1,1]")
+            checkBox(pair, "outer", "[17,-1,-1]", "[19,1,1]")
+        }
+        for (r in listOf(1.0 / 2097152, 1.0 / 1048576)) {
+            val inner = radial(node("cylinder", "r" to r, "\$fn" to 32)).pair(1).getAsJsonObject("inner")
+            val left = inner.getAsJsonArray("min")[0].asDouble
+            assertEquals(if (r < 1.0 / 1048576) 5.0 else 13.0, left * 16 / r)
+        }
+    }
+
+    @Test
+    fun radialGroupsAreAtomicAndCountAllFourReportedPaths() {
+        val invalid = wrapper("translate", listOf(0, 1e30, 0), cylinder)
+        val exact = radial(invalid, *Array(4) { cylinder })
+        assertEquals(1, exact["skipped"].asInt)
+        assertFalse(exact["truncated"].asBoolean)
+        assertEquals(16, exact.getAsJsonArray("pairs").size())
+        assertTrue(radial(*Array(5) { cylinder })["truncated"].asBoolean)
+        val geometry = GeometryExecution(5000, 1, radialProbes = true)
+        var tree = geometry.shape("difference", geometry.shape("cube") + geometry.shape("cylinder"))
+        repeat(4094) { tree = geometry.shape("union", tree) }
+        val budget = ProbePathBudget()
+        repeat(2) { geometry.trackingFrame(tree, mutableMapOf(), budget) }
+        val failure = assertFailsWith<DiagramBudgetExceeded> {
+            geometry.trackingFrame(tree, mutableMapOf(), budget)
+        }
+        assertEquals("Probe report exceeds 32768 path indices", failure.message)
+    }
+
+    @Test
+    fun machineRejectsRadialModeWithoutProbeObservation() {
+        val program = JsonParser.parseString("""{"inputs":{},"goal":["lit",true],"radialProbes":true}""").asJsonObject
+        assertFailsWith<IllegalArgumentException> { validateMachineIr(program) }
+        program.addProperty("observation", "csg_complexity")
+        assertFailsWith<IllegalArgumentException> { validateMachineIr(program) }
+        program.addProperty("observation", "suggest_probes")
+        validateMachineIr(program)
+        program.addProperty("radialProbes", "true")
+        assertFailsWith<IllegalArgumentException> { validateMachineIr(program) }
+    }
+
     @Test
     fun truncationRequiresAnActualOmittedPair() {
         assertFalse(cuts(*Array(8) { cube })["truncated"].asBoolean)

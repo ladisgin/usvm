@@ -2756,7 +2756,7 @@ class SourceCompiler(Compiler):
 
 def compile_source(source, domains, *, libraries=(), function=None, module=None, contract=None, geometry=None,
                    observe_echo=False, inspect_faces=False, inspect_complexity=False, suggest_probes=False,
-                   track_probes=False, ideal_z=False, ideal_csg=False,
+                   track_probes=False, radial_probes=False, ideal_z=False, ideal_csg=False,
                    diagnose_use_errors=False, check_primitive_arguments=False, check_operands=None,
                    snapshot=None, preset_keys=()):
     """Build a machine query from an OpenSCAD model or named library entry point."""
@@ -2769,6 +2769,8 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
     if len(observations) + sum((geometry is not None, check_primitive_arguments, check_operands is not None)) > 1:
         raise ValueError("Select one geometry observation or property")
     observation = observations[0] if observations else None
+    if radial_probes and observation not in ("suggest_probes", "track_probes"):
+        raise ValueError("Radial probes require a probe observation")
     if ideal_z and geometry is None:
         raise ValueError("Ideal Z coverage requires a bounds contract")
     if ideal_csg and (geometry is None or ideal_z):
@@ -2795,6 +2797,8 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
                                      check_primitive_arguments, check_operands)
             if project.invalid_strings:
                 _lower_invalid_strings(program)
+            if radial_probes:
+                program["radialProbes"] = True
             return program
         finally:
             project.finish_validation()

@@ -49,6 +49,37 @@ if ($preview) cube(1); else part(depth);
         self.assertEqual("no_violation", self.cli(0, "--inputs", "{}", "--geometry-engine", "native",
                                                   "--geometry", json.dumps(prop))["status"])
 
+    def test_radial_probes_distinguish_through_hole_walls_from_open_ends(self):
+        self.file.write_text("""
+            difference() {
+                cube([20,20,10], center=true);
+                for (i=[-1,1]) translate([4*i,0,0])
+                    cylinder(h=16,r=2,center=true,$fn=i<0 ? 3 : 32);
+            }
+        """)
+        result = self.cli(0, "--suggest-probes", "--radial-probes", "--inputs", "{}")
+        self.assertIs(result["radialProbes"], True)
+        self.assertEqual(0, result["analysis"]["metrics"]["geometryEvaluations"])
+        pairs = result["analysis"]["probeSuggestions"]["pairs"]
+        self.assertEqual(["x-", "x+", "y-", "y+"] * 2, [p["cap"] for p in pairs])
+        checks = []
+        for pair in pairs:
+            checks += [{"kind": "disjoint_box", **pair["inner"]}, {"kind": "intersects_box", **pair["outer"]}]
+        axial = self.cli(0, "--suggest-probes", "--inputs", "{}")
+        self.assertNotIn("radialProbes", axial)
+        ends = axial["analysis"]["probeSuggestions"]["pairs"]
+        self.assertEqual(["lower", "upper"] * 2, [p["cap"] for p in ends])
+        checks.extend({"kind": "disjoint_box", **p["outer"]} for p in ends)
+        prop = {"kind": "all", "checks": checks}
+        native = self.cli(0, "--inputs", "{}", "--geometry-engine", "native", "--geometry", json.dumps(prop))
+        self.assertEqual("no_violation", native["status"])
+
+    def test_radial_probes_require_probe_observation(self):
+        for other in ([], ["--csg-complexity"], ["--geometry", '{"kind":"nonempty","dimension":3}']):
+            rejected = self.cli(2, "--inputs", "{}", "--radial-probes", *other)
+            self.assertEqual("error", rejected["status"])
+            self.assertIn("--radial-probes requires", rejected["reason"])
+
     def test_fixed_cut_and_native_change(self):
         r = self.cli(0, "--suggest-probes", "--inputs", "{}")
         self.assertEqual("observed", r["status"])

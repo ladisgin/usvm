@@ -59,6 +59,32 @@ class ProbeTrackingTest(unittest.TestCase):
             self.assertEqual("matched", m["state"])
             self.assertTrue(m["probeChanged"] and m["cutterChanged"])
 
+    def test_radial_matches_keep_direction_and_nominal_faces(self):
+        result = self.cli(0, """
+            x=2;
+            difference() {
+                cube(40,center=true);
+                rotate([90,0,0]) cylinder(r1=x,r2=x==4 ? 3 : x,h=20,center=true,$fn=16);
+            }
+        """, {"x": [2, 3, 4]}, "--radial-probes")
+        self.assertIs(result["radialProbes"], True)
+        self.assertEqual(0, result["analysis"]["metrics"]["geometryEvaluations"])
+        report = result["analysis"]["probeTracking"]
+        first, second, tapered = report["frames"]
+        for frame in (first, second):
+            x = frame["value"]
+            self.assertEqual(["x-", "x+", "y-", "y+"], [pair["cap"] for pair in frame["pairs"]])
+            for pair in frame["pairs"]:
+                self.assertEqual([0, 1], [pair["key"], pair["occurrences"]])
+                self.assertEqual([-x,10,-x], pair["faces"][0]["min"])
+                self.assertEqual([x,-10,x], pair["faces"][1]["max"])
+        self.assertEqual([], tapered["pairs"])
+        self.assertEqual([-.125,-.125,1.625], first["pairs"][3]["inner"]["min"])
+        self.assertEqual([dict(reference=i, current=i, state="matched", cutterChanged=True, probeChanged=True)
+                          for i in range(4)], report["comparisons"][0]["matches"])
+        self.assertEqual([dict(reference=i, state="unobserved") for i in range(4)],
+                         report["comparisons"][1]["matches"])
+
     def test_distinguish_nominal_faces_from_probe_coordinates(self):
         report = self.track("""
             x=4; depth=5;

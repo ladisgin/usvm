@@ -213,6 +213,8 @@ def make_parser():
                        help="suggest box pairs at cutter ends in one finite configuration without rendering")
     query.add_argument("--track-probes", action="store_true",
                        help="match cutter ends across finite choices of one input without rendering")
+    analyze.add_argument("--radial-probes", action="store_true",
+                         help="with --suggest-probes or --track-probes, sample cylinder walls instead of cutter ends")
     query.add_argument("--geometry", metavar="JSON|@FILE", help="check a property of the final rendered geometry")
     analyze.add_argument("--geometry-engine", choices=("symbolic", "hybrid", "native", "ideal-csg-z", "ideal-csg"),
                          help="symbolic CSG (default), finite analytical checks with render fallback, native rendering, or ideal CSG coverage")
@@ -501,6 +503,10 @@ def execute(args, *, series=None, specs=None):
         if continuous or mode not in ("module", "model") or args.diagnose_use_errors:
             raise InputError("--check-primitive-arguments requires a finite model or module without --diagnose-use-errors")
         report["checkPrimitiveArguments"] = True
+    if args.radial_probes:
+        if not (args.suggest_probes or args.track_probes):
+            raise InputError("--radial-probes requires --suggest-probes or --track-probes")
+        report["radialProbes"] = True
     if args.track_probes:
         axes = [values for values in domains.values() if len(values) > 1]
         if (mode not in ("model", "module") or continuous or len(axes) != 1 or len(axes[0]) > 16
@@ -579,7 +585,8 @@ def execute(args, *, series=None, specs=None):
                        check_primitive_arguments=args.check_primitive_arguments, check_operands=args.check_operands,
                        observe_echo=args.observe_echo, inspect_faces=args.polyhedron_faces,
                        inspect_complexity=args.csg_complexity, suggest_probes=args.suggest_probes,
-                       track_probes=args.track_probes, ideal_z=ideal_z, ideal_csg=ideal_csg, **target)
+                       track_probes=args.track_probes, radial_probes=args.radial_probes,
+                       ideal_z=ideal_z, ideal_csg=ideal_csg, **target)
     if args.profile:
         program["nativeProfileId"] = args.profile["id"]
     if hybrid:

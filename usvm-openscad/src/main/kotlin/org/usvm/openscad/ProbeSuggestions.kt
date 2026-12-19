@@ -93,7 +93,9 @@ private fun BoundsNode.transform(): Transform {
 }
 
 private data class End(val z: Double, val dx: Double, val dy: Double)
-private data class Cutter(val x: Double, val y: Double, val lower: End, val upper: End, val half: Double)
+private data class Cutter(
+    val x: Double, val y: Double, val lower: End, val upper: End, val half: Double, val fn: Double = 0.0,
+)
 
 private fun BoundsNode.cutter(): Cutter {
     if (children.isNotEmpty()) invalid()
@@ -127,7 +129,7 @@ private fun BoundsNode.cutter(): Cutter {
     val a = minOf(r1, r2, h) / 16
     if (a <= 0.0) invalid()
     return Cutter(0.0, 0.0, End(if (centered) -h / 2 else 0.0, r1, r1),
-        End(if (centered) h / 2 else h, r2, r2), a)
+        End(if (centered) h / 2 else h, r2, r2), a, fn)
 }
 
 private data class ProbeBox(val min: Position, val max: Position)
@@ -145,22 +147,47 @@ private fun Cutter.faces(world: Transform) = listOf(lower, upper).map { end ->
     ProbeBox(List(3) { minOf(a[it], b[it]) }, List(3) { maxOf(a[it], b[it]) })
 }
 
-private fun Cutter.pair(operator: String, top: Boolean, world: Transform): ProbePair {
-    fun box(z: Double): ProbeBox {
-        // The two opposite corners remain opposite even through reflections.
-        val a = world(listOf(x - half, y - half, z - half))
-        val b = world(listOf(x + half, y + half, z + half))
-        val low = List(3) { minOf(a[it], b[it]) }
-        val high = List(3) { maxOf(a[it], b[it]) }
-        if (low.indices.any { low[it] >= high[it] || !(high[it] - low[it]).isFinite() }) invalid()
-        return ProbeBox(low, high)
-    }
-    val cap = if (top) upper.z else lower.z
-    val offset = if (top) -2 * half else 2 * half
-    val inner = box(cap + offset)
-    val outer = box(cap - offset)
+private fun Cutter.box(x: Double, y: Double, z: Double, world: Transform): ProbeBox {
+    // The two opposite corners remain opposite even through reflections.
+    val a = world(listOf(x - half, y - half, z - half))
+    val b = world(listOf(x + half, y + half, z + half))
+    val low = List(3) { minOf(a[it], b[it]) }
+    val high = List(3) { maxOf(a[it], b[it]) }
+    if (low.indices.any { low[it] >= high[it] || !(high[it] - low[it]).isFinite() }) invalid()
+    return ProbeBox(low, high)
+}
+
+private fun pair(operator: String, label: String, inner: ProbeBox, outer: ProbeBox): ProbePair {
     if (inner.min.indices.none { inner.max[it] < outer.min[it] || outer.max[it] < inner.min[it] }) invalid()
-    return ProbePair(operator, cap = if (top) "upper" else "lower", inner = inner, outer = outer)
+    return ProbePair(operator, cap = label, inner = inner, outer = outer)
+}
+
+private fun Cutter.endPairs(operator: String, world: Transform): List<ProbePair> {
+    fun at(z: Double) = box(x, y, z, world)
+    val offset = 2 * half
+    return listOf(
+        pair(operator, "lower", at(lower.z + offset), at(lower.z - offset)),
+        pair(operator, "upper", at(upper.z - offset), at(upper.z + offset)),
+    )
+}
+
+private fun Cutter.radialPairs(world: Transform): List<ProbePair> {
+    val z = (lower.z + upper.z) / 2
+    val radius = lower.dx
+    // In the nominal regular n-gon, the farthest inner corner has radius at
+    // most sqrt(226)/16 times r for n >= 10, or sqrt(50)/16 even for n = 3.
+    // Tiny radii can force three facets regardless of the requested count.
+    val fine = fn in 10.0..256.0 && radius >= 1.0 / 1048576
+    val inner = radius * (if (fine) 0.875 else 0.375)
+    val outer = radius * 1.125
+    fun atX(offset: Double) = box(offset, 0.0, z, world)
+    fun atY(offset: Double) = box(0.0, offset, z, world)
+    return listOf(
+        pair("cylinder", "x-", atX(-inner), atX(-outer)),
+        pair("cylinder", "x+", atX(inner), atX(outer)),
+        pair("cylinder", "y-", atY(-inner), atY(-outer)),
+        pair("cylinder", "y+", atY(inner), atY(outer)),
+    )
 }
 
 private fun BoundsNode.isCutter() = operator == "cube" || operator == "cylinder"
@@ -194,13 +221,13 @@ private fun countOccurrences(roots: List<BoundsNode>, maxNodes: Int, track: Bool
     return Census(counts, deepest, maxNodes - remaining)
 }
 
-// Gson expands even shared paths for every end in every frame. Allow one
-// full-depth cutter or all previously supported paths, whichever is larger.
+// Gson expands each path in every frame. The limit accommodates both ends of
+// one full-depth cutter. A group of four radial pairs consumes twice that space.
 internal class ProbePathBudget {
     private var indices = 0L
-    fun charge(depth: Int, maxNodes: Int) {
+    fun charge(depth: Int, maxNodes: Int, pairCount: Int) {
         val limit = maxOf(128L * maxPairs * 16, 2L * maxNodes)
-        indices += 2L * depth
+        indices += pairCount.toLong() * depth
         if (indices > limit) throw DiagramBudgetExceeded("Probe report exceeds $limit path indices")
     }
 }
@@ -217,7 +244,7 @@ private class ProbeFrame(
  * The caller must check the hypothesis on the original model. Paths use unfiltered child indices. */
 internal fun probeSuggestions(
     roots: List<BoundsNode>, maxNodes: Int, keys: MutableMap<List<*>, Int>? = null,
-    paths: ProbePathBudget = ProbePathBudget(),
+    paths: ProbePathBudget = ProbePathBudget(), radial: Boolean = false,
 ): JsonObject {
     val census = countOccurrences(roots, maxNodes, keys != null)
     val pairs = mutableListOf<ProbePair>()
@@ -246,28 +273,26 @@ internal fun probeSuggestions(
             if (node.isCutter()) {
                 val cutter = node.cutter()
                 if (!negative) continue
+                if (radial && (node.operator != "cylinder" || cutter.lower.dx != cutter.upper.dx)) continue
                 remaining -= transforms.size
                 if (remaining < 0) throw DiagramBudgetExceeded("Probe transformation work exceeds $transformBudget steps")
-                // Keep the two ends together even if rounding collapses the second pair.
-                val lower = cutter.pair(node.operator, false, world)
-                val upper = cutter.pair(node.operator, true, world)
+                // Emit a complete group or none, even when a later box collapses.
+                val group = if (radial) cutter.radialPairs(world) else cutter.endPairs(node.operator, world)
                 if (pairs.size == maxPairs) {
                     truncated = true
                     continue
                 }
                 // Snapshot only emitted paths, so deep or rejected cutters cannot cause quadratic copying.
                 val faces = if (keys == null) null else cutter.faces(world)
-                paths.charge(stack.size, maxNodes)
+                paths.charge(stack.size, maxNodes, group.size)
                 val path = stack.map { it.next - 1 }
                 if (keys == null) {
-                    pairs.add(lower.copy(path = path))
-                    pairs.add(upper.copy(path = path))
+                    group.mapTo(pairs) { it.copy(path = path) }
                 } else {
                     val site = requireNotNull(node.probeKey)
                     val id = keys.getOrPut(site) { keys.size }
                     val count = census.counts.getValue(site)
-                    pairs.add(lower.copy(path = path, key = id, occurrences = count, faces = faces))
-                    pairs.add(upper.copy(path = path, key = id, occurrences = count, faces = faces))
+                    group.mapTo(pairs) { it.copy(path = path, key = id, occurrences = count, faces = faces) }
                 }
                 continue
             }

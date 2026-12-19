@@ -140,6 +140,12 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
     }
     val pairs = if (program["pairAxes"]?.asBoolean == true && program["observeEcho"]?.asBoolean != true)
         AxisPairs(inputs) else null
+    program["radialProbes"]?.let {
+        require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "radialProbes: expected a Boolean" }
+        require(!it.asBoolean || name(program["observation"], "observation") in setOf("track_probes", "suggest_probes")) {
+            "radialProbes requires a probe observation"
+        }
+    }
     program["observation"]?.let {
         if (name(it, "observation") == "track_probes") {
             val varying = inputs.entrySet().map { it.value.asJsonArray }.filter { it.size() > 1 }.singleOrNull()

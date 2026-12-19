@@ -287,9 +287,10 @@ private class Executor(
     private val maxNodes = limit("maxNodes", 150_000)
     private val maxSteps = stepBudget ?: limit("maxSteps", 1_000_000)
     private val maxCallDepth = limit("maxCallDepth", 128)
+    private val radialProbes = program["radialProbes"]?.asBoolean == true
     private val geometry = sharedGeometry ?: GeometryExecution(
         maxNodes, limit("maxGeometryEvaluations", 512), readDxfAssets(program),
-        hybrid = program.has("hybridGeometry"),
+        hybrid = program.has("hybridGeometry"), radialProbes = radialProbes,
     )
     private val expressions = program.getAsJsonArray("expressions") ?: JsonArray()
     private val functions = program.getAsJsonObject("functions") ?: JsonObject()
@@ -458,14 +459,17 @@ private class Executor(
         if (tracking != null && outcome.status == "no_violation") {
             val observations = tracking.report()
                 ?: return report(Outcome("unsupported", "Incomplete probe tracking domain", null, null))
-            return report(Outcome("observed", "Tracked cutter ends on the finite domain", null, null)).apply {
+            val message = if (radialProbes) "Tracked cylinder walls on the finite domain"
+                else "Tracked cutter ends on the finite domain"
+            return report(Outcome("observed", message, null, null)).apply {
                 add("probeTracking", observations)
             }
         }
         if (observedGeometry != null && outcome.status == "no_violation") {
             val (field, message) = when (program["observation"].asString) {
                 "csg_complexity" -> "csgComplexity" to "Counted formal CSG products"
-                "suggest_probes" -> "probeSuggestions" to "Inspected cutter ends in the selected CSG tree"
+                "suggest_probes" -> "probeSuggestions" to if (radialProbes) "Inspected cylinder walls in the selected CSG tree"
+                    else "Inspected cutter ends in the selected CSG tree"
                 else -> "polyhedron" to "Inspected polyhedron arguments"
             }
             return report(Outcome("observed", message, null, null)).apply { add(field, observedGeometry) }

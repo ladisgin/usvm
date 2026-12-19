@@ -413,6 +413,28 @@ one. To bound JSON size across frames, the sum of all reported path lengths
 may reach the larger of 32,768 and twice `--max-nodes`. The source evaluator's
 `--max-call-depth` remains independent.
 
+### Sampling cylinder walls
+
+```sh
+usvm-openscad analyze part.scad --inputs '{}' --suggest-probes --radial-probes
+usvm-openscad analyze part.scad --inputs '{"diameter":[4,3,5]}' --track-probes --radial-probes
+```
+
+Use `--radial-probes` with either probe observation to sample the side of
+a straight cylindrical cutter. At a through hole both end probes can
+lie outside the part. The radial mode reports only negative cylinders
+with equal positive radii. Each contributes four pairs at mid-height
+in local `cap` order `x-`, `x+`, `y-`, `y+`. Tracking uses these directions
+as labels and retains the two nominal end rectangles in `faces`.
+The 16-pair output limit accommodates four such cylinders.
+
+For radius r and height h, each local box has half-side min(r,h)/16.
+The outer center lies at 9r/8. For integer `$fn` from 10 to 256 and
+r ≥ 2⁻²⁰ the inner center lies at 7r/8. Otherwise it lies at 3r/8
+to allow even triangular cross sections. Check both boxes against
+the final part before interpreting a change. A nearby slot can leave
+the outer probe empty. Four samples cannot certify a complete wall.
+
 ### Tracking probes when one parameter varies
 
 ```sh
@@ -443,7 +465,8 @@ rectangles of the two local ends in model coordinates.
 Keys record the expanded and physical call sites, including module calls
 and loop bindings with their evaluated values. Reordering a loop can change
 the CSG path while preserving its key. A match needs a unique occurrence
-on each side, the same operator and the same local end. `ambiguous` marks
+on each side, the same operator and the same local end or radial direction.
+`ambiguous` marks
 duplicates. `unobserved` means no corresponding proposal is visible, which
 can also result from skipping a subtree or reaching the output limit.
 Unsupported loop values can prevent tracking. On a match, `cutterChanged`
