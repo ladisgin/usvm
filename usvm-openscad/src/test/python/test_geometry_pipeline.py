@@ -521,6 +521,33 @@ translate([0,0,-0.001]) linear_extrude(height=4.002) {
         self.assertEqual(1, report["analysis"]["metrics"]["geometryFallbacks"])
         self.assertIs(report["replay"]["observation"]["intersection_has_interior"], False)
 
+    def test_moving_web_between_six_empty_face_strips(self):
+        self.model.write_text("""x=0.15; t=0.1;
+        difference() {
+            translate([x,-x,0]) cube(0.6,center=true);
+            translate([0,0,x+(3+t)/2]) cube([6,6,3],center=true);
+            translate([0,0,x-(3+t)/2]) cube([6,6,3],center=true);
+        }""")
+        probe = dict(kind="intersects_box", min=[-1]*3, max=[1]*3)
+        opts = ("--inputs", '{"x":[0.14,0.15,0.16],"t":[0.1]}', "--geometry-engine")
+        report = self.analyze(0, "no_violation", probe, *opts, "hybrid")
+        m = report["analysis"]["metrics"]
+        self.assertEqual((3, 0, 0), (m["analyticalDecisions"], m["geometryFallbacks"], m["geometryEvaluations"]))
+        strips = []
+        for axis in range(3):
+            for lo, hi in ((-.875, -.5), (.5, .875)):
+                strip = dict(kind="disjoint_box", min=[-1]*3, max=[1]*3)
+                strip["min"][axis], strip["max"][axis] = lo, hi
+                strips.append(strip)
+        native = self.analyze(0, "no_violation", dict(kind="all", checks=[probe, *strips]), *opts, "native")
+        self.assertEqual(3, native["metrics"]["configurationsChecked"])
+        for t in (0, -0.04):
+            with self.subTest(thickness=t):
+                inputs = json.dumps(dict(x=[.15], t=[t]))
+                report = self.analyze(1, "confirmed", probe, "--inputs", inputs, "--geometry-engine", "hybrid")
+                self.assertEqual(1, report["analysis"]["metrics"]["geometryFallbacks"])
+                self.assertIs(report["replay"]["observation"]["intersection_has_interior"], False)
+
     def test_interval_intersection_uses_interior_not_exterior_strip(self):
         self.model.write_text("x=0; translate([x,0,0]) cube(2);")
         probe = dict(kind="intersects_box", min=[-1, .25, .25], max=[1, 1.75, 1.75])

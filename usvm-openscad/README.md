@@ -526,8 +526,11 @@ including on a parameter interval. When the six strips miss a thin wall,
 the interpreter can also try the middle quarter between adjacent coordinates
 from the probe limits, translated cube faces and cylinder caps under Boolean
 operations. At most 16 coordinates per axis are retained. These boundaries
-only suggest a location. The entire CSG must cover a strip of positive
-volume uniformly over the parameter interval. Additional strips are skipped
+only suggest a location. For a short web that misses all six face strips,
+the interpreter can combine undecided strips from different axes into up to
+64 interior boxes within the same traversal budget. The entire CSG must
+cover a strip or box of positive volume uniformly over the parameter
+interval. Additional strips are skipped
 for extrusion sections and when traversal budget runs out. Failure to find
 a covered strip leaves overlap undecided. An unresolved concrete point uses the full native
 kernel. `geometryPointDecisions` counts distinct terminal point checks

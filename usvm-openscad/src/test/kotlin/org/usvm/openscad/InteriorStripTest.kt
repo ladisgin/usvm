@@ -55,6 +55,40 @@ class InteriorStripTest {
     }
 
     @Test
+    fun twoNarrowDirectionsLeaveTheThirdAxisIntact() {
+        val probeBox = GeometryBox(List(3) { RealInterval(-1.0, 1.0) })
+        val bar = BoundsNode("cube", listOf("size", "center"), listOf(listOf(.5, 4, .25), true), emptyList())
+        assertTrue(overlapsByStrips(probeBox, 100, { listOf(bar) }) { sub ->
+            val (x, y, z) = sub.axes
+            if (x.lower > -.25 && x.upper < .25 && y == probeBox.axes[1] && z.lower > -.125 && z.upper < .125)
+                BoxRelation.INSIDE else BoxRelation.UNKNOWN
+        })
+    }
+
+    @Test
+    fun partiallyFilledProjectionsAloneAreInsufficient() {
+        val box = GeometryBox(List(3) { RealInterval(-1.0, 1.0) })
+        val body = BoundsNode("cube", listOf("size", "center"), listOf(.5, true), emptyList())
+        val other = body.copy(values = listOf(.25, true))
+        var strips = 0
+        var boxes = 0
+        fun search(limit: Int, found: Boolean) = overlapsByStrips(box, limit, { listOf(body, other) }) { sub ->
+            if (sub.axes.count { it != box.axes[0] } == 1) {
+                strips++
+                BoxRelation.UNKNOWN
+            } else {
+                boxes++
+                if (found) BoxRelation.INSIDE else BoxRelation.OUTSIDE
+            }
+        }
+        assertFalse(search(200, false))
+        assertEquals(64, boxes)
+        val firstBoxBudget = strips + 2 // One traversal of the tree and one combined box.
+        assertFalse(search(firstBoxBudget - 1, true))
+        assertTrue(search(firstBoxBudget, true))
+    }
+
+    @Test
     fun outsideAndRoundedStripsCannotEstablishOverlap() {
         val tiny = GeometryBox(List(3) { RealInterval(0.0, Double.MIN_VALUE) })
         assertFalse(overlapsByStrips(tiny, 100, { emptyList() }) { error("Zero-width strip") })

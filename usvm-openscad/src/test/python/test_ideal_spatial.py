@@ -74,6 +74,24 @@ class IdealSpatialTests(unittest.TestCase):
             body = web.replace("x+1.55", shift).replace("x-1.55", "-(" + shift + ")")
             self.run_model(body, probe, (3, "inconclusive"), args=opts)
 
+    def test_moving_web_between_six_empty_face_strips(self):
+        # X and Y stay in [-0.46,0.46], Z in [0.09,0.21]. Each face strip
+        # starts at least 0.5 from the origin along one of its axes.
+        body = """difference() {
+            translate([x,-x,0]) cube(0.6,center=true);
+            translate([0,0,x+(3+t)/2]) cube([6,6,3],center=true);
+            translate([0,0,x-(3+t)/2]) cube([6,6,3],center=true);
+        }"""
+        probe = dict(kind="intersects_box", min=[-1]*3, max=[1]*3)
+        opts = ("--interval-max-boxes", "1", "--ideal-resolution", "0.03")
+        for t in (0.1, 0, -0.04):
+            with self.subTest(thickness=t):
+                expected = (0, "ideal_satisfied") if t > 0 else (3, "inconclusive")
+                cover = self.run_model(f"t={t};" + body, probe, expected, domain=(.14, .16), args=opts)
+                domain = [{"x": [.14, .16]}]
+                self.assertEqual(domain if t > 0 else [], [leaf["inputs"] for leaf in cover["leaves"]])
+                self.assertEqual([] if t > 0 else domain, cover["unresolved"])
+
     def test_genus_of_a_plate_with_two_separated_cuts(self):
         body = """linear_extrude(height=1) difference() {
             square([20,10]);

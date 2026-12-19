@@ -212,6 +212,7 @@ internal fun overlapsByStrips(
         }
     }
     roots.forEach { collect(it, listOf(zero, zero, zero)) }
+    val candidates = List(3) { mutableListOf<RealInterval>() }
     for (axis in cuts.indices.reversed()) {
         if (cuts[axis].size <= 2) continue
         for ((lo, hi) in cuts[axis].zipWithNext()) {
@@ -222,9 +223,28 @@ internal fun overlapsByStrips(
             val b = hi - margin
             if (!(lo < a && a < b && b < hi)) continue
             if (budget-- <= 0) return false
-            val strip = box.copy(axes = box.axes.toMutableList().apply { set(axis, RealInterval(a, b)) })
-            if (relationAt(strip) == BoxRelation.INSIDE) return true
+            val range = RealInterval(a, b)
+            val strip = box.copy(axes = box.axes.toMutableList().apply { set(axis, range) })
+            when (relationAt(strip)) {
+                BoxRelation.INSIDE -> return true
+                BoxRelation.UNKNOWN -> candidates[axis].add(range)
+                BoxRelation.OUTSIDE -> Unit
+            }
         }
+    }
+    // A small web may miss all six face strips and fill no complete cross-section.
+    // Intersect undecided strips from different axes. Every resulting box is a
+    // positive-volume subset of the original probe. Reclassify the entire solid:
+    // membership in the separate projections would not prove a common point.
+    if (candidates.count { it.isNotEmpty() } < 2) return false
+    budget = minOf(budget, 64)
+    for ((i, ranges) in candidates.withIndex()) {
+        if (ranges.isEmpty()) ranges.add(box.axes[i])
+        ranges.sortByDescending { it.upper - it.lower }
+    }
+    for (z in candidates[2]) for (y in candidates[1]) for (x in candidates[0]) {
+        if (budget-- <= 0) return false
+        if (relationAt(box.copy(axes = listOf(x, y, z))) == BoxRelation.INSIDE) return true
     }
     return false
 }
