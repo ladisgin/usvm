@@ -928,7 +928,7 @@ class Compiler:
     def loop_key(self, name):
         return self.fresh(name)
 
-    def loop(self, assignments, env, body):
+    def loop(self, assignments, env, body, wrap=None):
         if not assignments:
             return body(env)
         a, *rest = assignments
@@ -939,7 +939,9 @@ class Compiler:
         else:
             key = self.fresh("iterator")
             local = env
-        inner = self.loop(rest, local, body)
+        inner = self.loop(rest, local, body, wrap)
+        if wrap is not None:
+            inner = wrap(a, key, inner)
         return ["op", "flatten1", ["for", key, self.expr(a.expr, env), inner]]
 
     def elements(self, n, env):
@@ -1374,7 +1376,7 @@ OPERAND_CHECKS["all"] = set.union(*OPERAND_CHECKS.values())
 class SourceMachine:
     ASSET_LIMIT = 16 * 1024 * 1024
 
-    def __init__(self, project, overrides, geometry=False, observe_echo=False, *, preset_keys=(),
+    def __init__(self, project, overrides, geometry=False, observe_echo=False, *, preset_keys=(), track_probes=False,
                  check_primitive_arguments=False, check_operands=None):
         self.observe_echo = observe_echo
         self.unavailable_calls = []
@@ -1384,6 +1386,7 @@ class SourceMachine:
         self.root_overrides = overrides
         self.overrides = {k: v for k, v in overrides.items() if k not in preset_keys}
         self.geometry = geometry
+        self.track_probes = track_probes
         self.check_primitive_arguments = check_primitive_arguments
         self.checked_ops = OPERAND_CHECKS[check_operands] if check_operands else ()
         self.dxf_assets = {}
@@ -2186,6 +2189,30 @@ class SourceCompiler(Compiler):
         # A called function sees the current iteration's special variables.
         return name if name.startswith("$") else super().loop_key(name)
 
+    def probe_scope(self, node, name, body, iteration=None):
+        # The same physical include can occur twice, even within one declaration.
+        # Preserve both the expanded site and its source in the original file.
+        root = self.machine.project.root.parent
+        position = self.span.position(node)
+        frame = lit(["call" if iteration is None else "for",
+                     Path(os.path.relpath(self.scope.path, root)).as_posix(),
+                     self.span.expansion, node.position.start_offset,
+                     Path(os.path.relpath(position["origin"], root)).as_posix(),
+                     position["startOffset"], name])
+        if iteration is not None:
+            # Use the existing loop slot, without evaluating the iterable again.
+            frame = ["op", "concat", frame, ["vec", ["var", iteration]]]
+        stack = "$#probeStack"
+        pushed = ["op", "concat", ["var", stack], ["vec", frame]]
+        return ["let", [[stack, pushed]], body]
+
+    def module_loop(self, node, env):
+        def wrap(assignment, key, body):
+            name = assignment.name.name if hasattr(assignment, "name") else ""
+            return self.probe_scope(node, name, body, iteration=key)
+        return self.loop(node.assignments, env, lambda local: self.block(node.body, local),
+                         wrap if self.machine.track_probes else None)
+
     @staticmethod
     def root_group(site, body):
         return ["op", "geom_root", lit(site), body] if site is not None else body
@@ -2608,10 +2635,14 @@ class SourceCompiler(Compiler):
         if name in ("group", "fill", "union", "difference", "intersection"):
             return ["let", bindings, self.group(children, "union" if name == "group" else name)]
         result = self.geom_node(name, args, children) if self.machine.geometry else children
+        if self.machine.track_probes and name in ("cube", "cylinder"):
+            result.append(["var", "$#probeStack"])
         return ["let", bindings, result] if bindings else result
 
-    def module(self, n, env):
+    def module(self, n, env, *, traced=False):
         kind = type(n).__name__
+        if self.machine.track_probes and kind == "ModularCall" and not traced:
+            return self.probe_scope(n, n.name.name, self.module(n, env, traced=True))
         if kind in ("CommentLine", "CommentSpan", "ModularModifierDisable"):
             return lit([])
         child, show_only = self.unwrap_modifiers(n)
@@ -2622,7 +2653,8 @@ class SourceCompiler(Compiler):
             site = f"{self.scope.path}:{self.span.expansion}:{n.position.start_offset}"
             if (type(child).__name__ == "ModularCall" and child.name.name == "children"
                     and ("module", "children") not in self.local_symbols and self.scope.resolve("module", "children") is None):
-                return self.selected_children(child, env, root_site=site)
+                body = self.selected_children(child, env, root_site=site)
+                return self.probe_scope(child, "children", body) if self.machine.track_probes else body
             return self.root_group(site, self.module(child, env))
         if self.machine.geometry:
             if kind == "ModularModifierBackground":
@@ -2631,7 +2663,7 @@ class SourceCompiler(Compiler):
                 no = self.group(self.block(n.false_branch, env)) if kind == "ModularIfElse" else lit([])
                 return ["if", self.expr(n.condition, env), self.group(self.block(n.true_branch, env)), no]
             if kind == "ModularFor":
-                return self.group(self.loop(n.assignments, env, lambda local: self.block(n.body, local)))
+                return self.group(self.module_loop(n, env))
             if kind == "ModularAssert":
                 return self.assertion(n, env, self.nonempty_group(self.block(n.children, env)))
         if kind in ("ModularModifierHighlight", "ModularModifierBackground"):
@@ -2643,7 +2675,7 @@ class SourceCompiler(Compiler):
             children = self.block(n.children, env)
             return self.echo(n, env, self.nonempty_group(children) if self.machine.geometry else children)
         if kind == "ModularIntersectionFor":
-            return self.group(self.loop(n.assignments, env, lambda local: self.block(n.body, local)), "intersection")
+            return self.group(self.module_loop(n, env), "intersection")
         if kind == "ModularCall":
             name = n.name.name
             local = self.local_symbols.get(("module", name))
@@ -2724,7 +2756,7 @@ class SourceCompiler(Compiler):
 
 def compile_source(source, domains, *, libraries=(), function=None, module=None, contract=None, geometry=None,
                    observe_echo=False, inspect_faces=False, inspect_complexity=False, suggest_probes=False,
-                   ideal_z=False, ideal_csg=False,
+                   track_probes=False, ideal_z=False, ideal_csg=False,
                    diagnose_use_errors=False, check_primitive_arguments=False, check_operands=None,
                    snapshot=None, preset_keys=()):
     """Build a machine query from an OpenSCAD model or named library entry point."""
@@ -2732,7 +2764,8 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
         raise ValueError("Select one function, module, or contract")
     observations = [key for key, enabled in (("polyhedron_faces", inspect_faces),
                                               ("csg_complexity", inspect_complexity),
-                                              ("suggest_probes", suggest_probes)) if enabled]
+                                              ("suggest_probes", suggest_probes),
+                                              ("track_probes", track_probes)) if enabled]
     if len(observations) + sum((geometry is not None, check_primitive_arguments, check_operands is not None)) > 1:
         raise ValueError("Select one geometry observation or property")
     observation = observations[0] if observations else None
@@ -2776,6 +2809,7 @@ def _lower_project(project, source, domains, function, module, contract, geometr
     # the same name cannot shadow an OpenSCAD -D override in another library.
     overrides = {param: "$#input:" + param for param in domains} if name is None else {}
     machine = SourceMachine(project, overrides, build_csg, observe_echo, preset_keys=preset_keys,
+                            track_probes=observation == "track_probes",
                             check_primitive_arguments=check_primitive_arguments, check_operands=check_operands)
     def postcondition(shapes):
         if observation or ideal_key:
@@ -2808,6 +2842,8 @@ def _lower_project(project, source, domains, function, module, contract, geometr
             raise ValueError(f"Unknown parameter(s) for {name}: {', '.join(sorted(unknown))}")
         arguments = [[param, ["var", param]] for param in domains]
         call = machine.call(None, target, kind, name, arguments)
+        if machine.track_probes:
+            call = SourceCompiler(machine, target, span).probe_scope(node, name, call)
         if contract is not None:
             result = ["var", "#result"]
             check = ["if", ["op", "is_bool", result], result,
@@ -2818,6 +2854,8 @@ def _lower_project(project, source, domains, function, module, contract, geometr
     preview = observation == "csg_complexity" or not build_csg or (geometry or {}).get("kind") == "csg_complexity"
     defaults = SourceCompiler.CONFIG_DEFAULTS | {"$preview": preview}
     config = [["$#moduleStack", lit([])], *[[key, lit(value)] for key, value in defaults.items()]]
+    if machine.track_probes:
+        config.append(["$#probeStack", lit([])])
     program = {"inputs": domains, "functions": machine.definitions(), "goal": ["let", config, goal]}
     # Only after lowering all reachable functions do we know whether argument
     # order can be observed through a default cache or the random stream.

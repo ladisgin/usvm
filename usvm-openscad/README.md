@@ -386,6 +386,45 @@ subtrees, including unsupported transforms, once each. `truncated` means
 more than 16 pairs were available. A moved part can invalidate a fixed
 probe even if its shape is unchanged.
 
+### Tracking probes when one parameter varies
+
+```sh
+usvm-openscad inspect part.scad --probe-parameters
+usvm-openscad analyze part.scad --track-probes --inputs '{"depth":[6,5,7]}'
+```
+
+The optional inspection field `probeParameters` lists `candidates` and
+`excluded` declarations with reasons. Visible numeric literals in the main
+file above the line of its first block are considered in declaration order.
+Ambiguous annotations are skipped. Numeric
+Customizer controls with an initial value on their grid come first. The
+suggested values are the nearest available neighbours of the default.
+Without a control, dimension-like names suggest trial values of ±25%.
+The filter uses name tokens to skip constants, counts, angles and display or
+tessellation settings. These heuristics can miss dimensions or select other
+quantities. The range for all proposals is 0.1 to 1000 model units.
+
+For a model or module, vary exactly one parameter over 2–16 distinct finite
+numbers or Booleans. The first value is the reference. On complete execution,
+`analysis.probeTracking` contains the `parameter`, a table of `keys`,
+`frames` in input order and `comparisons` against the first frame. Tracking
+uses the symbolic paths and the selected final CSG without rendering. Each
+pair adds a zero-based `key`, the number of `occurrences` in the selected
+tree before filtering or truncation, and `faces`, the nominal bounding
+rectangles of the two local ends in model coordinates.
+
+Keys record the expanded and physical call sites, including module calls
+and loop bindings with their evaluated values. Reordering a loop can change
+the CSG path while preserving its key. A match needs a unique occurrence
+on each side, the same operator and the same local end. `ambiguous` marks
+duplicates. `unobserved` means no corresponding proposal is visible, which
+can also result from skipping a subtree or reaching the output limit.
+Unsupported loop values can prevent tracking. On a match, `cutterChanged`
+compares the two end rectangles and `probeChanged` compares the boxes for
+this end. Unchanged coordinates say nothing about untested inputs, facets
+or material. Check material separately with both the reference boxes and
+the corresponding boxes at the new input.
+
 ### Inspecting the faces of a polyhedron
 
 Use `--geometry '{"kind":"polyhedron_edges","identity":"csg6"}'` to search a finite

@@ -309,6 +309,10 @@ private class Executor(
     private var depthReached = 0
     private var incomplete: Outcome? = null
     private var observedGeometry: JsonObject? = null
+    private val tracking = if (program["observation"]?.asString == "track_probes") {
+        val index = axes.indexOfFirst { it.choices.size() > 1 }
+        ProbeTracking(index, axes[index].name, axes[index].choices)
+    } else null
     private val idealContract = program["idealZContract"]?.let(::readIdealZContract)
     private val spatialContract = program["idealCsgContract"]?.let(::readIdealCsgContract)
     private var idealObservation: JsonObject? = null
@@ -380,6 +384,23 @@ private class Executor(
                 }
                 return@addLast
             }
+            if (tracking != null) {
+                // A fork may cover only some choices. Evaluate the result only where
+                // its path guard holds, and assemble the report in declaration order.
+                try {
+                    val input = IntArray(axes.size)
+                    for (choice in 0 until tracking.choices.size()) {
+                        input[tracking.axis] = choice
+                        if (diagrams.evaluate(state.path, input) == true) {
+                            tracking.record(choice, diagrams.evaluate(result, input), geometry)
+                            completed++
+                        }
+                    }
+                } catch (e: UnsupportedOperationException) {
+                    stop(state, e.message ?: "Unsupported tracking observation")
+                }
+                return@addLast
+            }
             if (program.has("observation")) {
                 try {
                     val tree = diagrams.evaluate(result, IntArray(axes.size))
@@ -431,6 +452,13 @@ private class Executor(
             val property = if (spatialContract != null) "geometry" else "height"
             return report(Outcome("ideal_observed", "Evaluated ideal CSG $property on the entire box", null, null)).apply {
                 add(if (spatialContract != null) "idealCsg" else "idealCsgZ", idealObservation)
+            }
+        }
+        if (tracking != null && outcome.status == "no_violation") {
+            val observations = tracking.report()
+                ?: return report(Outcome("unsupported", "Incomplete probe tracking domain", null, null))
+            return report(Outcome("observed", "Tracked cutter ends on the finite domain", null, null)).apply {
+                add("probeTracking", observations)
             }
         }
         if (observedGeometry != null && outcome.status == "no_violation") {
@@ -1249,7 +1277,8 @@ private class Executor(
         state.env = globals.extend {
             caller.copySpecialsTo(this)
             for ((key, value) in captures) {
-                if (!key.startsWith('$') || key.startsWith("$#") && key != "$#moduleStack" && key != "$#echoBindingOrder") {
+                if (!key.startsWith('$') || key.startsWith("$#") && key != "$#moduleStack" &&
+                    key != "$#probeStack" && key != "$#echoBindingOrder") {
                     put(key, value)
                 }
             }

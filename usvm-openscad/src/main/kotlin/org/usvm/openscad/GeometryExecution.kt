@@ -49,6 +49,7 @@ internal class GeometryExecution(
     private data class Shape(val handle: Int, val continuous: Boolean, val root: Root? = null)
     private data class Node(
         val operator: String, val labels: List<*>, val values: List<*>, val call: String?, val children: List<Shape>,
+        val probeKey: List<*>?,
     )
     private val profileId = System.getenv("USVM_OPENSCAD_PROFILE_ID")
     private val manifold = System.getenv("USVM_OPENSCAD_BACKEND") == "Manifold"
@@ -112,6 +113,29 @@ internal class GeometryExecution(
         return listOf(shape.copy(root = Root(site, shape.handle, shape.continuous)))
     }
 
+    // The loop slot can contain an object, a closure or undef. Reject those
+    // values before interning the key or exposing it as ordinary JSON data.
+    private fun checkedProbeKey(raw: Any?): List<*> {
+        var remaining = 8192
+        fun normalize(value: Any?, depth: Int): Any {
+            if (depth > 32 || --remaining < 0) unsupportedGeometry("Probe key too large")
+            return when (value) {
+                is String, is Boolean -> value
+                is Number -> {
+                    val n = value.toDouble()
+                    if (!n.isFinite()) unsupportedGeometry("Non-finite probe key")
+                    // List.equals distinguishes signed zeros. SCAD equality does not.
+                    if (n == 0.0) 0.0 else n
+                }
+                is List<*> -> value.map { normalize(it, depth + 1) }
+                else -> unsupportedGeometry("Unsupported probe loop value")
+            }
+        }
+        val key = vector(raw)
+        if (key.isEmpty()) unsupportedGeometry("Missing probe key")
+        return key.map { normalize(it, 1) }
+    }
+
     fun node(operands: List<Any?>, facts: OrderFacts? = null): List<Any> {
         val name = operands[0] as? String
         if (name !in operators) unsupportedGeometry("Unsupported CSG operator: $name")
@@ -164,7 +188,9 @@ internal class GeometryExecution(
         val children = shapes(operands[3])
         val root = firstRoot(children)
         // Marks belong to an instantiation and must not change the interned geometry.
-        val node = Node(requireNotNull(name), labels, values, call, children.map { if (it.root == null) it else it.copy(root = null) })
+        val node = Node(requireNotNull(name), labels, values, call,
+            children.map { if (it.root == null) it else it.copy(root = null) },
+            if (operands.size == 5) checkedProbeKey(operands[4]) else null)
         val shape = handles.getOrPut(node) {
             if (nodes.size >= maxNodes) throw DiagramBudgetExceeded("CSG node budget exceeded")
             nodes.add(node)
@@ -307,7 +333,7 @@ internal class GeometryExecution(
         fun tree(shape: Shape, depth: Int): BoundsNode {
             if (visit() > maxNodes || depth > 128) throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
             val node = nodes[shape.handle]
-            return BoundsNode(node.operator, node.labels, node.values, node.children.map { tree(it, depth + 1) })
+            return BoundsNode(node.operator, node.labels, node.values, node.children.map { tree(it, depth + 1) }, node.probeKey)
         }
         return shapes.map { tree(it, 1) }
     }
@@ -315,6 +341,11 @@ internal class GeometryExecution(
     fun suggestProbes(value: Any?): JsonObject {
         var visits = 0
         return probeSuggestions(boundsTrees(selectedRoots(value)) { ++visits })
+    }
+
+    fun trackingFrame(value: Any?, keys: MutableMap<List<*>, Int>): JsonObject {
+        var visits = 0
+        return probeSuggestions(boundsTrees(selectedRoots(value)) { ++visits }, keys)
     }
 
     fun idealSpatial(value: Any?, contract: IdealSpatialContract): JsonObject {

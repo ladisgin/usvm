@@ -160,6 +160,8 @@ def make_parser():
     parser = argparse.ArgumentParser(prog="usvm-openscad", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     inspect = commands.add_parser("inspect", help="list source files or inspect declarations and parameters")
+    inspect.add_argument("--probe-parameters", action="store_true",
+                         help="suggest visible size parameters and nearby values for cutter tracking")
     analyze = commands.add_parser("analyze", help="execute a model, or check a library entry")
     for cmd in (inspect, analyze):
         cmd.add_argument("source", type=Path, help=".scad file or project directory")
@@ -209,6 +211,8 @@ def make_parser():
                        help="inspect local points and faces of one polyhedron in a single configuration")
     query.add_argument("--suggest-probes", action="store_true",
                        help="suggest box pairs at cutter ends in one finite configuration without rendering")
+    query.add_argument("--track-probes", action="store_true",
+                       help="match cutter ends across finite choices of one input without rendering")
     query.add_argument("--geometry", metavar="JSON|@FILE", help="check a property of the final rendered geometry")
     analyze.add_argument("--geometry-engine", choices=("symbolic", "hybrid", "native", "ideal-csg-z", "ideal-csg"),
                          help="symbolic CSG (default), finite analytical checks with render fallback, native rendering, or ideal CSG coverage")
@@ -393,12 +397,17 @@ def execute(args, *, series=None, specs=None):
     controls = args.customizer or args.param_file is not None or args.preset_file is not None or args.preset is not None
     source, info = choose_source(args)
     if source is None:
-        if controls:
-            raise InputError("Select --entry to inspect Customizer parameters")
+        if controls or args.probe_parameters:
+            raise InputError("Select --entry to inspect parameters")
         return info, 0
     roots = info
     if args.command == "inspect":
         declarations = discover(source, libraries=roots)
+        if args.probe_parameters:
+            if controls:
+                raise InputError("--probe-parameters inspects source defaults without Customizer overrides")
+            from probe_parameters import probe_parameters
+            declarations["probeParameters"] = probe_parameters(source, declarations)
         if controls:
             specs, detail, _ = customizer_domains(source, args, {}, roots)
             return {"status": "inspected", "source": str(source), "inputDomains": specs,
@@ -440,7 +449,7 @@ def execute(args, *, series=None, specs=None):
         raise InputError("--interval-max-boxes requires --trig-mode interval or taylor")
     if args.interval_trace and not continuous:
         raise InputError("--interval-trace requires continuous inputs")
-    inspect_csg = args.polyhedron_faces or args.csg_complexity or args.suggest_probes
+    inspect_csg = args.polyhedron_faces or args.csg_complexity or args.suggest_probes or args.track_probes
     # lazy-union flattens several control nodes and suppresses the root union.
     # Preserve the original source for native geometry rather than inserting groups.
     if "lazy-union" in scad_profile.enabled_features():
@@ -492,8 +501,15 @@ def execute(args, *, series=None, specs=None):
         if continuous or mode not in ("module", "model") or args.diagnose_use_errors:
             raise InputError("--check-primitive-arguments requires a finite model or module without --diagnose-use-errors")
         report["checkPrimitiveArguments"] = True
-    if inspect_csg and (mode not in ("model", "module") or continuous or
-                                  any(len(values) != 1 for values in domains.values())):
+    if args.track_probes:
+        axes = [values for values in domains.values() if len(values) > 1]
+        if (mode not in ("model", "module") or continuous or len(axes) != 1 or len(axes[0]) > 16
+                or not (all(type(v) is bool for v in axes[0]) or all(type(v) in (int, float) for v in axes[0]))
+                or len(set(map(float, axes[0]))) != len(axes[0])):
+            raise InputError("--track-probes requires a model or module and one varying parameter "
+                             "with 2 to 16 distinct finite numbers or Booleans")
+    elif inspect_csg and (mode not in ("model", "module") or continuous or
+                          any(len(values) != 1 for values in domains.values())):
         raise InputError("CSG observation requires a model or module and one finite input configuration")
     geometry = None
     ideal_z = args.geometry_engine == "ideal-csg-z"
@@ -563,7 +579,7 @@ def execute(args, *, series=None, specs=None):
                        check_primitive_arguments=args.check_primitive_arguments, check_operands=args.check_operands,
                        observe_echo=args.observe_echo, inspect_faces=args.polyhedron_faces,
                        inspect_complexity=args.csg_complexity, suggest_probes=args.suggest_probes,
-                       ideal_z=ideal_z, ideal_csg=ideal_csg, **target)
+                       track_probes=args.track_probes, ideal_z=ideal_z, ideal_csg=ideal_csg, **target)
     if args.profile:
         program["nativeProfileId"] = args.profile["id"]
     if hybrid:
@@ -620,7 +636,7 @@ def execute(args, *, series=None, specs=None):
         else:
             concrete = replay(source, analysis["inputs"], analysis, libraries=roots,
                               timeout=max(0, deadline - time.monotonic()),
-                              final_render=args.polyhedron_faces or args.suggest_probes or
+                              final_render=args.polyhedron_faces or args.suggest_probes or args.track_probes or
                               (geometry is not None and geometry["kind"] != "csg_complexity"),
                               use_diagnostics=use_diagnostics, preset=preset, entry_owner=owner, **target)
         if args.profile:

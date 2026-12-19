@@ -78,7 +78,8 @@ private fun BoundsNode.transform(): Transform {
     }
 }
 
-private data class Cutter(val x: Double, val y: Double, val lower: Double, val upper: Double, val half: Double)
+private data class End(val z: Double, val dx: Double, val dy: Double)
+private data class Cutter(val x: Double, val y: Double, val lower: End, val upper: End, val half: Double)
 
 private fun BoundsNode.cutter(): Cutter {
     if (children.isNotEmpty()) invalid()
@@ -91,29 +92,42 @@ private fun BoundsNode.cutter(): Cutter {
         val (w, d, h) = if (size is List<*> && size.size == 3) size.map(::number) else List(3) { number(size) }
         val a = minOf(w / 2, d / 2, h) / 16
         if (a <= 0.0) invalid()
-        return if (centered) Cutter(0.0, 0.0, -h / 2, h / 2, a) else Cutter(w / 2, d / 2, 0.0, h, a)
+        val bottom = End(if (centered) -h / 2 else 0.0, w / 2, d / 2)
+        return Cutter(if (centered) 0.0 else w / 2, if (centered) 0.0 else d / 2,
+            bottom, bottom.copy(z = if (centered) h / 2 else h), a)
     }
     val fn = number(args.getOrDefault("\$fn", 0))
     if (fn < 0 || fn % 1.0 != 0.0 || number(args.getOrDefault("\$fa", 12)) < 0.01 ||
         number(args.getOrDefault("\$fs", 2)) < 0.01 || number(args["\$fe"] ?: 0) < 0.0) invalid()
     val h = number(args.getOrDefault("h", 1))
-    val radius = when (args.keys.intersect(setOf("r", "d", "r1", "r2", "d1", "d2"))) {
-        emptySet<String>() -> 1.0
-        setOf("r") -> number(args["r"])
-        setOf("d") -> number(args["d"]) / 2
-        setOf("r1", "r2") -> minOf(number(args["r1"]), number(args["r2"]))
-        setOf("d1", "d2") -> minOf(number(args["d1"]), number(args["d2"])) / 2
+    val (r1, r2) = when (args.keys.intersect(setOf("r", "d", "r1", "r2", "d1", "d2"))) {
+        emptySet<String>() -> 1.0 to 1.0
+        setOf("r") -> number(args["r"]).let { it to it }
+        setOf("d") -> (number(args["d"]) / 2).let { it to it }
+        setOf("r1", "r2") -> number(args["r1"]) to number(args["r2"])
+        setOf("d1", "d2") -> number(args["d1"]) / 2 to number(args["d2"]) / 2
         else -> invalid()
     }
-    val a = minOf(radius, h) / 16
+    val a = minOf(r1, r2, h) / 16
     if (a <= 0.0) invalid()
-    return if (centered) Cutter(0.0, 0.0, -h / 2, h / 2, a) else Cutter(0.0, 0.0, 0.0, h, a)
+    return Cutter(0.0, 0.0, End(if (centered) -h / 2 else 0.0, r1, r1),
+        End(if (centered) h / 2 else h, r2, r2), a)
 }
 
 private data class ProbeBox(val min: Position, val max: Position)
 private data class ProbePair(
     val operator: String, val path: List<Int>, val cap: String, val inner: ProbeBox, val outer: ProbeBox,
+    val key: Int? = null, val occurrences: Int? = null, val faces: List<ProbeBox>? = null,
 )
+
+// Nominal rectangles at the two local ends, in model coordinates. They can
+// change even if the minimum dimension that sets the probe size stays fixed.
+private fun Cutter.faces(world: Transform) = listOf(lower, upper).map { end ->
+    val a = world(listOf(x - end.dx, y - end.dy, end.z))
+    val b = world(listOf(x + end.dx, y + end.dy, end.z))
+    if (a.indices.any { !(a[it] - b[it]).isFinite() } || a.indices.count { a[it] == b[it] } != 1) invalid()
+    ProbeBox(List(3) { minOf(a[it], b[it]) }, List(3) { maxOf(a[it], b[it]) })
+}
 
 private fun Cutter.pair(operator: String, path: List<Int>, top: Boolean, world: Transform): ProbePair {
     fun box(z: Double): ProbeBox {
@@ -125,7 +139,7 @@ private fun Cutter.pair(operator: String, path: List<Int>, top: Boolean, world: 
         if (low.indices.any { low[it] >= high[it] || !(high[it] - low[it]).isFinite() }) invalid()
         return ProbeBox(low, high)
     }
-    val cap = if (top) upper else lower
+    val cap = if (top) upper.z else lower.z
     val offset = if (top) -2 * half else 2 * half
     val inner = box(cap + offset)
     val outer = box(cap - offset)
@@ -135,8 +149,19 @@ private fun Cutter.pair(operator: String, path: List<Int>, top: Boolean, world: 
 
 /** Propose fixed boxes from one evaluated CSG, without asserting that either contains material.
  * The caller must check the hypothesis on the original model. Paths use unfiltered child indices. */
-internal fun probeSuggestions(roots: List<BoundsNode>): JsonObject {
+internal fun probeSuggestions(roots: List<BoundsNode>, keys: MutableMap<List<*>, Int>? = null): JsonObject {
     val pairs = mutableListOf<ProbePair>()
+    // Count before filtering, including occurrences beyond the output limit
+    // and under unsupported transforms. An unseen duplicate cannot be unique.
+    val counts = mutableMapOf<List<*>, Int>()
+    fun count(node: BoundsNode) {
+        if (node.operator == "cube" || node.operator == "cylinder") {
+            val key = node.probeKey ?: unsupportedGeometry("Missing cutter identity")
+            counts[key] = (counts[key] ?: 0) + 1
+        }
+        node.children.forEach(::count)
+    }
+    if (keys != null) roots.forEach(::count)
     var skipped = 0
     var truncated = false
     fun visit(node: BoundsNode, path: List<Int>, negative: Boolean, world: Transform) {
@@ -149,9 +174,16 @@ internal fun probeSuggestions(roots: List<BoundsNode>): JsonObject {
                     // Keep the two ends together even if rounding collapses the second pair.
                     val lower = cutter.pair(node.operator, path, false, world)
                     val upper = cutter.pair(node.operator, path, true, world)
-                    if (pairs.size == maxPairs) truncated = true else {
+                    if (pairs.size == maxPairs) truncated = true else if (keys == null) {
                         pairs.add(lower)
                         pairs.add(upper)
+                    } else {
+                        val site = requireNotNull(node.probeKey)
+                        val faces = cutter.faces(world)
+                        val id = keys.getOrPut(site) { keys.size }
+                        val count = counts.getValue(site)
+                        pairs.add(lower.copy(key = id, occurrences = count, faces = faces))
+                        pairs.add(upper.copy(key = id, occurrences = count, faces = faces))
                     }
                 }
                 return

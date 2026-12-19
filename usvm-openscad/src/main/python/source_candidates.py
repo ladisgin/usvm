@@ -75,6 +75,9 @@ def search_candidates(program, run, confirm, timeout):
             return finish("Confirmed witness")
         if not replay.get("checked"):
             return finish("Native replay could not check the candidate")
+        if program.get("observation") == "track_probes":
+            # Removing an input would change the reference series and lose a frame.
+            return finish("Tracking needs the entire input domain")
         if size == len(excluded) + 1:
             return finish("All inputs rejected by native replay")
 

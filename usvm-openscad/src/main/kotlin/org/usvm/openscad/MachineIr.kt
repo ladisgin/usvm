@@ -141,6 +141,16 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
     val pairs = if (program["pairAxes"]?.asBoolean == true && program["observeEcho"]?.asBoolean != true)
         AxisPairs(inputs) else null
     program["observation"]?.let {
+        if (name(it, "observation") == "track_probes") {
+            val varying = inputs.entrySet().map { it.value.asJsonArray }.filter { it.size() > 1 }.singleOrNull()
+            require(!program.has("continuousInputs") && varying != null && varying.size() <= 16 &&
+                (varying.all { it.isJsonPrimitive && it.asJsonPrimitive.isNumber } &&
+                    varying.map { if (it.asDouble == 0.0) 0.0 else it.asDouble }.distinct().size == varying.size() ||
+                    varying.all { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean } &&
+                    varying.map { it.asBoolean }.distinct().size == varying.size())
+            ) { "Probe tracking requires one varying parameter with 2 to 16 distinct numbers or Booleans" }
+            return@let
+        }
         require(name(it, "observation") in setOf("polyhedron_faces", "csg_complexity", "suggest_probes")) {
             "Unknown machine observation"
         }
@@ -329,7 +339,7 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
                     "atan2", "cross", "lookup", "index", "member", "swizzle", "translate_point", "geom_root", "geom_check",
                     "&", "|", "<<", ">>", "has_key" -> 2..2
                     "textmetrics", "fontmetrics", "dxf_dim", "dxf_cross" -> 2..2
-                    "geom_node" -> 4..4
+                    "geom_node" -> if (program["observation"]?.asString == "track_probes") 4..5 else 4..4
                     "fragments" -> 4..5
                     "object" -> {
                         require(operands % 2 == 0) { "$path: expected object label/value pairs" }

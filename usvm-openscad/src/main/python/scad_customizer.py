@@ -46,7 +46,7 @@ def _literal(raw):
     return None
 
 
-def _control(initial, comment):
+def _control(initial, comment, *, extend=True):
     item = {"initial": initial}
     length = re.fullmatch(r"\s*//\s*([0-9]+)\s*", comment)
     if isinstance(initial, str) and length:
@@ -70,11 +70,14 @@ def _control(initial, comment):
         low, high = _number(parts[0]), _number(parts[-1])
         if low > high:
             raise ValueError("Reversed Customizer slider")
-        item.update(min=min(low, initial), max=max(high, initial))
+        # Normal Customizer domains retain the initial value. Probe discovery
+        # needs the declared bounds even when that value is outside the grid.
+        item.update(min=min(low, initial) if extend else low, max=max(high, initial) if extend else high)
         if len(parts) == 3:
             item["step"] = _number(parts[1])
     elif type(initial) is float and re.fullmatch(NUMBER, body):
-        item.update(min=min(initial, 0), max=max(initial, _number(body)))
+        high = _number(body)
+        item.update(min=min(initial, 0) if extend else 0, max=max(initial, high) if extend else high)
     elif body and not re.fullmatch(NUMBER, body):
         options = []
         # A label is only presentation text. Quoted values may contain delimiters.
@@ -88,7 +91,7 @@ def _control(initial, comment):
             value = _literal(key) if key.startswith('"') or re.fullmatch(NUMBER, key) else " ".join(key.split())
             options.append({"value": value})
             pos = m.end()
-        if not any(o["value"] == initial for o in options):
+        if extend and not any(o["value"] == initial for o in options):
             options.insert(0, {"value": initial})
         item["options"] = options
     return item
@@ -112,7 +115,8 @@ def _initial(node):
     return literal[1] if literal else None
 
 
-def _parameters(source):
+def _parameter_declarations(source, *, strict=False):
+    """Yield root assignments with their visibility and trailing comment."""
     text = read_source(source)
     groups = deque()
     stop = len(text)
@@ -120,37 +124,50 @@ def _parameters(source):
         if token[0] == "{":
             stop = text.rfind("\n", 0, token.start()) + 1
             break
-        if token[0].startswith("/*") and "\n" not in token[0]:
+        if token[0].startswith("/*") and ("\n" not in token[0] or strict):
             group = re.search(r"\[([^\]]*)\]", token[0])
-            if group:
+            if group and ("\n" not in token[0] or group[1].strip() == "Hidden"):
                 groups.append((token.end(), group[1].strip()))
-    result = {}
     hidden = False
     for kind, name, span in declarations(text, str(source)):
         if kind != "global" or name.startswith("$"):
             continue
-        result.pop(name, None)
         line = text.rfind("\n", 0, span.start) + 1
         while groups and groups[0][0] <= line:
             hidden = groups.popleft()[1] == "Hidden"
-        if hidden or line >= stop:
+        # Probe discovery also skips ambiguous same-line group transitions.
+        if hidden or line >= stop or (strict and groups and groups[0][0] <= span.start):
+            yield name, span, False, ""
+            continue
+        end = text.find("\n", span.end)
+        comment = text[span.end:end if end >= 0 else len(text)]
+        if strict and re.search(r"//\s*\[", comment) and not re.match(r"\s*//\s*\[", comment):
+            # Intervening tokens or comments make the target of a control unclear.
+            comment = None
+        elif ";" in text[line:span.start] or "\n" in text[span.start:span.end]:
+            # An apparent annotation on a shared line is ambiguous.
+            comment = None if strict and re.match(r"\s*//\s*\[", comment) else ""
+        yield name, span, True, comment
+
+
+def _parameters(source):
+    result = {}
+    for name, span, visible, comment in _parameter_declarations(source):
+        result.pop(name, None)
+        if not visible:
             continue
         if modern_standard():
             initial = _initial(span.parse().expr)
         else:
-            raw = text[span.start:span.end].partition("=")[2].strip().removesuffix(";").strip()
+            raw = span.text[span.start:span.end].partition("=")[2].strip().removesuffix(";").strip()
             initial = _literal(raw)
         if initial is None:
             continue
-        comment = ""
-        if ";" not in text[line:span.start] and "\n" not in text[span.start:span.end]:
-            end = text.find("\n", span.end)
-            comment = text[span.end:end if end >= 0 else len(text)]
         result[name] = _control(initial, comment)
     return result
 
 
-def _domain(name, item, limit):
+def _domain(name, item, limit, *, extend=True):
     value = item.get("initial")
     if type(value) is bool:
         return [False, True]
@@ -172,7 +189,7 @@ def _domain(name, item, limit):
         if len(set(values)) != count:
             raise ValueError(f"{name}: slider values collapse in binary64")
         initial = _number(value)
-        if initial not in values:
+        if extend and initial not in values:
             if len(values) >= limit:
                 raise ValueError(f"{name}: slider including its initial value exceeds --max-nodes {limit}")
             values.append(initial)
