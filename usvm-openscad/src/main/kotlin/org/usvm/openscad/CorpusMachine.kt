@@ -383,8 +383,11 @@ private class Executor(
             if (program.has("observation")) {
                 try {
                     val tree = diagrams.evaluate(result, IntArray(axes.size))
-                    observedGeometry = if (program["observation"].asString == "csg_complexity")
-                        geometry.complexity(tree) else geometry.polyhedronFaces(tree)
+                    observedGeometry = when (program["observation"].asString) {
+                        "csg_complexity" -> geometry.complexity(tree)
+                        "suggest_probes" -> geometry.suggestProbes(tree)
+                        else -> geometry.polyhedronFaces(tree)
+                    }
                     completed++
                 } catch (e: UnsupportedOperationException) {
                     stop(state, e.message ?: "Unsupported CSG observation")
@@ -430,14 +433,14 @@ private class Executor(
                 add(if (spatialContract != null) "idealCsg" else "idealCsgZ", idealObservation)
             }
         }
-        if (observedGeometry != null && outcome.status == "no_violation")
-            return if (program["observation"].asString == "csg_complexity") {
-                report(Outcome("observed", "Counted formal CSG products", null, null)).apply {
-                    add("csgComplexity", observedGeometry)
-                }
-            } else report(Outcome("observed", "Inspected polyhedron arguments", null, null)).apply {
-                add("polyhedron", observedGeometry)
+        if (observedGeometry != null && outcome.status == "no_violation") {
+            val (field, message) = when (program["observation"].asString) {
+                "csg_complexity" -> "csgComplexity" to "Counted formal CSG products"
+                "suggest_probes" -> "probeSuggestions" to "Inspected cutter ends in the selected CSG tree"
+                else -> "polyhedron" to "Inspected polyhedron arguments"
             }
+            return report(Outcome("observed", message, null, null)).apply { add(field, observedGeometry) }
+        }
         return report(outcome)
     }
 

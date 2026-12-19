@@ -354,6 +354,38 @@ loaded file and physical line. Ambiguous calls on one line, spelling differences
 and diagnostics after echo or other free-form output can leave a candidate `unconfirmed`.
 This option is separate from geometry queries and `--diagnose-use-errors`.
 
+### Suggesting fixed probe locations
+
+```sh
+usvm-openscad analyze part.scad --inputs '{}' --suggest-probes
+usvm-openscad analyze parts.scad --module plate --inputs '{"depth":[6]}' --suggest-probes
+```
+
+A model or module with a single finite configuration can return `observed`
+and `analysis.probeSuggestions`. The machine evaluates the selected final CSG
+(`$preview=false`) without meshing. Specify `--inputs '{}'` to use defaults
+even when a file has Customizer ranges. Assertions still run.
+
+Each entry in `pairs` includes the primitive `operator`, its zero-based
+`path` through roots and children, the local `cap` (lower or upper), and
+two boxes in model coordinates. Try `{"kind":"disjoint_box", ...inner}`
+and `{"kind":"intersects_box", ...outer}` by merging the corresponding
+`min` and `max` fields into each property. Check both on the original
+model at the reference input before reusing the fixed boxes on a domain.
+An empty pair list is possible. A suggestion alone says nothing about
+material or the intended function of the part.
+
+Traversal follows the signs of Boolean operands in depth-first order.
+Each noninitial operand of a difference reverses the sign. For a negative
+cube or cylinder, the local half-side a is 1/16 of the minimum of the
+height and both horizontal half-widths or end radii. Each box center lies
+2a from the end along local Z, inward or outward. Axis-aligned mappings
+include translation, nonzero scale, axial reflections and quarter turns.
+The observation skips background geometry. `skipped` counts unsupported
+subtrees, including unsupported transforms, once each. `truncated` means
+more than 16 pairs were available. A moved part can invalidate a fixed
+probe even if its shape is unchanged.
+
 ### Inspecting the faces of a polyhedron
 
 Use `--geometry '{"kind":"polyhedron_edges","identity":"csg6"}'` to search a finite
@@ -490,8 +522,14 @@ or `disjoint_box` contract can be refuted by proving the opposite relation
 on a whole positive-volume strip of the probe. Up to six strips are tried
 from 1/16 to 1/4 of the corresponding axis length inwards from each face.
 For `intersects_box`, a single fully covered strip proves positive overlap,
-including on a parameter interval. Empty strips leave the interior of the
-probe undecided. An unresolved concrete point uses the full native
+including on a parameter interval. When the six strips miss a thin wall,
+the interpreter can also try the middle quarter between adjacent coordinates
+from the probe limits, translated cube faces and cylinder caps under Boolean
+operations. At most 16 coordinates per axis are retained. These boundaries
+only suggest a location. The entire CSG must cover a strip of positive
+volume uniformly over the parameter interval. Additional strips are skipped
+for extrusion sections and when traversal budget runs out. Failure to find
+a covered strip leaves overlap undecided. An unresolved concrete point uses the full native
 kernel. `geometryPointDecisions` counts distinct terminal point checks
 resolved without a new geometry observation. Source replay is still
 required before reporting a violation.

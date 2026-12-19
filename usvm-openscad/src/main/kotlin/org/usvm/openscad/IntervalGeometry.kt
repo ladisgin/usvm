@@ -164,6 +164,71 @@ private fun cylinderArguments(labels: List<*>, values: List<*>) =
     geometryArguments(labels, values, listOf("h", "r1", "r2", "center"),
         setOf("r", "d", "d1", "d2", "\$fn", "\$fa", "\$fs"))
 
+/**
+ * Find a fixed positive-volume part of the probe covered for every parameter.
+ * A thin web may lie between the six face strips. Collect possible locations
+ * from the caps of the operands, including subtractive tools. These locations
+ * are hints only: each candidate must pass the ordinary guarded classifier
+ * for the *whole* selected CSG. No failed attempt proves disjointness.
+ */
+internal fun overlapsByStrips(
+    box: GeometryBox, remaining: Int, tree: () -> List<BoundsNode>?, relationAt: (GeometryBox) -> BoxRelation,
+): Boolean {
+    if (box.axes.any { it.lower >= it.upper }) return false
+    var budget = remaining
+    for (strip in faceStrips(box)) {
+        if (budget-- <= 0) return false
+        if (relationAt(strip) == BoxRelation.INSIDE) return true
+    }
+    // Reserve one traversal for obtaining the tree before attempting new strips.
+    if (budget < 2) return false
+    val roots = tree() ?: return false
+    budget--
+    val cuts = box.axes.map { sortedSetOf(it.lower, it.upper) }
+    fun collect(node: BoundsNode, offset: List<RealInterval>) {
+        fun add(axis: Int, ends: Pair<RealInterval, RealInterval>) {
+            val span = box.axes[axis]
+            for (end in listOf(ends.first, ends.second)) {
+                val plane = offset[axis] + end
+                for (p in listOf(plane.lower, plane.upper)) {
+                    // Bound the work even on large CSGs to 15 extra strips per axis.
+                    if (cuts[axis].size < 16 && p > span.lower && p < span.upper) cuts[axis].add(p)
+                }
+            }
+        }
+        when (node.operator) {
+            "cube" -> cubeSpans(geometryArguments(node.labels, node.values, listOf("size", "center")))
+                .forEachIndexed(::add)
+            "cylinder" -> {
+                val args = cylinderArguments(node.labels, node.values)
+                add(2, span(real(args.getOrDefault("h", 1)), args.centered()))
+            }
+            "translate" -> {
+                val shift = vector(geometryArguments(node.labels, node.values, listOf("v"))["v"])
+                val moved = offset.indices.map { offset[it] + shift[it] }
+                node.children.forEach { collect(it, moved) }
+            }
+            "union", "difference", "intersection" -> node.children.forEach { collect(it, offset) }
+        }
+    }
+    roots.forEach { collect(it, listOf(zero, zero, zero)) }
+    for (axis in cuts.indices.reversed()) {
+        if (cuts[axis].size <= 2) continue
+        for ((lo, hi) in cuts[axis].zipWithNext()) {
+            // Keep the middle quarter away from both caps. Reject rounded
+            // endpoints and zero thickness even on subnormal input boxes.
+            val margin = (hi - lo) * 0.375
+            val a = lo + margin
+            val b = hi - margin
+            if (!(lo < a && a < b && b < hi)) continue
+            if (budget-- <= 0) return false
+            val strip = box.copy(axes = box.axes.toMutableList().apply { set(axis, RealInterval(a, b)) })
+            if (relationAt(strip) == BoxRelation.INSIDE) return true
+        }
+    }
+    return false
+}
+
 internal fun cylinderEnvelope(labels: List<*>, values: List<*>, compact: Boolean): List<RealInterval> {
     val args = cylinderArguments(labels, values)
     // On a probe the classifier checks the actual path length separately.

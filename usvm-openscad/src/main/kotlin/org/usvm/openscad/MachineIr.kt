@@ -141,7 +141,9 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
     val pairs = if (program["pairAxes"]?.asBoolean == true && program["observeEcho"]?.asBoolean != true)
         AxisPairs(inputs) else null
     program["observation"]?.let {
-        require(name(it, "observation") in setOf("polyhedron_faces", "csg_complexity")) { "Unknown machine observation" }
+        require(name(it, "observation") in setOf("polyhedron_faces", "csg_complexity", "suggest_probes")) {
+            "Unknown machine observation"
+        }
         require(!program.has("continuousInputs") && inputs.entrySet().all { (_, values) -> values.asJsonArray.size() == 1 }) {
             "CSG observation requires one finite input configuration"
         }

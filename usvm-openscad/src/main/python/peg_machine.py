@@ -2723,20 +2723,25 @@ class SourceCompiler(Compiler):
 
 
 def compile_source(source, domains, *, libraries=(), function=None, module=None, contract=None, geometry=None,
-                   observe_echo=False, inspect_faces=False, inspect_complexity=False, ideal_z=False, ideal_csg=False,
+                   observe_echo=False, inspect_faces=False, inspect_complexity=False, suggest_probes=False,
+                   ideal_z=False, ideal_csg=False,
                    diagnose_use_errors=False, check_primitive_arguments=False, check_operands=None,
                    snapshot=None, preset_keys=()):
     """Build a machine query from an OpenSCAD model or named library entry point."""
     if sum(entry is not None for entry in (function, module, contract)) > 1:
         raise ValueError("Select one function, module, or contract")
-    if sum((inspect_faces, inspect_complexity, geometry is not None, check_primitive_arguments, check_operands is not None)) > 1:
+    observations = [key for key, enabled in (("polyhedron_faces", inspect_faces),
+                                              ("csg_complexity", inspect_complexity),
+                                              ("suggest_probes", suggest_probes)) if enabled]
+    if len(observations) + sum((geometry is not None, check_primitive_arguments, check_operands is not None)) > 1:
         raise ValueError("Select one geometry observation or property")
+    observation = observations[0] if observations else None
     if ideal_z and geometry is None:
         raise ValueError("Ideal Z coverage requires a bounds contract")
     if ideal_csg and (geometry is None or ideal_z):
         raise ValueError("Expected one ideal CSG contract")
     ideal_key = "idealCsgContract" if ideal_csg else "idealZContract" if ideal_z else None
-    build_csg = geometry is not None or inspect_faces or inspect_complexity
+    build_csg = geometry is not None or observation is not None
     if (build_csg or check_primitive_arguments) and (function is not None or contract is not None):
         raise ValueError("Geometry requires a model or module entry point")
     if not isinstance(domains, dict) or any(
@@ -2753,7 +2758,7 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
                                 validator=validator, allow_invalid_strings=True)
         try:
             program = _lower_project(project, source, domains, function, module, contract, geometry,
-                                     observe_echo, inspect_faces, inspect_complexity, ideal_key, build_csg, preset_keys,
+                                     observe_echo, observation, ideal_key, build_csg, preset_keys,
                                      check_primitive_arguments, check_operands)
             if project.invalid_strings:
                 _lower_invalid_strings(program)
@@ -2763,7 +2768,7 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
 
 
 def _lower_project(project, source, domains, function, module, contract, geometry,
-                   observe_echo, inspect_faces, inspect_complexity, ideal_key, build_csg, preset_keys,
+                   observe_echo, observation, ideal_key, build_csg, preset_keys,
                    check_primitive_arguments, check_operands):
     scope = project.scope(project.root)
     name = next((item for item in (function, module, contract) if item is not None), None)
@@ -2773,7 +2778,7 @@ def _lower_project(project, source, domains, function, module, contract, geometr
     machine = SourceMachine(project, overrides, build_csg, observe_echo, preset_keys=preset_keys,
                             check_primitive_arguments=check_primitive_arguments, check_operands=check_operands)
     def postcondition(shapes):
-        if inspect_faces or inspect_complexity or ideal_key:
+        if observation or ideal_key:
             return shapes
         if geometry is None:
             return lit(True)
@@ -2810,7 +2815,7 @@ def _lower_project(project, source, domains, function, module, contract, geometr
             goal = ["let", [["#result", call]], check]
         else:
             goal = ["let", [["#result", call]], postcondition(["var", "#result"])]
-    preview = inspect_complexity or not build_csg or (geometry or {}).get("kind") == "csg_complexity"
+    preview = observation == "csg_complexity" or not build_csg or (geometry or {}).get("kind") == "csg_complexity"
     defaults = SourceCompiler.CONFIG_DEFAULTS | {"$preview": preview}
     config = [["$#moduleStack", lit([])], *[[key, lit(value)] for key, value in defaults.items()]]
     program = {"inputs": domains, "functions": machine.definitions(), "goal": ["let", config, goal]}
@@ -2835,10 +2840,8 @@ def _lower_project(project, source, domains, function, module, contract, geometr
         program["observeEcho"] = True
     if ideal_key:
         program[ideal_key] = geometry
-    if inspect_complexity:
-        program["observation"] = "csg_complexity"
-    if inspect_faces:
-        program["observation"] = "polyhedron_faces"
+    if observation:
+        program["observation"] = observation
     if machine.expressions:
         program["expressions"] = machine.expressions
     if machine.dxf_assets:

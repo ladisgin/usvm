@@ -492,11 +492,34 @@ translate([0,0,-0.001]) linear_extrude(height=4.002) {
         self.analyze(1, "confirmed", probe)
         self.analyze(2, "error", dict(probe, min=probe["max"]))
 
-    def test_interior_layer_between_strips_uses_native_fallback(self):
-        self.model.write_text("cube([4,4,0.1],center=true);")
+    def test_layers_between_strips_avoid_native_fallback(self):
         probe = dict(kind="intersects_box", min=[-1]*3, max=[1]*3)
-        report = self.analyze(0, "no_violation", probe, "--geometry-engine", "hybrid")
+        bodies = [
+            "cube([4,4,0.1],center=true);",
+            """difference() {
+                cube(4,center=true);
+                translate([0,0, 1.55]) cube([6,6,3],center=true);
+                translate([0,0,-1.55]) cube([6,6,3],center=true);
+            }""",
+            """intersection() {
+                translate([ 1.45,0,0]) cube([3,4,4],center=true);
+                translate([-1.45,0,0]) cube([3,4,4],center=true);
+            }""",
+        ]
+        for source in bodies:
+            with self.subTest(source=source):
+                self.model.write_text("x=0; translate([x,0,x]) " + source)
+                opts = ("--inputs", '{"x":[0,0.15]}', "--geometry-engine")
+                report = self.analyze(0, "no_violation", probe, *opts, "hybrid")
+                m = report["analysis"]["metrics"]
+                self.assertEqual((2, 0, 0), (m["analyticalDecisions"], m["geometryFallbacks"], m["geometryEvaluations"]))
+                self.analyze(0, "no_violation", probe, *opts, "native")
+
+        # The two cutters overlap, so no part of the stock survives.
+        self.model.write_text(bodies[1].replace("1.55", "1.48"))
+        report = self.analyze(1, "confirmed", probe, "--geometry-engine", "hybrid")
         self.assertEqual(1, report["analysis"]["metrics"]["geometryFallbacks"])
+        self.assertIs(report["replay"]["observation"]["intersection_has_interior"], False)
 
     def test_interval_intersection_uses_interior_not_exterior_strip(self):
         self.model.write_text("x=0; translate([x,0,0]) cube(2);")

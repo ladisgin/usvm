@@ -312,6 +312,11 @@ internal class GeometryExecution(
         return shapes.map { tree(it, 1) }
     }
 
+    fun suggestProbes(value: Any?): JsonObject {
+        var visits = 0
+        return probeSuggestions(boundsTrees(selectedRoots(value)) { ++visits })
+    }
+
     fun idealSpatial(value: Any?, contract: IdealSpatialContract): JsonObject {
         boxChecks++
         var visits = 0
@@ -524,12 +529,10 @@ internal class GeometryExecution(
                                 coversByPair(check.box, (maxNodes - visits) / cost - remainingChecks, ::relationAt)
                             ) return@all true
                             if (check.partialOverlap && relation == BoxRelation.UNKNOWN) {
-                                // One strictly interior strip proves overlap. An exterior
-                                // strip never excludes material elsewhere in the box.
-                                for (strip in faceStrips(check.box)) {
-                                    if (cost > maxNodes - visits - cost * remainingChecks.toLong()) break
-                                    if (relationAt(strip) == BoxRelation.INSIDE) return@all true
-                                }
+                                // Reserve the later clauses. Never issue additional
+                                // native section queries to look for an interior web.
+                                if (cost > 0 && overlapsByStrips(check.box, (maxNodes - visits) / cost - remainingChecks,
+                                        { if (hasExtrusion) null else roots }, ::relationAt)) return@all true
                             } else if (pointProbe && relation == BoxRelation.UNKNOWN) {
                                 // One strictly opposite subvolume refutes the universal
                                 // requirement. Passing subvolumes never prove it.

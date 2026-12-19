@@ -50,8 +50,29 @@ class IdealSpatialTests(unittest.TestCase):
         self.run_model(body, probe, (0, "ideal_satisfied"))
         self.run_model(body, probe, (1, "ideal_violated"), domain=(3, 4))
         layer = "cube([4,4,0.1],center=true);"
-        self.run_model(layer, dict(probe, min=[-1]*3, max=[1]*3), (3, "inconclusive"), domain=(0, 0))
+        self.run_model(layer, dict(probe, min=[-1]*3, max=[1]*3), (0, "ideal_satisfied"), domain=(0, 0))
         self.run_model(body, dict(probe, kind="contains_box"), (3, "inconclusive"), domain=(0, 0))
+
+    def test_interior_web_is_common_to_the_entire_input_interval(self):
+        probe = dict(kind="intersects_box", min=[-1]*3, max=[1]*3)
+        web = """difference() {
+            cube(4,center=true);
+            translate([0,0,x+1.55]) cube([6,6,3],center=true);
+            translate([0,0,x-1.55]) cube([6,6,3],center=true);
+        }"""
+        seam = """intersection() {
+            translate([0,x+1.45,0]) cube([4,3,4],center=true);
+            translate([0,x-1.45,0]) cube([4,3,4],center=true);
+        }"""
+        opts = ("--interval-max-boxes", "1", "--ideal-resolution", "1")
+        for body in (web, seam):
+            cover = self.run_model(body, probe, (0, "ideal_satisfied"), domain=(.14, .16), args=opts)
+            self.assertEqual([{"x": [.14, .16]}], [leaf["inputs"] for leaf in cover["leaves"]])
+        # Touching and overlapping tools, and an input range where they may
+        # touch. A slice of the uncut stock would be a false certificate.
+        for shift in ("1.5", "1.49", "1.5+x"):
+            body = web.replace("x+1.55", shift).replace("x-1.55", "-(" + shift + ")")
+            self.run_model(body, probe, (3, "inconclusive"), args=opts)
 
     def test_genus_of_a_plate_with_two_separated_cuts(self):
         body = """linear_extrude(height=1) difference() {

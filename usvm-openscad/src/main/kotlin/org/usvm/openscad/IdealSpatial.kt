@@ -34,7 +34,9 @@ internal fun readIdealCsgContract(value: JsonElement): IdealSpatialContract {
 internal fun idealSpatialObservation(
     roots: List<BoundsNode>, contract: IdealSpatialContract, maxNodes: Int,
 ): JsonObject {
+    var visits = 0
     fun classify(node: BoundsNode, box: GeometryBox): BoxRelation {
+        visits++
         if (node.operator !in setOf("cube", "cylinder", "translate", "rotate", "difference", "intersection", "union"))
             unsupportedGeometry("Unsupported ideal probe operator: ${node.operator}")
         return classifyGeometry(node.operator, node.labels, node.values, node.children.size, box,
@@ -50,8 +52,8 @@ internal fun idealSpatialObservation(
     } else if (probe != null) {
         fun relationAt(box: GeometryBox) = unionRelations(roots.map { classify(it, box) })
         when (val relation = relationAt(probe.box)) {
-            BoxRelation.UNKNOWN -> if (probe.partialOverlap &&
-                faceStrips(probe.box).any { relationAt(it) == BoxRelation.INSIDE }) true else null
+            BoxRelation.UNKNOWN -> if (probe.partialOverlap && visits > 0 &&
+                overlapsByStrips(probe.box, maxNodes / visits - 1, { roots }, ::relationAt)) true else null
             else -> relation == probe.required
         }
     } else {

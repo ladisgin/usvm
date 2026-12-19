@@ -207,6 +207,8 @@ def make_parser():
                        help="count formal preview DNF products and literals for one configuration without rendering")
     query.add_argument("--polyhedron-faces", action="store_true",
                        help="inspect local points and faces of one polyhedron in a single configuration")
+    query.add_argument("--suggest-probes", action="store_true",
+                       help="suggest box pairs at cutter ends in one finite configuration without rendering")
     query.add_argument("--geometry", metavar="JSON|@FILE", help="check a property of the final rendered geometry")
     analyze.add_argument("--geometry-engine", choices=("symbolic", "hybrid", "native", "ideal-csg-z", "ideal-csg"),
                          help="symbolic CSG (default), finite analytical checks with render fallback, native rendering, or ideal CSG coverage")
@@ -438,7 +440,7 @@ def execute(args, *, series=None, specs=None):
         raise InputError("--interval-max-boxes requires --trig-mode interval or taylor")
     if args.interval_trace and not continuous:
         raise InputError("--interval-trace requires continuous inputs")
-    inspect_csg = args.polyhedron_faces or args.csg_complexity
+    inspect_csg = args.polyhedron_faces or args.csg_complexity or args.suggest_probes
     # lazy-union flattens several control nodes and suppresses the root union.
     # Preserve the original source for native geometry rather than inserting groups.
     if "lazy-union" in scad_profile.enabled_features():
@@ -560,7 +562,8 @@ def execute(args, *, series=None, specs=None):
                        diagnose_use_errors=args.diagnose_use_errors,
                        check_primitive_arguments=args.check_primitive_arguments, check_operands=args.check_operands,
                        observe_echo=args.observe_echo, inspect_faces=args.polyhedron_faces,
-                       inspect_complexity=args.csg_complexity, ideal_z=ideal_z, ideal_csg=ideal_csg, **target)
+                       inspect_complexity=args.csg_complexity, suggest_probes=args.suggest_probes,
+                       ideal_z=ideal_z, ideal_csg=ideal_csg, **target)
     if args.profile:
         program["nativeProfileId"] = args.profile["id"]
     if hybrid:
@@ -617,7 +620,8 @@ def execute(args, *, series=None, specs=None):
         else:
             concrete = replay(source, analysis["inputs"], analysis, libraries=roots,
                               timeout=max(0, deadline - time.monotonic()),
-                              final_render=args.polyhedron_faces or (geometry is not None and geometry["kind"] != "csg_complexity"),
+                              final_render=args.polyhedron_faces or args.suggest_probes or
+                              (geometry is not None and geometry["kind"] != "csg_complexity"),
                               use_diagnostics=use_diagnostics, preset=preset, entry_owner=owner, **target)
         if args.profile:
             concrete["profileId"] = args.profile["id"]
