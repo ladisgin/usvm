@@ -167,6 +167,13 @@ The C++ binding map can visit arguments in a different order for different param
 
 The probe covers up to 256 distinct groups with 2 to 64 ordinary names of at most 128 characters each. A single ordinary argument needs no measurement. An unavailable or incomplete measurement leaves the order guard in place. This mechanism excludes tail repetitions, special variables and built-in modules, which have separate binding rules.
 
+The built-in `lookup(key, table)` reads its arguments by position even when
+they have labels. In 2021.01 a finite numeric key causes one evaluation of
+the table. For any other key, including NaN and infinity, OpenSCAD evaluates
+the key again for its warning, skips the table and returns `undef`. This second
+evaluation can trigger assertions, emit echoes or advance the random stream.
+With either 2026 profile the machine evaluates each argument once in source order.
+
 ### Special arguments in OpenSCAD 2021.01
 
 For same-scope named modules and functions without special formal parameters,

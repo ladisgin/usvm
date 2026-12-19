@@ -281,6 +281,7 @@ private class Executor(
             ?: throw IllegalArgumentException("Expected a positive integer for limits.$key")
     }
     private val reclaimCalls = program["reclaimCallNodes"]?.asBoolean == true
+    private val legacy = (System.getenv("USVM_OPENSCAD_STANDARD") ?: "2021.01") == "2021.01"
     private val smallBranchFirst = program["smallBranchFirst"]?.asBoolean == true
     private val mergeLiteralIf = program["mergeLiteralIf"]?.asBoolean == true
     private val maxNodes = limit("maxNodes", 150_000)
@@ -924,9 +925,10 @@ private class Executor(
                     for (operand in operands.asReversed()) state.todo.addLast(eval(operand))
                 } else if (name == "object") {
                     state.todo.addLast(objectArguments(args, 0))
+                } else if (legacy && name == "lookup") {
+                    legacyLookup(state, args[0], args[1])
                 } else if ((name == "rands" || name == "rands_length" || name == "log" && args.size == 2 ||
-                        (name == "min" || name == "max") && args.size > 1) &&
-                    (System.getenv("USVM_OPENSCAD_STANDARD") ?: "2021.01") == "2021.01") {
+                        (name == "min" || name == "max") && args.size > 1) && legacy) {
                     state.todo.addLast(numericArguments(name, args, 0))
                 } else if (name == "&&" || name == "||") {
                     require(args.size == 2) { "Expected two operands for $name" }
@@ -946,6 +948,28 @@ private class Executor(
             }
             else -> stop(state, "Unknown IR instruction: $tag")
         }
+    }
+
+    // In 2021.01 lookup reads an invalid key again to format the warning.
+    // Even if that evaluation produces a finite number, the table is skipped.
+    private fun legacyLookup(state: MachineState, key: JsonElement, table: JsonElement) {
+        state.todo.addLast { s ->
+            val first = s.pop()
+            val finite = lift(s, listOf(first)) { (value) ->
+                value is Number && value.toDouble().isFinite() || intervalBoundsOrNull(value) != null
+            }
+            branch(s, finite, { valid ->
+                valid.todo.addLast { applyOperation(it, "lookup", listOf(first, it.pop())) }
+                valid.todo.addLast(eval(table))
+            }) { invalid ->
+                invalid.todo.addLast {
+                    it.pop()
+                    it.stack.addLast(diagrams.constant(null))
+                }
+                invalid.todo.addLast(eval(key))
+            }
+        }
+        state.todo.addLast(eval(key))
     }
 
     // The old EvalContext stops on a non-number before evaluating subsequent
@@ -1059,7 +1083,7 @@ private class Executor(
             state.env = outer.extend { putAll(captured) }
             // 2026 keeps the new iteration's frame. Only 2021.01 copies
             // finished updates into the mutable frame captured by the body.
-            if ((System.getenv("USVM_OPENSCAD_STANDARD") ?: "2021.01") != "2021.01") return@let
+            if (!legacy) return@let
             state.todo.addLast { done ->
                 done.env = done.env.extend {
                     for ((name, slot) in captured) {

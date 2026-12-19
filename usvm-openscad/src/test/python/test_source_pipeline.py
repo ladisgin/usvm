@@ -520,6 +520,48 @@ check(x=$fn,$fn=$fn);
         for flags in ([], ["--observe-echo"]):
             self.run_cli(1, "confirmed", "analyze", source, *flags)
 
+    def test_lookup_key_effects_follow_each_input(self):
+        source = self.write("lookup-keys.scad", """p=0;
+key=[2,undef,true,"x",[1],0/0,1/0,-1/0][p];
+v=lookup(arg=echo("key") key, arg=echo("table") assert(p==0) [[2,7]]);
+assert(p==0 ? v==7 : is_undef(v));
+""")
+        inputs = list(range(8))
+        report = self.run_cli(0, "no_violation", "analyze", source, "--observe-echo",
+                              "--inputs", json.dumps({"p": inputs}))
+        for p in inputs:
+            output = self.root / "keys.echo"
+            subprocess.run(["openscad", "-o", output, "-D", f"p={p}", source], check=True, timeout=30)
+            lines = output.read_text().splitlines()
+            self.assertFalse([line for line in lines if line.startswith("ERROR:")])
+            native = [json.loads(line[6:]) for line in lines if line.startswith("ECHO: ")]
+            actual = [e["arguments"][0]["value"] for e in report["analysis"]["echoEvents"]
+                      if e["inputs"]["p"] == p]
+            self.assertEqual(["key", "table" if p == 0 else "key"], native)
+            self.assertEqual(native, actual)
+
+    def test_lookup_repeated_key_can_fail_an_assertion(self):
+        source = self.write("lookup-draw.scad", """allow=true;
+first=rands(0,1,1,42);
+start=rands(0,1,0,42);
+function key() = assert(rands(0,1,1)==first || allow) undef;
+assert(is_undef(lookup(key=key(), table=[[0,1]])));
+""")
+        for flags in ([], ["--observe-echo"]):
+            report = self.run_cli(1, "confirmed", "analyze", source,
+                                  "--inputs", '{"allow":[true,false]}', *flags)
+            self.assertEqual({"allow": False}, report["analysis"]["inputs"])
+            self.assertEqual(4, report["analysis"]["source"]["line"])
+
+    def test_lookup_interval_keys_still_read_the_table(self):
+        source = self.write("lookup-interval.scad", """x=1;
+assert(lookup(x,[[0,7],[4,8]]) > 0);
+assert(lookup(max(x,2),[[0,7],[4,8]]) > 0);
+""")
+        for mode in ("interval", "taylor"):
+            self.run_cli(0, "no_violation", "analyze", source, "--trig-mode", mode,
+                         "--inputs", '{"x":{"real":[1,3]}}', "--interval-max-boxes", "1")
+
     def test_lookup_rounding_matches_native_residuals(self):
         # Subtract the common reference before echo so even one ulp remains visible.
         source = self.write("lookup-series.scad", """

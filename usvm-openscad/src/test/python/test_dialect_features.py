@@ -49,6 +49,13 @@ class DialectFeatures(unittest.TestCase):
             assert(!is_undef(log(0/0,2)));
         """)
         self.check("a=log(0/0,assert(false)1);\nassert(true);", "confirmed")
+        self.check("""
+            first=rands(0,1,1,42);
+            start=rands(0,1,0,42);
+            function key()=rands(0,1,1)==first ? undef : 1;
+            assert(is_undef(lookup(key(),assert(false) [[1,2]])));
+            assert(rands(0,1,1)[0]==rands(0,1,3,42)[2]);
+        """)
         self.check("child(assert(false)0);\ncube();", "confirmed",
                    "--geometry", '{"kind":"nonempty","dimension":3}')
 
@@ -199,6 +206,7 @@ class DialectFeatures(unittest.TestCase):
         self.exe = os.environ[key]
         self.options = ["--standard", standard, "--openscad", self.exe]
         self.random_sequence()
+        self.check("v=lookup(undef,assert(false) [[0,1]]);\nassert(is_undef(v));", "confirmed")
         self.check("cube(size=assert(false) 1,size=2); assert(true);", "confirmed")
         self.check("cube(1,false,assert(false) 0); assert(true);", "confirmed")
         self.check("assert(is_undef(max([false,-15,-12])) && is_undef(min([3,false,1])));")
