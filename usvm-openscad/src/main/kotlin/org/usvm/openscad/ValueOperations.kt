@@ -176,6 +176,7 @@ object ValueOperations {
             "lookup" -> lookup(a, b)
             "search" -> search(args)
             "child_selector" -> if (a is List<*>) a.map(::childSelector) else childSelector(a)
+            "parent_selector" -> parentSelector(a)
             "rands", "rands_dev" -> scadRandom(args, name == "rands_dev")
             "rands_length", "rands_dev_length" -> randomLength(args, name == "rands_dev_length")
             else -> throw UnsupportedOperationException("Unknown OpenSCAD primitive '$name'")
@@ -586,6 +587,20 @@ object ValueOperations {
         if (value !is Number || !value.toDouble().isNaN()) return value
         if (nanSelectsFirst != true) throw UnsupportedOperationException("Unknown native children(NaN) conversion")
         return 0.0
+    }
+
+    // parent_module casts its argument independently of children and ordinary indexing.
+    private val nanSelectsCurrentModule by lazy {
+        probeNativeChoice("""module m(){x=parent_module(0/0); echo(is_undef(x),x=="m");} m();""")
+    }
+
+    private fun parentSelector(value: Any?): Any? {
+        if (value !is Number || !value.toDouble().isNaN()) return value
+        return when (nanSelectsCurrentModule) {
+            true -> 0.0
+            false -> null
+            null -> throw UnsupportedOperationException("Unknown native parent_module(NaN) conversion")
+        }
     }
 
     // Both search parameters are cast to unsigned int in OpenSCAD. Outside

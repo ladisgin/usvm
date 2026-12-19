@@ -1950,7 +1950,7 @@ class SourceCompiler(Compiler):
             if not n.arguments:
                 index = lit(1)
             elif len(n.arguments) == 1:
-                index = args[0][1]
+                index = ["op", "parent_selector", args[0][1]]
             else:
                 return self.evaluate_args(n.arguments, env, lit(None)) if modern_standard() else lit(None)
             return ["op", "index", ["var", "$#moduleStack"], index]

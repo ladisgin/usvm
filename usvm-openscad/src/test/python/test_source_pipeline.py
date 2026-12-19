@@ -520,6 +520,61 @@ check(x=$fn,$fn=$fn);
         for flags in ([], ["--observe-echo"]):
             self.run_cli(1, "confirmed", "analyze", source, *flags)
 
+    def test_parent_module_nan_matches_selected_executable(self):
+        probe = self.write("cast.scad", 'module m(){x=parent_module(0/0); echo(is_undef(x),x=="m");} m();')
+        out = self.root / "cast.echo"
+        subprocess.run(["openscad", "-o", out, probe], check=True, timeout=30)
+        code, status = {"ECHO: false, true": (1, "confirmed"),
+                        "ECHO: true, false": (0, "no_violation")}.get(out.read_text().strip(), (3, "unsupported"))
+        for index in ("p/p", "arg=p/p"):
+            source = self.write("parent.scad", f"""p=1;
+module m(){{
+    assert(is_undef(parent_module({index})));
+}}
+m();
+""")
+            for flags in ([], ["--observe-echo"]):
+                result = self.run_cli(code, status, "analyze", source, "--inputs", '{"p":[1,0]}', *flags)
+                if status == "confirmed":
+                    self.assertEqual({"p": 0}, result["analysis"]["inputs"])
+                    self.assertEqual(3, result["analysis"]["source"]["line"])
+
+    def test_parent_module_continuous_index(self):
+        source = self.write("index.scad", """p=0;
+module outer(){ inner(); }
+module inner(){ assert(parent_module(p)==(p<1 ? "inner" : "outer")); }
+outer();
+""")
+        for lo, hi in ((.1, .9), (1.1, 1.9)):
+            self.run_cli(0, "no_violation", "analyze", source,
+                         "--inputs", json.dumps({"p": {"real": [lo, hi]}}),
+                         "--trig-mode", "interval", "--interval-max-boxes", "1")
+
+    def test_parent_module_preserves_other_indices(self):
+        source = self.write("selector.scad", """
+module outer() { nested(); }
+module nested() {
+    assert(parent_module(-0.9)=="nested" && parent_module(arg=1.5)=="outer" && parent_module()=="outer");
+    assert(is_undef(parent_module(false)) && is_undef(parent_module([0/0])) && is_undef(parent_module(1/0)));
+    assert(is_undef([1,2][0/0]) && is_undef("ab"[0/0]) && is_undef([2:4][0/0]));
+}
+outer();
+""")
+        self.run_cli(0, "no_violation", "analyze", source)
+
+    @unittest.skipUnless(os.name == "posix", "requires an executable script")
+    def test_parent_module_requires_unambiguous_nan_probe(self):
+        fake = self.write("openscad", '#!/bin/sh\necho "$PRETEND_ECHO" > "$2"\n')
+        fake.chmod(0o700)
+        nan = ["op", "/", ["lit", 0], ["lit", 0]]
+        key = ["op", "parent_selector", nan]
+        path = self.write("parent.json", json.dumps({"inputs": {}, "goal": ["op", "==", key, ["lit", 0]]}))
+        for answer, status in (("ECHO: false, true", "no_violation"), ("ECHO: true, false", "candidate"),
+                               ("ECHO: false, false", "unsupported"), ("WARNING\nECHO: true, false", "unsupported")):
+            with patch.dict(os.environ, USVM_OPENSCAD_EXECUTABLE=str(fake), USVM_OPENSCAD_STANDARD="2021.01",
+                            USVM_OPENSCAD_ENABLE="", PRETEND_ECHO=answer):
+                self.run_cli(0, status, "machine", path)
+
     def test_lookup_key_effects_follow_each_input(self):
         source = self.write("lookup-keys.scad", """p=0;
 key=[2,undef,true,"x",[1],0/0,1/0,-1/0][p];

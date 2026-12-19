@@ -340,7 +340,8 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
                 val counts = when (op) {
                     "!", "len", "range_length", "ord", "is_undef", "is_num", "is_string", "is_bool", "is_list", "abs", "floor",
                     "ceil", "round", "sqrt", "ln", "exp", "sin", "cos", "tan", "asin", "acos", "atan",
-                    "is_function", "norm", "sign", "flatten1", "version_num", "~", "is_object", "each" -> 1..1
+                    "is_function", "norm", "sign", "flatten1", "version_num", "~", "is_object", "each",
+                    "parent_selector" -> 1..1
                     "==", "!=", "<", "<=", ">", ">=", "&&", "||", "*", "/", "%", "^", "pow",
                     "atan2", "cross", "lookup", "index", "member", "swizzle", "translate_point", "geom_root", "geom_check",
                     "&", "|", "<<", ">>", "has_key" -> 2..2

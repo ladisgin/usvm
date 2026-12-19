@@ -174,6 +174,12 @@ the key again for its warning, skips the table and returns `undef`. This second
 evaluation can trigger assertions, emit echoes or advance the random stream.
 With either 2026 profile the machine evaluates each argument once in source order.
 
+For `parent_module(index)` a NaN index can select the current module on some
+builds. The machine probes the selected executable on the first such argument.
+A clean answer selects either index zero or `undef`. A warning, failed probe or
+ambiguous result gives `unsupported`. Ordinary vector, string and range indices
+are evaluated separately and return `undef` for NaN.
+
 ### Special arguments in OpenSCAD 2021.01
 
 For same-scope named modules and functions without special formal parameters,

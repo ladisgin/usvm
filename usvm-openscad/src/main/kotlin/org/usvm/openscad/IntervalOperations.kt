@@ -283,7 +283,7 @@ private fun intervalOperation(
             ) return op == "!="
         }
         "is_num" -> return intervalBoundsOrNull(first) != null || ValueOperations.apply(op, args) == true
-        "object", "is_object", "has_key", "each", "child_selector",
+        "object", "is_object", "has_key", "each", "child_selector", "parent_selector",
         "is_bool", "is_undef", "is_string", "is_function", "is_list", "len", "concat", "flatten1", "member", "swizzle" ->
             return ValueOperations.apply(op, args)
         "range" -> {
