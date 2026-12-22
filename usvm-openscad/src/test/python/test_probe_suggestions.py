@@ -80,6 +80,59 @@ if ($preview) cube(1); else part(depth);
             self.assertEqual("error", rejected["status"])
             self.assertIn("--radial-probes requires", rejected["reason"])
 
+    def test_radial_offset_flags_require_radial_mode_and_valid_values(self):
+        for name in ("--radial-scale", "--radial-wall-thickness"):
+            args = ("--suggest-probes", "--inputs", "{}")
+            self.assertEqual("error", self.cli(2, *args, name, "0.5")["status"])
+            values = ["0", "-1", "nan", "inf"]
+            if name == "--radial-scale":
+                values.append("1.1")
+            for value in values:
+                with self.subTest(name=name, value=value):
+                    rejected = self.cli(2, *args, "--radial-probes", name, value)
+                    self.assertEqual("error", rejected["status"])
+                    self.assertIn(name, rejected["reason"])
+
+    def test_radial_thickness_finds_a_thin_wall_and_detects_a_real_opening(self):
+        self.file.write_text("""
+            r=10;
+            slot=false;
+            difference() {
+                cube([21.2,24,6],center=true);
+                cylinder(r=r,h=24,center=true,$fn=32);
+                if (slot) translate([10,0,0]) cube([3,2,8],center=true);
+            }
+        """)
+        args = ("--suggest-probes", "--radial-probes", "--inputs", "{}")
+        original = self.cli(0, *args)
+        self.assertNotIn("radialScale", original)
+        self.assertNotIn("radialWallThickness", original)
+        far = original["analysis"]["probeSuggestions"]["pairs"][1]
+        options = ("--radial-scale", "0.5", "--radial-wall-thickness", "0.6")
+        adjusted = self.cli(0, *args, *options)
+        self.assertEqual((0.5, 0.6), (adjusted["radialScale"], adjusted["radialWallThickness"]))
+        near = adjusted["analysis"]["probeSuggestions"]["pairs"][1]
+        self.assertEqual(far["inner"], near["inner"])
+        self.assertAlmostEqual(10.1, near["outer"]["min"][0])
+        self.assertAlmostEqual(10.3, near["outer"]["max"][0])
+        self.assertLessEqual(near["outer"]["max"][0] - 10, 0.3)
+        tracked = self.cli(0, "--track-probes", "--radial-probes", "--inputs", '{"r":[10,8]}', *options)
+        frames = tracked["analysis"]["probeTracking"]["frames"]
+        self.assertEqual(near["outer"], frames[0]["pairs"][1]["outer"])
+        self.assertAlmostEqual(8.3, frames[1]["pairs"][1]["outer"]["max"][0])
+        prop = {"kind": "all", "checks": [{"kind": "disjoint_box", **near["inner"]},
+                                         {"kind": "disjoint_box", **far["outer"]},
+                                         {"kind": "contains_box", **near["outer"]},
+                                         {"kind": "intersects_box", **near["outer"]}]}
+        for engine in ("symbolic", "native"):
+            cmd = ("--geometry-engine", engine, "--geometry", json.dumps(prop), "--inputs")
+            self.assertEqual("no_violation", self.cli(0, *cmd, "{}")["status"])
+            opened = self.cli(1, *cmd, '{"slot":[false,true]}')
+            self.assertEqual("confirmed", opened["status"])
+            self.assertEqual({"slot": True}, opened.get("analysis", opened)["inputs"])
+            checks = opened.get("replay", opened)["observation"]["checks"]
+            self.assertEqual([True, True, False, False], [c["passed"] for c in checks])
+
     def test_fixed_cut_and_native_change(self):
         r = self.cli(0, "--suggest-probes", "--inputs", "{}")
         self.assertEqual("observed", r["status"])

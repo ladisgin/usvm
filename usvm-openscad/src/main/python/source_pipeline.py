@@ -215,6 +215,10 @@ def make_parser():
                        help="match cutter ends across finite choices of one input without rendering")
     analyze.add_argument("--radial-probes", action="store_true",
                          help="with --suggest-probes or --track-probes, sample cylinder walls instead of cutter ends")
+    analyze.add_argument("--radial-scale", type=float, metavar="S",
+                         help="scale outer radial boxes and their distance from the cutter by 0 < S <= 1")
+    analyze.add_argument("--radial-wall-thickness", type=float, metavar="T",
+                         help="keep outer radial boxes within half of T model units from the nominal cutter wall")
     query.add_argument("--geometry", metavar="JSON|@FILE", help="check a property of the final rendered geometry")
     analyze.add_argument("--geometry-engine", choices=("symbolic", "hybrid", "native", "ideal-csg-z", "ideal-csg"),
                          help="symbolic CSG (default), finite analytical checks with render fallback, native rendering, or ideal CSG coverage")
@@ -507,6 +511,14 @@ def execute(args, *, series=None, specs=None):
         if not (args.suggest_probes or args.track_probes):
             raise InputError("--radial-probes requires --suggest-probes or --track-probes")
         report["radialProbes"] = True
+    for flag, field, value in (("--radial-scale", "radialScale", args.radial_scale),
+                               ("--radial-wall-thickness", "radialWallThickness", args.radial_wall_thickness)):
+        if value is not None:
+            if not args.radial_probes or not math.isfinite(value) or value <= 0:
+                raise InputError(f"{flag} requires --radial-probes and a positive finite number")
+            if field == "radialScale" and value > 1:
+                raise InputError("--radial-scale must not exceed 1")
+            report[field] = value
     if args.track_probes:
         axes = [values for values in domains.values() if len(values) > 1]
         if (mode not in ("model", "module") or continuous or len(axes) != 1 or len(axes[0]) > 16
@@ -587,6 +599,9 @@ def execute(args, *, series=None, specs=None):
                        inspect_complexity=args.csg_complexity, suggest_probes=args.suggest_probes,
                        track_probes=args.track_probes, radial_probes=args.radial_probes,
                        ideal_z=ideal_z, ideal_csg=ideal_csg, **target)
+    for field in ("radialScale", "radialWallThickness"):
+        if field in report:
+            program[field] = report[field]
     if args.profile:
         program["nativeProfileId"] = args.profile["id"]
     if hybrid:

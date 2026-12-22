@@ -171,7 +171,31 @@ private fun Cutter.endPairs(operator: String, world: Transform): List<ProbePair>
     )
 }
 
-private fun Cutter.radialPairs(world: Transform): List<ProbePair> {
+internal data class RadialOffsets(val scale: Double = 1.0, val wallThickness: Double? = null)
+
+// The pivot is the point at the nominal radius, transformed into model coordinates.
+// Locate its normal after any axis swaps or reflections. Only the outer box moves.
+private fun ProbeBox.towards(pivot: Position, offsets: RadialOffsets): ProbeBox {
+    val axis = min.indices.singleOrNull { pivot[it] < min[it] || pivot[it] > max[it] } ?: invalid()
+    val far = maxOf(max[axis] - pivot[axis], pivot[axis] - min[axis])
+    if (!far.isFinite()) invalid()
+    val limit = offsets.wallThickness?.div(2) ?: Double.POSITIVE_INFINITY
+    val scale = minOf(offsets.scale, limit / far)
+    if (scale == 1.0) return this
+    fun move(corner: Position) = List(3) { i ->
+        val value = pivot[i] + (corner[i] - pivot[i]) * scale
+        // Addition at a translated origin may round one step past the bound.
+        if (i == axis && kotlin.math.abs(value - pivot[i]) > limit) Math.nextAfter(value, pivot[i]) else value
+    }
+    val low = move(min)
+    val high = move(max)
+    if (low.indices.any { !(low[it] < high[it]) || !(high[it] - low[it]).isFinite() } ||
+        pivot[axis] in low[axis]..high[axis] ||
+        maxOf(high[axis] - pivot[axis], pivot[axis] - low[axis]) > limit) invalid()
+    return ProbeBox(low, high)
+}
+
+private fun Cutter.radialPairs(world: Transform, offsets: RadialOffsets): List<ProbePair> {
     val z = (lower.z + upper.z) / 2
     val radius = lower.dx
     // In the nominal regular n-gon, the farthest inner corner has radius at
@@ -180,13 +204,16 @@ private fun Cutter.radialPairs(world: Transform): List<ProbePair> {
     val fine = fn in 10.0..256.0 && radius >= 1.0 / 1048576
     val inner = radius * (if (fine) 0.875 else 0.375)
     val outer = radius * 1.125
-    fun atX(offset: Double) = box(offset, 0.0, z, world)
-    fun atY(offset: Double) = box(0.0, offset, z, world)
+    fun side(label: String, dx: Double, dy: Double): ProbePair {
+        fun at(distance: Double) = box(dx * distance, dy * distance, z, world)
+        val outside = at(outer)
+        val adjusted = if (offsets.scale == 1.0 && offsets.wallThickness == null) outside
+            else outside.towards(world(listOf(dx * radius, dy * radius, z)), offsets)
+        return pair("cylinder", label, at(inner), adjusted)
+    }
     return listOf(
-        pair("cylinder", "x-", atX(-inner), atX(-outer)),
-        pair("cylinder", "x+", atX(inner), atX(outer)),
-        pair("cylinder", "y-", atY(-inner), atY(-outer)),
-        pair("cylinder", "y+", atY(inner), atY(outer)),
+        side("x-", -1.0, 0.0), side("x+", 1.0, 0.0),
+        side("y-", 0.0, -1.0), side("y+", 0.0, 1.0),
     )
 }
 
@@ -245,6 +272,7 @@ private class ProbeFrame(
 internal fun probeSuggestions(
     roots: List<BoundsNode>, maxNodes: Int, keys: MutableMap<List<*>, Int>? = null,
     paths: ProbePathBudget = ProbePathBudget(), radial: Boolean = false,
+    offsets: RadialOffsets = RadialOffsets(),
 ): JsonObject {
     val census = countOccurrences(roots, maxNodes, keys != null)
     val pairs = mutableListOf<ProbePair>()
@@ -277,7 +305,7 @@ internal fun probeSuggestions(
                 remaining -= transforms.size
                 if (remaining < 0) throw DiagramBudgetExceeded("Probe transformation work exceeds $transformBudget steps")
                 // Emit a complete group or none, even when a later box collapses.
-                val group = if (radial) cutter.radialPairs(world) else cutter.endPairs(node.operator, world)
+                val group = if (radial) cutter.radialPairs(world, offsets) else cutter.endPairs(node.operator, world)
                 if (pairs.size == maxPairs) {
                     truncated = true
                     continue

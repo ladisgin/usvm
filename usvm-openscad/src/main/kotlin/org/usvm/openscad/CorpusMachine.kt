@@ -291,6 +291,7 @@ private class Executor(
     private val geometry = sharedGeometry ?: GeometryExecution(
         maxNodes, limit("maxGeometryEvaluations", 512), readDxfAssets(program),
         hybrid = program.has("hybridGeometry"), radialProbes = radialProbes,
+        offsets = RadialOffsets(program["radialScale"]?.asDouble ?: 1.0, program["radialWallThickness"]?.asDouble),
     )
     private val expressions = program.getAsJsonArray("expressions") ?: JsonArray()
     private val functions = program.getAsJsonObject("functions") ?: JsonObject()

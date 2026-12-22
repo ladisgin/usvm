@@ -43,6 +43,7 @@ internal class GeometryExecution(
     private val continuousSearch: Boolean = false,
     private val hybrid: Boolean = false,
     private val radialProbes: Boolean = false,
+    private val offsets: RadialOffsets = RadialOffsets(),
     private val measure: (String, String) -> Boolean = { source, contract -> measureGeometry(source, contract, assets) },
 ) {
     private data class Root(val site: String, val handle: Int, val continuous: Boolean)
@@ -351,11 +352,11 @@ internal class GeometryExecution(
     }
 
     fun suggestProbes(value: Any?): JsonObject =
-        probeSuggestions(ProbeChildren(selectedRoots(value)), maxNodes, radial = radialProbes)
+        probeSuggestions(ProbeChildren(selectedRoots(value)), maxNodes, radial = radialProbes, offsets = offsets)
 
     fun trackingFrame(
         value: Any?, keys: MutableMap<List<*>, Int>, paths: ProbePathBudget = ProbePathBudget(),
-    ): JsonObject = probeSuggestions(ProbeChildren(selectedRoots(value)), maxNodes, keys, paths, radialProbes)
+    ): JsonObject = probeSuggestions(ProbeChildren(selectedRoots(value)), maxNodes, keys, paths, radialProbes, offsets)
 
     fun idealSpatial(value: Any?, contract: IdealSpatialContract): JsonObject {
         boxChecks++

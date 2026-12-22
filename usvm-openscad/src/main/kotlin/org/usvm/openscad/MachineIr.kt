@@ -146,6 +146,13 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
             "radialProbes requires a probe observation"
         }
     }
+    for (field in listOf("radialScale", "radialWallThickness")) {
+        program[field]?.let {
+            require(program["radialProbes"]?.asBoolean == true && it.isJsonPrimitive &&
+                it.asJsonPrimitive.isNumber && it.asDouble.isFinite() && it.asDouble > 0.0 &&
+                (field != "radialScale" || it.asDouble <= 1.0)) { "Invalid $field for radial probes" }
+        }
+    }
     program["observation"]?.let {
         if (name(it, "observation") == "track_probes") {
             val varying = inputs.entrySet().map { it.value.asJsonArray }.filter { it.size() > 1 }.singleOrNull()

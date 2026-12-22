@@ -441,6 +441,25 @@ to allow even triangular cross sections. Check both boxes against
 the final part before interpreting a change. A nearby slot can leave
 the outer probe empty. Four samples cannot certify a complete wall.
 
+For a thin wall, repeat the observation with a smaller outer box.
+
+```sh
+usvm-openscad analyze part.scad --inputs '{}' --suggest-probes --radial-probes --radial-scale 0.25
+usvm-openscad analyze part.scad --inputs '{"r":[8,6,10]}' --track-probes --radial-probes --radial-wall-thickness 0.6
+```
+
+`--radial-scale S` (0 < S ≤ 1, default 1) scales the outer box about
+the point at the nominal cutter radius at mid-height. This scales its
+gap and all three dimensions together. The inner box stays fixed.
+With `--radial-wall-thickness T`, supply a positive nominal thickness
+in model units. For each direction the scale is capped at (T/2)/f,
+where f is the distance along the transformed normal to the original
+far face. Both options require `--radial-probes`. If rounding collapses
+a scaled box or closes its gap, the whole cutter group is skipped.
+The thickness is a placement hint. Verify each box against material
+using `intersects_box` for contact with positive volume and
+`contains_box` for complete coverage.
+
 ### Tracking probes when one parameter varies
 
 ```sh

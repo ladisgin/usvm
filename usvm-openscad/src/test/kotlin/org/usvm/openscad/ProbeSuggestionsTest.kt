@@ -151,6 +151,57 @@ class ProbeSuggestionsTest {
     }
 
     @Test
+    fun radialOffsetsUseTheWorldNormalAndScaleAllThreeDimensions() {
+        // h < r: the local outer box spans 1.5 to 2.5 beyond the nominal wall.
+        val tool = node("cylinder", "r" to 16, "h" to 8)
+        val rows = listOf(listOf(0, 0.5, 0, 4), listOf(0, 0, 2, -1), listOf(-4, 0, 0, 10))
+        val placed = wrapper("multmatrix", rows, tool)
+        val roots = listOf(node("difference", children = listOf(cube, placed)))
+        val original = radial(placed)
+        val report = probeSuggestions(roots, 100, radial = true, offsets = RadialOffsets(scale = 0.5, wallThickness = 5.0))
+        for (i in 0..3) assertEquals(original.pair(i)["inner"], report.pair(i)["inner"])
+        // Local +X points along world -Z. The cap reduces the scale to 2.5 / 10.
+        checkBox(report.pair(1), "outer", "[3.9375,6.75,-56.5]", "[4.0625,7.25,-55.5]")
+        // Local +Y points along world +X. Here the requested scale is tighter.
+        checkBox(report.pair(3), "outer", "[12.375,6.5,9]", "[12.625,7.5,11]")
+    }
+
+    @Test
+    fun roundedOuterBoxesCannotTouchTheCutOrLeavePartialGroups() {
+        // At 2^50 the positive X spacing is 0.25. A 0.125 gap rounds to zero.
+        val shifted = wrapper("translate", listOf(1125899906842624.0, 0, 0), cylinder)
+        val roots = listOf(node("difference", children = listOf(cube, shifted, cylinder)))
+        val report = probeSuggestions(roots, 100, radial = true, offsets = RadialOffsets(scale = 0.125))
+        assertEquals(1, report["skipped"].asInt)
+        assertEquals(4, report.getAsJsonArray("pairs").size())
+        assertEquals("[0,2]", report.pair(0)["path"].toString())
+        val collapsed = probeSuggestions(roots, 100, radial = true, offsets = RadialOffsets(wallThickness = 1e-30))
+        assertEquals(2, collapsed["skipped"].asInt)
+        assertEquals(0, collapsed.getAsJsonArray("pairs").size())
+    }
+
+    @Test
+    fun radialOffsetIrRequiresFiniteNumbersAndEnabledRadialProbes() {
+        val base = """{"inputs":{},"goal":["lit",true],"observation":"suggest_probes"}"""
+        for (field in listOf("radialScale", "radialWallThickness")) {
+            val program = JsonParser.parseString(base).asJsonObject
+            program.addProperty(field, 1.0)
+            assertFailsWith<IllegalArgumentException> { validateMachineIr(program) }
+            program.addProperty("radialProbes", false)
+            assertFailsWith<IllegalArgumentException> { validateMachineIr(program) }
+            program.addProperty("radialProbes", true)
+            validateMachineIr(program)
+            for (bad in listOf("0", "-1", "1e999", "\"0.5\"", "true", "null")) {
+                program.add(field, JsonParser.parseString(bad))
+                assertFailsWith<IllegalArgumentException> { validateMachineIr(program) }
+            }
+            program.addProperty(field, 1.5)
+            if (field == "radialScale") assertFailsWith<IllegalArgumentException> { validateMachineIr(program) }
+            else validateMachineIr(program)
+        }
+    }
+
+    @Test
     fun coarseOrUnknownFacetingMovesInnerBoxesCloserToAxis() {
         for (fn in listOf(0, 3, 9, 10, 256, 257)) {
             val tool = node("cylinder", "h" to 40, "center" to true, "d1" to 32, "d2" to 32, "\$fn" to fn)
