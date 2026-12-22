@@ -1290,10 +1290,13 @@ def entry_file(source, kind, name, libraries=(), *, deadline=None):
     return scope.path
 
 
-def discover(source, libraries=()):
+def discover(source, libraries=(), *, model_entry=False):
     project = SourceProject(source, libraries)
     entry = project.scope(project.root)
     result = {"parameters": [], "functions": [], "modules": [], "files": list(map(str, project.files))}
+    if model_entry:
+        from model_entry import classify_entry
+        result["modelEntry"] = classify_entry(project, entry, SourceCompiler.PRIMITIVES, SourceCompiler.GROUPS)
     if project.fonts:
         result["fonts"] = list(map(str, project.fonts))
     for name, span in entry.globals.items():

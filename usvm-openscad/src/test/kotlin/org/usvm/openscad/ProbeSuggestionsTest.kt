@@ -116,6 +116,36 @@ class ProbeSuggestionsTest {
     }
 
     @Test
+    fun renderPreservesCutterPolarityPathAndNodeBudget() {
+        val inner = node("difference", children = listOf(cylinder, cube))
+        val wrapped = node("render", children = listOf(inner))
+        val report = cuts(wrapped)
+        assertEquals(6, report["visited"].asInt)
+        assertEquals(4, report["maxDepth"].asInt)
+        assertEquals(2, report.getAsJsonArray("pairs").size())
+        assertEquals("cylinder", report.pair(0)["operator"].asString)
+        assertEquals("[0,1,0,0]", report.pair(0)["path"].toString())
+        checkBox(report.pair(0), "inner", "[-1,-1,1]", "[1,1,3]")
+
+        val root = probeSuggestions(listOf(wrapped), maxNodes = 4)
+        assertEquals("cube", root.pair(0)["operator"].asString)
+        assertEquals("[0,0,1]", root.pair(0)["path"].toString())
+        assertFailsWith<DiagramBudgetExceeded> { probeSuggestions(listOf(wrapped), maxNodes = 3) }
+    }
+
+    @Test
+    fun renderRequiresOneChildAndNoArguments() {
+        val report = cuts(
+            node("render"), node("render", children = listOf(cylinder, cube)),
+            wrapper("render", 2, cylinder), node("render", "convexity" to 2, children = listOf(cylinder)),
+            node("render", children = listOf(wrapper("rotate", 45, cylinder))), cube,
+        )
+        assertEquals(JsonParser.parseString("""{"render":4,"rotate":1}"""), report["skippedByOperator"])
+        assertEquals(2, report.getAsJsonArray("pairs").size())
+        assertEquals("[0,6]", report.pair(0)["path"].toString())
+    }
+
+    @Test
     fun unsupportedSubtreesAndCollapsedBoxesAreSkippedIndividually() {
         val invalid = listOf(
             node("hull", children = listOf(cylinder, cube)), node("cube", "size" to -1),

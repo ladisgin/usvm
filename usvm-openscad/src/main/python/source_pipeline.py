@@ -160,6 +160,8 @@ def make_parser():
     parser = argparse.ArgumentParser(prog="usvm-openscad", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     inspect = commands.add_parser("inspect", help="list source files or inspect declarations and parameters")
+    inspect.add_argument("--model-entry", action="store_true",
+                         help="classify top-level model calls at source defaults without executing their bodies")
     inspect.add_argument("--probe-parameters", action="store_true",
                          help="suggest visible size parameters and nearby values for cutter tracking")
     analyze = commands.add_parser("analyze", help="execute a model, or check a library entry")
@@ -407,12 +409,16 @@ def execute(args, *, series=None, specs=None):
     controls = args.customizer or args.param_file is not None or args.preset_file is not None or args.preset is not None
     source, info = choose_source(args)
     if source is None:
+        if args.model_entry:
+            raise InputError("Select --entry to inspect top-level model calls")
         if controls or args.probe_parameters:
             raise InputError("Select --entry to inspect parameters")
         return info, 0
     roots = info
     if args.command == "inspect":
-        declarations = discover(source, libraries=roots)
+        if controls and args.model_entry:
+            raise InputError("--model-entry inspects source defaults without Customizer overrides")
+        declarations = discover(source, libraries=roots, model_entry=args.model_entry)
         if args.probe_parameters:
             if controls:
                 raise InputError("--probe-parameters inspects source defaults without Customizer overrides")

@@ -49,6 +49,33 @@ if ($preview) cube(1); else part(depth);
         self.assertEqual("no_violation", self.cli(0, "--inputs", "{}", "--geometry-engine", "native",
                                                   "--geometry", json.dumps(prop))["status"])
 
+    def test_render_preserves_radial_suggestions_and_tracking(self):
+        self.file.write_text("""
+            x=0;
+            render() difference() {
+                cube(20,center=true);
+                translate([x,0,0]) cylinder(h=24,r=2,center=true,$fn=32);
+            }
+        """)
+        flags = ("--radial-probes", "--inputs")
+        suggested = self.cli(0, "--suggest-probes", *flags, "{}")["analysis"]
+        tracked = self.cli(0, "--track-probes", *flags, '{"x":[0,2]}')["analysis"]
+        for result in (suggested, tracked):
+            self.assertEqual(0, result["metrics"]["geometryEvaluations"])
+        pairs = suggested["probeSuggestions"]["pairs"]
+        self.assertEqual(["x-", "x+", "y-", "y+"], [p["cap"] for p in pairs])
+        tracking = tracked["probeTracking"]
+        for i, pair in enumerate(pairs):
+            ref = tracking["frames"][0]["pairs"][i]
+            self.assertEqual(pair, {k: ref[k] for k in pair})
+        self.assertEqual([dict(reference=i, current=i, state="matched", cutterChanged=True, probeChanged=True)
+                          for i in range(4)], tracking["comparisons"][0]["matches"])
+        prop = {"kind": "all", "checks": [{"kind": "disjoint_box", **pairs[0]["inner"]},
+                                         {"kind": "intersects_box", **pairs[0]["outer"]}]}
+        for engine in ("symbolic", "native"):
+            result = self.cli(0, "--inputs", "{}", "--geometry-engine", engine, "--geometry", json.dumps(prop))
+            self.assertEqual("no_violation", result["status"])
+
     def test_radial_probes_distinguish_through_hole_walls_from_open_ends(self):
         self.file.write_text("""
             difference() {

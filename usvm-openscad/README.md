@@ -46,6 +46,38 @@ Paths in `include <…>` and `use <…>` are resolved relative to the importing 
 
 An `include` can supply part of an expression, a modifier, or a module body. The frontend expands the included tokens in the enclosing translation unit before indexing declarations. A `use` still starts its own unit. Analysis and native replay use the original files. For a node spanning multiple files, the reported location covers the first contiguous part of the node in its starting file. Nested assertions and asset references retain their own physical origins. If OpenSCAD reports a different file or line for a split assertion, replay returns `unconfirmed`.
 
+### Check for a top-level model call
+
+```sh
+"$cli" inspect part.scad --model-entry
+"$cli" analyze part.scad --inputs '{}' --geometry '{"kind":"nonempty","dimension":3}'
+```
+
+Use the optional `modelEntry` field to decide whether to check the original
+file at its defaults. It requires a file or `--entry` without Customizer or
+preset overrides. The inspection follows included statements and resolves
+visible modules from `use`. It reports the first call with the strongest
+evidence, in the following order.
+
+* `active` identifies a primitive or user module call, even if its body
+  produces nothing. Standard grouping and transformation calls are traversed.
+  In 2021.01, extrusions with a `file` argument or a positional string
+  literal in the first slot supply their own profile.
+* `indeterminate` covers unknown modules, loops and unresolved conditions.
+  The check only resolves Boolean literals, unshadowed global Boolean
+  literals and logical negation. It leaves local bindings unresolved.
+* `disabled` covers calls under `*`, background `%` or an inactive branch.
+  A root mark `!` can lift background on its own call or ancestors.
+* `absent` means there is no such call. Declarations and standalone
+  `echo` and `assert` statements do not count.
+
+The first three statuses include a reason and source position. This is a
+syntactic filter. It does not evaluate arguments, assertions or module
+bodies, choose among competing roots, infer the dimension or establish
+that geometry exists.
+Choose the expected dimension when checking `nonempty`. An empty result
+can be intentional.
+
 ### Choose the OpenSCAD dialect
 
 Both `inspect` and `analyze` accept `--standard 2021.01` (default), `--standard 2026.11-RC1` and `--standard 2026-dev`. Pass `--openscad PATH` to select the native executable used throughout analysis and replay. The CLI checks the binary version even for the default dialect. For 2026 it also probes dialect-specific behavior. With explicit selection, the JSON `profile` records the selected binary, hash, capabilities and settings. A mismatch stops analysis.
@@ -405,7 +437,12 @@ operator of each such subtree. `truncated` means
 more than 16 pairs were available. A moved part can invalidate a fixed
 probe even if its shape is unchanged.
 
-Both `--suggest-probes` and `--track-probes` traverse the selected CSG
+Both `--suggest-probes` and `--track-probes` follow `render()` when the
+evaluated CSG node has one child and no arguments. The wrapper remains
+in the path and preserves the operand sign and probe coordinates.
+Material checks still evaluate the original model with `render()` intact.
+
+Both observations traverse the selected CSG
 iteratively. Each configuration allows up to `--max-nodes` node occurrences,
 including repeated uses of shared subtrees, background geometry and skipped
 branches. There is no separate depth limit on this traversal. For each

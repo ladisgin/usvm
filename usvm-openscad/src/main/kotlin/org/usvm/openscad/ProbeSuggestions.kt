@@ -84,6 +84,11 @@ private fun BoundsNode.transform(): Transform {
             }
             return identity
         }
+        "render" -> {
+            // Only probe placement passes through this wrapper. Material checks keep the original CSG.
+            if (labels.isNotEmpty() || children.size != 1) invalid()
+            return identity
+        }
         "union", "intersection", "difference" -> {
             if (labels.isNotEmpty()) invalid()
             return identity
