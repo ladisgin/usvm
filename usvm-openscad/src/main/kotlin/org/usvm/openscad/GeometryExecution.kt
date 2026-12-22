@@ -44,6 +44,7 @@ internal class GeometryExecution(
     private val hybrid: Boolean = false,
     private val radialProbes: Boolean = false,
     private val offsets: RadialOffsets = RadialOffsets(),
+    private val trackSignedSlots: Boolean = false,
     private val measure: (String, String) -> Boolean = { source, contract -> measureGeometry(source, contract, assets) },
 ) {
     private data class Root(val site: String, val handle: Int, val continuous: Boolean)
@@ -51,7 +52,7 @@ internal class GeometryExecution(
     private data class Shape(val handle: Int, val continuous: Boolean, val root: Root? = null)
     private data class Node(
         val operator: String, val labels: List<*>, val values: List<*>, val call: String?, val children: List<Shape>,
-        val probeKey: List<*>?,
+        val probeKey: ProbeKey?,
     )
     private val profileId = System.getenv("USVM_OPENSCAD_PROFILE_ID")
     private val manifold = System.getenv("USVM_OPENSCAD_BACKEND") == "Manifold"
@@ -117,7 +118,7 @@ internal class GeometryExecution(
 
     // The loop slot can contain an object, a closure or undef. Reject those
     // values before interning the key or exposing it as ordinary JSON data.
-    private fun checkedProbeKey(raw: Any?): List<*> {
+    private fun checkedProbeKey(raw: Any?): ProbeKey {
         var remaining = 8192
         fun normalize(value: Any?, depth: Int): Any {
             if (depth > 32 || --remaining < 0) unsupportedGeometry("Probe key too large")
@@ -135,7 +136,16 @@ internal class GeometryExecution(
         }
         val key = vector(raw)
         if (key.isEmpty()) unsupportedGeometry("Missing probe key")
-        return key.map { normalize(it, 1) }
+        if (!trackSignedSlots) return ProbeKey(key.map { normalize(it, 1) })
+        val slots = mutableListOf<ProbeSlot>()
+        val exact = key.mapIndexed { i, frame ->
+            if (frame is List<*> && frame.size == 10 && frame[0] == "for") {
+                // Optional evidence must not invalidate a usable original iteration value.
+                probeSlot(i, frame)?.let(slots::add)
+                normalize(frame.take(8), 1)
+            } else normalize(frame, 1)
+        }
+        return ProbeKey(exact, slots.singleOrNull())
     }
 
     fun node(operands: List<Any?>, facts: OrderFacts? = null): List<Any> {
@@ -373,7 +383,8 @@ internal class GeometryExecution(
 
     fun trackingFrame(
         value: Any?, keys: MutableMap<List<*>, Int>, paths: ProbePathBudget = ProbePathBudget(),
-    ): JsonObject = probeSuggestions(ProbeChildren(selectedRoots(value)), maxNodes, keys, paths, radialProbes, offsets)
+        sites: ProbeSites = ProbeSites(),
+    ): JsonObject = probeSuggestions(ProbeChildren(selectedRoots(value)), maxNodes, keys, paths, radialProbes, offsets, sites)
 
     fun idealSpatial(value: Any?, contract: IdealSpatialContract): JsonObject {
         boxChecks++

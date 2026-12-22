@@ -144,7 +144,7 @@ private data class RadialChoice(
 private data class ProbePair(
     val operator: String, val path: List<Int> = emptyList(), val cap: String, val inner: ProbeBox, val outer: ProbeBox,
     val key: Int? = null, val occurrences: Int? = null, val faces: List<ProbeBox>? = null,
-    val radialChoice: RadialChoice? = null,
+    val radialChoice: RadialChoice? = null, val slot: ProbeSlot? = null,
 )
 
 // Nominal rectangles at the two local ends, in model coordinates. They can
@@ -263,10 +263,10 @@ private fun BoundsNode.isCutter() = operator == "cube" || operator == "cylinder"
 
 // Charge the full selected tree before filtering or truncating the output. Even
 // a background or unsupported subtree can make a visible cutter key ambiguous.
-private class Census(val counts: Map<List<*>, Int>, val depth: Int, val visits: Int)
+private class Census(val signedCounts: Map<List<*>, Int>, val depth: Int, val visits: Int)
 
-private fun countOccurrences(roots: List<BoundsNode>, maxNodes: Int, track: Boolean): Census {
-    val counts = mutableMapOf<List<*>, Int>()
+private fun countOccurrences(roots: List<BoundsNode>, maxNodes: Int, sites: ProbeSites?): Census {
+    val signedCounts = mutableMapOf<List<*>, Int>()
     val pending = ArrayDeque<Pair<BoundsNode, Int>>()
     var remaining = maxNodes
     var deepest = 0
@@ -280,14 +280,17 @@ private fun countOccurrences(roots: List<BoundsNode>, maxNodes: Int, track: Bool
     while (pending.isNotEmpty()) {
         val (node, depth) = pending.removeLast()
         deepest = maxOf(deepest, depth)
-        if (track && node.isCutter()) {
+        if (sites != null && node.isCutter()) {
             val key = node.probeKey
-            if (key == null) missingKey = true else counts[key] = (counts[key] ?: 0) + 1
+            if (key == null) missingKey = true else {
+                sites.counts.merge(key.exact, 1, Int::plus)
+                key.signed?.let { signedCounts.merge(it, 1, Int::plus) }
+            }
         }
         enqueue(node.children, depth + 1)
     }
     if (missingKey) unsupportedGeometry("Missing cutter identity")
-    return Census(counts, deepest, maxNodes - remaining)
+    return Census(signedCounts, deepest, maxNodes - remaining)
 }
 
 // Gson expands each path in every frame. The limit accommodates both ends of
@@ -314,9 +317,9 @@ private class ProbeFrame(
 internal fun probeSuggestions(
     roots: List<BoundsNode>, maxNodes: Int, keys: MutableMap<List<*>, Int>? = null,
     paths: ProbePathBudget = ProbePathBudget(), radial: Boolean = false,
-    offsets: RadialOffsets = RadialOffsets(),
+    offsets: RadialOffsets = RadialOffsets(), sites: ProbeSites = ProbeSites(),
 ): JsonObject {
-    val census = countOccurrences(roots, maxNodes, keys != null)
+    val census = countOccurrences(roots, maxNodes, if (keys == null) null else sites)
     val pairs = mutableListOf<ProbePair>()
     val stack = mutableListOf(ProbeFrame(roots))
     val transforms = mutableListOf<Transform>()
@@ -360,9 +363,13 @@ internal fun probeSuggestions(
                     group.mapTo(pairs) { it.copy(path = path) }
                 } else {
                     val site = requireNotNull(node.probeKey)
-                    val id = keys.getOrPut(site) { keys.size }
-                    val count = census.counts.getValue(site)
-                    group.mapTo(pairs) { it.copy(path = path, key = id, occurrences = count, faces = faces) }
+                    val id = keys.getOrPut(site.exact) { keys.size }
+                    val count = sites.counts.getValue(site.exact)
+                    val slot = site.slot?.copy(occurrences = census.signedCounts.getValue(requireNotNull(site.signed)))
+                    group.mapTo(pairs) {
+                        sites.pairs.add(site)
+                        it.copy(path = path, key = id, occurrences = count, faces = faces, slot = slot)
+                    }
                 }
                 continue
             }

@@ -146,6 +146,12 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
             "radialProbes requires a probe observation"
         }
     }
+    program["trackSignedSlots"]?.let {
+        require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "trackSignedSlots: expected a Boolean" }
+        require(!it.asBoolean || name(program["observation"], "observation") == "track_probes") {
+            "trackSignedSlots requires probe tracking"
+        }
+    }
     program["radialAuto"]?.let {
         require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "radialAuto: expected a Boolean" }
         require(!it.asBoolean || program["radialProbes"]?.asBoolean == true &&

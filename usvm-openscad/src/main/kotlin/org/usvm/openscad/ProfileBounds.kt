@@ -10,7 +10,7 @@ import kotlin.math.tan
 
 internal data class BoundsNode(
     val operator: String, val labels: List<*>, val values: List<*>, val children: List<BoundsNode>,
-    val probeKey: List<*>? = null,
+    val probeKey: ProbeKey? = null,
 )
 
 // Set inclusion in the profile plane. Inner rectangles hold for every parameter

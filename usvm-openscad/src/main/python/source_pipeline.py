@@ -215,6 +215,8 @@ def make_parser():
                        help="suggest box pairs at cutter ends in one finite configuration without rendering")
     query.add_argument("--track-probes", action="store_true",
                        help="match cutter ends across finite choices of one input without rendering")
+    analyze.add_argument("--track-signed-slots", action="store_true",
+                         help="with --track-probes, match slots of two-element vectors by index and stable opposite signs")
     analyze.add_argument("--radial-probes", action="store_true",
                          help="with --suggest-probes or --track-probes, sample cylinder walls instead of cutter ends")
     analyze.add_argument("--radial-auto", action="store_true",
@@ -517,6 +519,10 @@ def execute(args, *, series=None, specs=None):
         if continuous or mode not in ("module", "model") or args.diagnose_use_errors:
             raise InputError("--check-primitive-arguments requires a finite model or module without --diagnose-use-errors")
         report["checkPrimitiveArguments"] = True
+    if args.track_signed_slots:
+        if not args.track_probes:
+            raise InputError("--track-signed-slots requires --track-probes")
+        report["trackSignedSlots"] = True
     if args.radial_probes:
         if not (args.suggest_probes or args.track_probes):
             raise InputError("--radial-probes requires --suggest-probes or --track-probes")
@@ -618,7 +624,8 @@ def execute(args, *, series=None, specs=None):
                        check_primitive_arguments=args.check_primitive_arguments, check_operands=args.check_operands,
                        observe_echo=args.observe_echo, inspect_faces=args.polyhedron_faces,
                        inspect_complexity=args.csg_complexity, suggest_probes=args.suggest_probes,
-                       track_probes=args.track_probes, radial_probes=args.radial_probes,
+                       track_probes=args.track_probes, track_signed_slots=args.track_signed_slots,
+                       radial_probes=args.radial_probes,
                        ideal_z=ideal_z, ideal_csg=ideal_csg, **target)
     for field in ("radialScale", "radialWallThickness", "radialPosition", "radialAuto"):
         if field in report:

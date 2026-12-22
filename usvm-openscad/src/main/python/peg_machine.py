@@ -1380,7 +1380,7 @@ class SourceMachine:
     ASSET_LIMIT = 16 * 1024 * 1024
 
     def __init__(self, project, overrides, geometry=False, observe_echo=False, *, preset_keys=(), track_probes=False,
-                 check_primitive_arguments=False, check_operands=None):
+                 track_signed_slots=False, check_primitive_arguments=False, check_operands=None):
         self.observe_echo = observe_echo
         self.unavailable_calls = []
         self.project = project
@@ -1390,6 +1390,7 @@ class SourceMachine:
         self.overrides = {k: v for k, v in overrides.items() if k not in preset_keys}
         self.geometry = geometry
         self.track_probes = track_probes
+        self.track_signed_slots = track_signed_slots
         self.check_primitive_arguments = check_primitive_arguments
         self.checked_ops = OPERAND_CHECKS[check_operands] if check_operands else ()
         self.dxf_assets = {}
@@ -2192,7 +2193,7 @@ class SourceCompiler(Compiler):
         # A called function sees the current iteration's special variables.
         return name if name.startswith("$") else super().loop_key(name)
 
-    def probe_scope(self, node, name, body, iteration=None):
+    def probe_scope(self, node, name, body, iteration=None, slot_fields=()):
         # The same physical include can occur twice, even within one declaration.
         # Preserve both the expanded site and its source in the original file.
         root = self.machine.project.root.parent
@@ -2204,12 +2205,30 @@ class SourceCompiler(Compiler):
                      position["startOffset"], name])
         if iteration is not None:
             # Use the existing loop slot, without evaluating the iterable again.
-            frame = ["op", "concat", frame, ["vec", ["var", iteration]]]
+            frame = ["op", "concat", frame, ["vec", ["var", iteration], *slot_fields]]
         stack = "$#probeStack"
         pushed = ["op", "concat", ["var", stack], ["vec", frame]]
         return ["let", [[stack, pushed]], body]
 
     def module_loop(self, node, env):
+        if self.machine.track_signed_slots and len(node.assignments) == 1:
+            assignment, = node.assignments
+            vector = assignment.expr
+            if (hasattr(assignment, "name") and type(vector).__name__ == "ListComprehension"
+                    and len(vector.elements) == 2
+                    and not any(type(el).__name__.startswith("ListComp") for el in vector.elements)):
+                # Only a direct pair has two fixed source slots. Evaluate it once
+                # in the outer environment, before binding the iteration variable.
+                name = assignment.name.name
+                key = self.loop_key(name)
+                values, index = self.fresh("values"), self.fresh("index")
+                body = self.block(node.body, env | {name: ["var", key]})
+                traced = self.probe_scope(node, name, body, iteration=key,
+                                          slot_fields=(["var", index], ["var", values]))
+                item = ["op", "index", ["var", values], ["var", index]]
+                loop = ["for", index, lit([0, 1]), ["let", [[key, item]], traced]]
+                return ["let", [[values, self.expr(vector, env)]], ["op", "flatten1", loop]]
+
         def wrap(assignment, key, body):
             name = assignment.name.name if hasattr(assignment, "name") else ""
             return self.probe_scope(node, name, body, iteration=key)
@@ -2759,7 +2778,7 @@ class SourceCompiler(Compiler):
 
 def compile_source(source, domains, *, libraries=(), function=None, module=None, contract=None, geometry=None,
                    observe_echo=False, inspect_faces=False, inspect_complexity=False, suggest_probes=False,
-                   track_probes=False, radial_probes=False, ideal_z=False, ideal_csg=False,
+                   track_probes=False, track_signed_slots=False, radial_probes=False, ideal_z=False, ideal_csg=False,
                    diagnose_use_errors=False, check_primitive_arguments=False, check_operands=None,
                    snapshot=None, preset_keys=()):
     """Build a machine query from an OpenSCAD model or named library entry point."""
@@ -2772,6 +2791,8 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
     if len(observations) + sum((geometry is not None, check_primitive_arguments, check_operands is not None)) > 1:
         raise ValueError("Select one geometry observation or property")
     observation = observations[0] if observations else None
+    if track_signed_slots and not track_probes:
+        raise ValueError("Signed slots require probe tracking")
     if radial_probes and observation not in ("suggest_probes", "track_probes"):
         raise ValueError("Radial probes require a probe observation")
     if ideal_z and geometry is None:
@@ -2797,11 +2818,13 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
         try:
             program = _lower_project(project, source, domains, function, module, contract, geometry,
                                      observe_echo, observation, ideal_key, build_csg, preset_keys,
-                                     check_primitive_arguments, check_operands)
+                                     check_primitive_arguments, check_operands, track_signed_slots)
             if project.invalid_strings:
                 _lower_invalid_strings(program)
             if radial_probes:
                 program["radialProbes"] = True
+            if track_signed_slots:
+                program["trackSignedSlots"] = True
             return program
         finally:
             project.finish_validation()
@@ -2809,14 +2832,14 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
 
 def _lower_project(project, source, domains, function, module, contract, geometry,
                    observe_echo, observation, ideal_key, build_csg, preset_keys,
-                   check_primitive_arguments, check_operands):
+                   check_primitive_arguments, check_operands, track_signed_slots):
     scope = project.scope(project.root)
     name = next((item for item in (function, module, contract) if item is not None), None)
     # Capture command-line inputs in dynamic machine bindings so a formal with
     # the same name cannot shadow an OpenSCAD -D override in another library.
     overrides = {param: "$#input:" + param for param in domains} if name is None else {}
     machine = SourceMachine(project, overrides, build_csg, observe_echo, preset_keys=preset_keys,
-                            track_probes=observation == "track_probes",
+                            track_probes=observation == "track_probes", track_signed_slots=track_signed_slots,
                             check_primitive_arguments=check_primitive_arguments, check_operands=check_operands)
     def postcondition(shapes):
         if observation or ideal_key:

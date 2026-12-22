@@ -367,6 +367,59 @@ class ProbeSuggestionsTest {
         node(listOf(name, values.map { null }, values.toList(), children, listOf(name)))
 
     @Test
+    fun signedSlotsRequireTrackingAndBooleanFlag() {
+        val program = JsonParser.parseString("""{"inputs":{"n":[1,2]},"goal":["lit",true],"trackSignedSlots":true}""")
+            .asJsonObject
+        assertFailsWith<IllegalArgumentException> { validateMachineIr(program) }
+        program.addProperty("observation", "track_probes")
+        validateMachineIr(program)
+        program.addProperty("trackSignedSlots", "true")
+        assertFailsWith<IllegalArgumentException> { validateMachineIr(program) }
+    }
+
+    @Test
+    fun signedSlotsRequireCompleteUniqueSeriesEvenOutsideTheReportedPairs() {
+        val geometry = GeometryExecution(100, 1, trackSignedSlots = true)
+        fun tool(x: Int, other: Any? = -x, index: Int = 0): List<Any> {
+            val values = if (index == 0) listOf(x, other) else listOf(other, x)
+            val frame = listOf("for", "x.scad", 0, 0, "x.scad", 0, "x", x, index, values)
+            return geometry.node(listOf("cylinder", emptyList<Any>(), emptyList<Any>(), emptyList<Any>(), listOf(frame)))
+        }
+        fun track(vararg groups: List<Any>): JsonObject {
+            val choices = JsonParser.parseString(groups.indices.toList().toString()).asJsonArray
+            val tracking = ProbeTracking(0, "n", choices, trackSignedSlots = true)
+            groups.forEachIndexed { i, tools ->
+                tracking.record(i, geometry.shape("difference", geometry.shape("cube") + tools), geometry)
+            }
+            return requireNotNull(tracking.report())
+        }
+        fun JsonObject.match() = getAsJsonArray("comparisons")[0].asJsonObject.getAsJsonArray("matches")[0].asJsonObject
+        assertEquals("signed_slot", track(tool(1), tool(2)).match()["basis"].asString)
+        assertEquals("exact", track(tool(1), tool(1, index = 1)).match()["basis"].asString)
+        assertEquals("exact", track(tool(1), tool(1, other = null)).match()["basis"].asString)
+        assertEquals("unobserved", track(tool(1), tool(2), emptyList()).match()["state"].asString)
+        for (mixed in listOf(track(tool(1), emptyList(), tool(2) + tool(3)),
+                             track(tool(1), tool(2) + tool(3), emptyList()))) {
+            for (comparison in mixed.getAsJsonArray("comparisons")) {
+                assertEquals("ambiguous", comparison.asJsonObject.getAsJsonArray("matches")[0]
+                    .asJsonObject["state"].asString)
+            }
+        }
+
+        val filler = List(7) { geometry.shape("cube").single() }
+        val duplicate = track(tool(1), tool(2) + filler + tool(3))
+        val frame = duplicate.getAsJsonArray("frames")[1].asJsonObject
+        assertTrue(frame["truncated"].asBoolean)
+        assertEquals(1, frame.pair(0)["occurrences"].asInt)
+        assertEquals(2, frame.pair(0).getAsJsonObject("slot")["occurrences"].asInt)
+        assertEquals("ambiguous", duplicate.match()["state"].asString)
+        // The hidden iteration has the reference value at another position.
+        val hiddenExact = track(tool(1), tool(2) + filler + tool(1, index = 1))
+        assertEquals("ambiguous", hiddenExact.match()["state"].asString)
+        assertFalse(hiddenExact.match().has("basis"))
+    }
+
+    @Test
     fun deepTransformChainAtExactBudgetKeepsPathAndLocalOrder() {
         val depth = 4096
         val geometry = GeometryExecution(depth + 4, 1)

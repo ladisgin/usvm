@@ -291,6 +291,7 @@ private class Executor(
     private val geometry = sharedGeometry ?: GeometryExecution(
         maxNodes, limit("maxGeometryEvaluations", 512), readDxfAssets(program),
         hybrid = program.has("hybridGeometry"), radialProbes = radialProbes,
+        trackSignedSlots = program["trackSignedSlots"]?.asBoolean == true,
         offsets = RadialOffsets(
             scale = program["radialScale"]?.asDouble ?: 1.0,
             wallThickness = program["radialWallThickness"]?.asDouble,
@@ -319,7 +320,7 @@ private class Executor(
     private var observedGeometry: JsonObject? = null
     private val tracking = if (program["observation"]?.asString == "track_probes") {
         val index = axes.indexOfFirst { it.choices.size() > 1 }
-        ProbeTracking(index, axes[index].name, axes[index].choices)
+        ProbeTracking(index, axes[index].name, axes[index].choices, program["trackSignedSlots"]?.asBoolean == true)
     } else null
     private val idealContract = program["idealZContract"]?.let(::readIdealZContract)
     private val spatialContract = program["idealCsgContract"]?.let(::readIdealCsgContract)
