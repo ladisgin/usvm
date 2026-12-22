@@ -171,7 +171,11 @@ private fun Cutter.endPairs(operator: String, world: Transform): List<ProbePair>
     )
 }
 
-internal data class RadialOffsets(val scale: Double = 1.0, val wallThickness: Double? = null)
+internal data class RadialOffsets(
+    val scale: Double = 1.0,
+    val wallThickness: Double? = null,
+    val position: String = "middle",
+)
 
 // The pivot is the point at the nominal radius, transformed into model coordinates.
 // Locate its normal after any axis swaps or reflections. Only the outer box moves.
@@ -196,7 +200,15 @@ private fun ProbeBox.towards(pivot: Position, offsets: RadialOffsets): ProbeBox 
 }
 
 private fun Cutter.radialPairs(world: Transform, offsets: RadialOffsets): List<ProbePair> {
-    val z = (lower.z + upper.z) / 2
+    // Long subtraction tools can extend far beyond the workpiece. Keep a
+    // half-side of clearance from the chosen local end before transforms.
+    val z = when (offsets.position) {
+        "lower" -> lower.z + 2 * half
+        "middle" -> (lower.z + upper.z) / 2
+        "upper" -> upper.z - 2 * half
+        else -> invalid()
+    }
+    if (offsets.position != "middle" && (z - half <= lower.z || z + half >= upper.z)) invalid()
     val radius = lower.dx
     // In the nominal regular n-gon, the farthest inner corner has radius at
     // most sqrt(226)/16 times r for n >= 10, or sqrt(50)/16 even for n = 3.
@@ -211,10 +223,22 @@ private fun Cutter.radialPairs(world: Transform, offsets: RadialOffsets): List<P
             else outside.towards(world(listOf(dx * radius, dy * radius, z)), offsets)
         return pair("cylinder", label, at(inner), adjusted)
     }
-    return listOf(
+    val pairs = listOf(
         side("x-", -1.0, 0.0), side("x+", 1.0, 0.0),
         side("y-", 0.0, -1.0), side("y+", 0.0, 1.0),
     )
+    if (offsets.position != "middle") {
+        // A large translation can round away the clearance without collapsing the box.
+        val a = world(listOf(0.0, 0.0, lower.z))
+        val b = world(listOf(0.0, 0.0, upper.z))
+        val axial = a.indices.singleOrNull { a[it] != b[it] } ?: invalid()
+        val lo = minOf(a[axial], b[axial])
+        val hi = maxOf(a[axial], b[axial])
+        if (!lo.isFinite() || !hi.isFinite()) invalid()
+        fun inside(box: ProbeBox) = lo < box.min[axial] && box.max[axial] < hi
+        if (pairs.any { !inside(it.inner) || !inside(it.outer) }) invalid()
+    }
+    return pairs
 }
 
 private fun BoundsNode.isCutter() = operator == "cube" || operator == "cylinder"

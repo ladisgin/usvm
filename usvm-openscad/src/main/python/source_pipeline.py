@@ -215,6 +215,8 @@ def make_parser():
                        help="match cutter ends across finite choices of one input without rendering")
     analyze.add_argument("--radial-probes", action="store_true",
                          help="with --suggest-probes or --track-probes, sample cylinder walls instead of cutter ends")
+    analyze.add_argument("--radial-position", choices=("lower", "middle", "upper"),
+                         help="sample cylinder walls near either local end or at mid-height (default)")
     analyze.add_argument("--radial-scale", type=float, metavar="S",
                          help="scale outer radial boxes and their distance from the cutter by 0 < S <= 1")
     analyze.add_argument("--radial-wall-thickness", type=float, metavar="T",
@@ -511,6 +513,10 @@ def execute(args, *, series=None, specs=None):
         if not (args.suggest_probes or args.track_probes):
             raise InputError("--radial-probes requires --suggest-probes or --track-probes")
         report["radialProbes"] = True
+    if args.radial_position is not None:
+        if not args.radial_probes:
+            raise InputError("--radial-position requires --radial-probes")
+        report["radialPosition"] = args.radial_position
     for flag, field, value in (("--radial-scale", "radialScale", args.radial_scale),
                                ("--radial-wall-thickness", "radialWallThickness", args.radial_wall_thickness)):
         if value is not None:
@@ -599,7 +605,7 @@ def execute(args, *, series=None, specs=None):
                        inspect_complexity=args.csg_complexity, suggest_probes=args.suggest_probes,
                        track_probes=args.track_probes, radial_probes=args.radial_probes,
                        ideal_z=ideal_z, ideal_csg=ideal_csg, **target)
-    for field in ("radialScale", "radialWallThickness"):
+    for field in ("radialScale", "radialWallThickness", "radialPosition"):
         if field in report:
             program[field] = report[field]
     if args.profile:

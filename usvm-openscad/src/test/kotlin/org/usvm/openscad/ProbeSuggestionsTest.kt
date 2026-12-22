@@ -218,6 +218,42 @@ class ProbeSuggestionsTest {
     }
 
     @Test
+    fun nearEndWallSamplesFollowTheLocalAxisIncludingWhenReversed() {
+        val cut = wrapper("rotate", listOf(90, 0, 0), wrapper("scale", listOf(1, 1, 2), cylinder))
+        val roots = listOf(node("difference", children = listOf(cube, cut)))
+        fun at(position: String) = probeSuggestions(roots, 100, radial = true,
+            offsets = RadialOffsets(position = position)).pair(1)
+        assertEquals(radial(cut).pair(1), at("middle"))
+        checkBox(at("lower"), "outer", "[17,-6,-1]", "[19,-2,1]")
+        checkBox(at("upper"), "outer", "[17,-78,-1]", "[19,-74,1]")
+        checkBox(at("lower"), "inner", "[5,-6,-1]", "[7,-2,1]")
+        val short = node("cylinder", "r" to 16, "h" to 4, "center" to true)
+        val result = probeSuggestions(listOf(node("difference", children = listOf(cube, short))),
+            100, radial = true, offsets = RadialOffsets(scale = .5, position = "upper"))
+        checkBox(result.pair(1), "outer", "[16.875,-0.125,1.375]", "[17.125,0.125,1.625]")
+    }
+
+    @Test
+    fun nearEndModeRejectsCollapsedOrUnknownPositions() {
+        val long = node("cylinder", "r" to 1, "h" to 1e20)
+        val result = probeSuggestions(listOf(node("difference", children = listOf(cube, long))),
+            100, radial = true, offsets = RadialOffsets(position = "upper"))
+        assertEquals(1, result["skipped"].asInt)
+        val translated = wrapper("translate", listOf(0, 0, 9007199254740992.0), cylinder)
+        val rounded = probeSuggestions(listOf(node("difference", children = listOf(cube, translated))),
+            100, radial = true, offsets = RadialOffsets(position = "lower"))
+        assertEquals(1, rounded["skipped"].asInt)
+        assertEquals(0, rounded.getAsJsonArray("pairs").size())
+        val program = JsonParser.parseString("""{"inputs":{},"goal":["lit",true],"observation":"suggest_probes"}""").asJsonObject
+        program.addProperty("radialPosition", "lower")
+        assertFailsWith<IllegalArgumentException> { validateMachineIr(program) }
+        program.addProperty("radialProbes", true)
+        validateMachineIr(program)
+        program.addProperty("radialPosition", "start")
+        assertFailsWith<IllegalArgumentException> { validateMachineIr(program) }
+    }
+
+    @Test
     fun radialGroupsAreAtomicAndCountAllFourReportedPaths() {
         val invalid = wrapper("translate", listOf(0, 1e30, 0), cylinder)
         val exact = radial(invalid, *Array(4) { cylinder })

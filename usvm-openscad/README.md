@@ -429,17 +429,23 @@ usvm-openscad analyze part.scad --inputs '{"diameter":[4,3,5]}' --track-probes -
 Use `--radial-probes` with either probe observation to sample the side of
 a straight cylindrical cutter. At a through hole both end probes can
 lie outside the part. The radial mode reports only negative cylinders
-with equal positive radii. Each contributes four pairs at mid-height
+with equal positive radii. Each contributes four pairs at mid-height by default
 in local `cap` order `x-`, `x+`, `y-`, `y+`. Tracking uses these directions
 as labels and retains the two nominal end rectangles in `faces`.
 The 16-pair output limit accommodates four such cylinders.
 
-For radius r and height h, each local box has half-side min(r,h)/16.
+For radius r and height h, each local box initially has half-side min(r,h)/16.
 The outer center lies at 9r/8. For integer `$fn` from 10 to 256 and
 r ≥ 2⁻²⁰ the inner center lies at 7r/8. Otherwise it lies at 3r/8
 to allow even triangular cross sections. Check both boxes against
 the final part before interpreting a change. A nearby slot can leave
 the outer probe empty. Four samples cannot certify a complete wall.
+
+Long cutters can put the midpoint far outside the workpiece.
+With `--radial-probes`, set `--radial-position lower` or
+`--radial-position upper` to place both centers min(r,h)/8 inward from
+that local end before applying transformations. Reflections may reverse
+the direction in model coordinates. `middle` retains the default behavior.
 
 For a thin wall, repeat the observation with a smaller outer box.
 
@@ -449,7 +455,7 @@ usvm-openscad analyze part.scad --inputs '{"r":[8,6,10]}' --track-probes --radia
 ```
 
 `--radial-scale S` (0 < S ≤ 1, default 1) scales the outer box about
-the point at the nominal cutter radius at mid-height. This scales its
+the point at the nominal cutter radius at the selected local height. This scales its
 gap and all three dimensions together. The inner box stays fixed.
 With `--radial-wall-thickness T`, supply a positive nominal thickness
 in model units. For each direction the scale is capped at (T/2)/f,

@@ -133,6 +133,35 @@ if ($preview) cube(1); else part(depth);
             checks = opened.get("replay", opened)["observation"]["checks"]
             self.assertEqual([True, True, False, False], [c["passed"] for c in checks])
 
+    def test_long_cutter_near_local_end(self):
+        self.file.write_text("""
+            h=999;
+            difference() {
+                cube([20,20,4],center=true);
+                translate([0,0,-1]) cylinder(h=h,r=2,$fn=32);
+            }
+        """)
+        args = ("--suggest-probes", "--inputs", "{}")
+        self.assertEqual("error", self.cli(2, *args, "--radial-position", "lower")["status"])
+        middle = self.cli(0, *args, "--radial-probes")
+        self.assertNotIn("radialPosition", middle)
+        old = middle["analysis"]["probeSuggestions"]["pairs"][1]
+        args += ("--radial-probes", "--radial-position", "lower")
+        lower = self.cli(0, *args)
+        self.assertEqual("lower", lower["radialPosition"])
+        near = lower["analysis"]["probeSuggestions"]["pairs"][1]
+        self.assertEqual(-.875, near["outer"]["min"][2])
+        tracked = self.cli(0, "--inputs", '{"h":[999,4]}', "--track-probes", "--radial-probes",
+                           "--radial-position", "lower")["analysis"]["probeTracking"]
+        self.assertFalse(tracked["comparisons"][0]["matches"][1]["probeChanged"])
+        self.assertTrue(tracked["comparisons"][0]["matches"][1]["cutterChanged"])
+        prop = {"kind": "all", "checks": [{"kind": "disjoint_box", **old["outer"]},
+                                         {"kind": "disjoint_box", **near["inner"]},
+                                         {"kind": "contains_box", **near["outer"]}]}
+        for engine in ("symbolic", "native"):
+            result = self.cli(0, "--inputs", "{}", "--geometry-engine", engine, "--geometry", json.dumps(prop))
+            self.assertEqual("no_violation", result["status"])
+
     def test_fixed_cut_and_native_change(self):
         r = self.cli(0, "--suggest-probes", "--inputs", "{}")
         self.assertEqual("observed", r["status"])

@@ -146,6 +146,10 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
             "radialProbes requires a probe observation"
         }
     }
+    program["radialPosition"]?.let {
+        require(program["radialProbes"]?.asBoolean == true &&
+            name(it, "radialPosition") in setOf("lower", "middle", "upper")) { "Invalid radialPosition" }
+    }
     for (field in listOf("radialScale", "radialWallThickness")) {
         program[field]?.let {
             require(program["radialProbes"]?.asBoolean == true && it.isJsonPrimitive &&
