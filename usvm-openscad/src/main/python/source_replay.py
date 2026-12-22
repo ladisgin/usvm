@@ -60,17 +60,37 @@ def _dependencies(depfile):
     return paths
 
 
-def _matches_file(name, expected, dependencies, cwd):
+def _matching_files(name, dependencies, cwd):
     reported = Path(name)
     if reported.is_absolute():
         matches = dependencies & {reported.resolve()}
     elif ".." in reported.parts:
-        matches = dependencies & {(cwd / reported).resolve()}
+        # In a module reached through use, OpenSCAD 2021.01 can report an
+        # included file relative to the module's source directory. Only
+        # loaded files are eligible. Ambiguity across bases fails closed.
+        bases = {p.parent for p in dependencies}
+        bases.add(cwd)
+        matches = set()
+        for base in bases:
+            try:
+                candidate = (base / reported).resolve(strict=True)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except (OSError, RuntimeError):
+                # A broken search (including a symlink loop on older Python)
+                # cannot establish uniqueness, even after a successful hit.
+                return set()
+            if candidate in dependencies:
+                matches.add(candidate)
     else:
         # For runtime errors 2021.01 often prints only the basename, even in
         # another library. That spelling must identify one loaded file uniquely.
         matches = {p for p in dependencies if p.parts[-len(reported.parts):] == reported.parts}
-    return matches == {expected}
+    return matches
+
+
+def _matches_file(name, expected, dependencies, cwd):
+    return _matching_files(name, dependencies, cwd) == {expected}
 
 
 def _use_diagnostics(lines, expected, dependencies, cwd, *, quiet):
@@ -160,7 +180,7 @@ def _warning_prefix(lines, loaded, cwd):
     for line in lines:
         yield line
         match = _SIMPLE_WARNING.fullmatch(line)
-        if not match or not any(_matches_file(match[1], file, loaded, cwd) for file in loaded):
+        if not match or len(_matching_files(match[1], loaded, cwd)) != 1:
             break
 
 

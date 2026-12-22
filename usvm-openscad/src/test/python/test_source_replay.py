@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from source_replay import replay
+from source_replay import _matches_file, replay
 
 
 class SourceReplayTest(unittest.TestCase):
@@ -37,6 +37,32 @@ class SourceReplayTest(unittest.TestCase):
                 with self.subTest(target=target):
                     result = replay(entry, {"x": -3}, self.assertion(lib, line), libraries=[lib.parent], **{target: name})
                     self.assertEqual("confirmed", result["status"], result)
+
+    def test_module_assertion_path_relative_to_included_library_owner(self):
+        entry = self.write("63/Modules/entry.scad", "include <Shared/checks.scad>\nmodule part() { checked(); }\n")
+        checks = self.write("03/checks.scad", r'module checked() { assert(false, "\ninvalid spin"); }')
+        libs = self.root / "libraries"
+        libs.mkdir()
+        (libs / "Shared").symlink_to(checks.parent, target_is_directory=True)
+        result = replay(entry, {}, self.assertion(checks, 1), module="part", libraries=[libs])
+        self.assertEqual("confirmed", result["status"], result)
+        self.assertEqual(str(checks), result["source"]["origin"])
+
+    def test_parent_relative_diagnostic_requires_one_loaded_target_across_all_bases(self):
+        owner = self.write("a/src/deep/entry.scad", "")
+        first = self.write("a/lib/checks.scad", "assert(false);")
+        second = self.write("b/lib/checks.scad", "assert(false);")
+        other = self.write("b/src/deep/entry.scad", "")
+        path = "../../lib/checks.scad"
+        self.assertTrue(_matches_file(path, first, {first, owner}, self.root))
+        self.assertFalse(_matches_file(path, first, {owner}, self.root))
+        self.assertFalse(_matches_file("../../wrong/checks.scad", first, {first, owner}, self.root))
+        self.assertFalse(_matches_file("../../missing/../lib/checks.scad", first, {first, owner}, self.root))
+        with patch.object(Path, "resolve", side_effect=RuntimeError("symlink loop")):
+            self.assertFalse(_matches_file(path, first, {owner, first}, self.root))
+        for expected in (first, second):
+            self.assertFalse(_matches_file(path, expected, {first, second, owner, other}, self.root))
+            self.assertFalse(_matches_file(path, expected, {first, second, owner}, other.parent))
 
     def test_contract_witness_requires_a_boolean_false(self):
         file = self.write("library.scad", "function check(x)=x;")
