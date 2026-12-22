@@ -1105,28 +1105,31 @@ invocation. Candidate replay still renders the original model.
 
 ### Reclaiming temporary nodes across calls and list iterations
 
-For singleton finite inputs, `analyze --reclaim-call-nodes` lets a long
-calculation reuse the decision diagram budget across function calls.
-The machine IR setting is `"reclaimCallNodes": true`. It requires exactly
-one choice per input, no continuous domains and machine execution.
-This mode evaluates a fixed input. The step budget still applies to the
-entire run.
+For finite inputs, `analyze --reclaim-call-nodes` lets the symbolic machine
+reuse the decision diagram budget across function calls and ordinary list
+comprehension iterations. For example, use `--inputs '{"width":[2,1]}'`
+to explore both widths in one execution. The machine IR setting is
+`"reclaimCallNodes": true`. The option is off by default and incompatible
+with continuous domains and the native geometry engine. The step budget
+still applies to the entire run.
 
-On function return or after an ordinary list comprehension body, the
-machine can rewind its diagram to frame entry and re-intern the result.
-Values already live at entry are safe. New results must be numbers,
-Booleans, strings, undef or lists of those values. List inspection stops
-after 65,536 elements across all levels. The machine keeps the frame's
-nodes if inspection is inconclusive, if a file slot changes, if new tail
-defaults are cached, if the random generator position uses a local handle,
-or if fewer than eight nodes were allocated. Unchanged tail defaults from
-earlier calls remain live. Closures can retain local handles, even
-when nested in a list. The accumulator and sequence remain live between
-iterations. C-style loops keep their increment bindings and do not use
-this iteration optimization. `diagramNodes` counts
-retained nodes at exit, `peakDiagramNodes` reports the high-water mark and
-`reclaimedNodes` counts net releases across frames. The latter can exceed
-the node budget, which limits simultaneous nodes.
+At frame exit the machine can discard temporary nodes and rebuild only
+the new part of the result diagram. It preserves shared branches and
+older handles. New leaves must contain numbers, Booleans, strings, undef
+or lists of those values. A closure can retain local handles even inside
+a list. Inspection stops after 65,536 branch edges and list elements
+combined. An inconclusive inspection keeps the entire frame.
+
+A frame also stays live if fewer than eight nodes were allocated, execution
+forked inside it, a file slot or the tail-default cache changed, or a local
+handle may be needed by the current path, assertion coverage or random
+generator. Frames entered inside one branch can still release their nodes.
+The accumulator and sequence remain live between iterations. C-style loops
+keep their increment bindings and do not use this iteration optimization.
+
+`diagramNodes` counts retained nodes at exit, `peakDiagramNodes` reports
+the high-water mark and `reclaimedNodes` counts net releases across frames.
+The latter can exceed the node budget, which limits simultaneous nodes.
 
 ### Sharing lexical bindings
 

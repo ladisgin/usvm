@@ -115,9 +115,8 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
     }
     program["reclaimCallNodes"]?.let {
         require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "reclaimCallNodes: expected a Boolean" }
-        require(!it.asBoolean || !program.has("continuousInputs") &&
-            inputs.entrySet().all { (_, domain) -> domain.asJsonArray.size() == 1 }) {
-            "reclaimCallNodes requires singleton finite inputs"
+        require(!it.asBoolean || !program.has("continuousInputs")) {
+            "reclaimCallNodes requires finite inputs"
         }
     }
     for (flag in listOf("observeEcho", "assertionCoverage")) {

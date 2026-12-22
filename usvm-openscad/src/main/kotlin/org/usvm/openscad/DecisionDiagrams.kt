@@ -40,49 +40,98 @@ internal class DecisionDiagrams(
     var reclaimedNodes = 0L
         private set
 
-    // A single finite model has no branch nodes or suspended sibling states.
-    // The caller must also have excluded writes to persistent file slots.
+    // The caller has ruled out any escaping frame-local handles except result.
     fun releaseFrame(mark: Int, result: Int): Int {
         if (nodeCount - mark < 8) return result
-        val leaf = nodes[result] as? Leaf ?: return result
-        // Older values cannot refer to this frame. New lists may contain
-        // closures at arbitrary depths, so fail closed on unknown payloads.
-        if (result >= mark && !plainValue(leaf.value)) return result
-        check(singleton)
+        // Older nodes cannot point into this frame. Keep the common leaf case
+        // allocation-free for scalars, including singleton execution.
+        val root = nodes[result]
+        val saved = when {
+            result < mark -> null
+            root is Leaf -> {
+                if (inspect(root.value, 65536) < 0) return result
+                null
+            }
+            else -> saveResult(mark, result) ?: return result
+        }
         val previous = nodeCount
         while (nodeCount > mark) {
             val handle = nodes.lastIndex
-            val removed = nodes.removeAt(handle) as Leaf
-            val slot = removed.hash and buckets.lastIndex
-            check(buckets[slot] == handle)
-            buckets[slot] = removed.previous
+            when (val removed = nodes.removeAt(handle)) {
+                is Leaf -> {
+                    val slot = removed.hash and buckets.lastIndex
+                    check(buckets[slot] == handle)
+                    buckets[slot] = removed.previous
+                }
+                is Branch -> check(branches.remove(removed) == handle)
+            }
+            if (counts.isNotEmpty()) counts.remove(handle)
         }
-        // Singleton cardinalities never populate counts. Invalidate the other
-        // handle caches before an escaping result reuses the first free slot.
         if (yes >= mark) yes = -1
         if (no >= mark) no = -1
         if (undef >= mark) undef = -1
-        val restored = if (result < mark) result else constant(leaf.value)
+        val restored = when {
+            result < mark -> result
+            root is Leaf -> constant(root.value)
+            else -> {
+                // Handles are topological. Restore children before parents,
+                // retaining shared subgraphs and respecting the internal axis order.
+                val handles = HashMap<Int, Int>()
+                for ((old, node) in checkNotNull(saved)) {
+                    handles[old] = when (node) {
+                        is Leaf -> constant(node.value)
+                        is Branch -> branch(node.axis, node.children.map { if (it < mark) it else handles.getValue(it) })
+                    }
+                }
+                handles.getValue(result)
+            }
+        }
         reclaimedNodes += previous - nodeCount
         return restored
     }
 
-    private fun plainValue(value: Any?): Boolean {
-        if (value !is List<*>) return scalar(value)
-        // Bound the work even on shared sublists with exponential expansion.
+    // Validate the whole reachable suffix before changing any table. A new
+    // closure, even inside a list, can retain arbitrary handles in its bindings.
+    private fun saveResult(mark: Int, result: Int): Map<Int, Node>? {
+        val saved = sortedMapOf(result to nodes[result])
+        val pending = ArrayDeque<Int>()
+        pending.addLast(result)
         var remaining = 65536
+        while (pending.isNotEmpty()) {
+            when (val node = nodes[pending.removeLast()]) {
+                is Leaf -> {
+                    remaining = inspect(node.value, remaining)
+                    if (remaining < 0) return null
+                }
+                is Branch -> {
+                    remaining -= node.children.size
+                    if (remaining < 0) return null
+                    for (child in node.children) {
+                        if (child >= mark && saved.putIfAbsent(child, nodes[child]) == null) pending.addLast(child)
+                    }
+                }
+            }
+        }
+        return saved
+    }
+
+    // Bound work across all edges and nested list elements, even on shared
+    // sublists with exponential expansion. Negative means keep the frame.
+    private fun inspect(value: Any?, budget: Int): Int {
+        if (value !is List<*>) return if (scalar(value)) budget else -1
+        var remaining = budget
         val pending = ArrayDeque<List<*>>()
         pending.addLast(value)
         while (pending.isNotEmpty()) {
             val list = pending.removeLast()
-            if (list.size > remaining) return false
+            if (list.size > remaining) return -1
             remaining -= list.size
             for (element in list) {
                 if (element is List<*>) pending.addLast(element)
-                else if (!scalar(element)) return false
+                else if (!scalar(element)) return -1
             }
         }
-        return true
+        return remaining
     }
 
     private fun scalar(value: Any?) = value == null || value is Double || value is Boolean || value is String

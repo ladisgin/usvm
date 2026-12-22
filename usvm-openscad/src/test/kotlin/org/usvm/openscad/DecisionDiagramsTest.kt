@@ -31,6 +31,81 @@ class DecisionDiagramsTest {
     }
 
     @Test
+    fun releasedBranchesAndCardinalitiesDoNotAliasNewHandles() {
+        val dd = DecisionDiagrams(listOf(3), 16)
+        val all = dd.constant(true)
+        dd.constant(false)
+        val mark = dd.nodeCount
+        val first = dd.variable(0, listOf(true, false, false))
+        assertEquals(BigInteger.ONE, dd.cardinality(first))
+        repeat(7) { dd.constant(it.toDouble()) }
+        assertEquals(all, dd.releaseFrame(mark, all))
+        val second = dd.variable(0, listOf(true, true, false))
+        assertEquals(first, second)
+        assertEquals(2.toBigInteger(), dd.cardinality(second))
+        val restored = dd.variable(0, listOf(true, false, false))
+        assertNotEquals(second, restored)
+        assertEquals(BigInteger.ONE, dd.cardinality(restored))
+    }
+
+    @Test
+    fun restoresSharedResultsWithOldChildrenInReorderedDiagrams() {
+        val dd = DecisionDiagrams(listOf(2, 3), 64, intArrayOf(1, 0))
+        val x = dd.variable(0, listOf(0.0, 1.0))
+        val y = dd.variable(1, listOf(2.0, 0.0, 2.0))
+        val yes = dd.constant(true)
+        val mark = dd.nodeCount
+        repeat(12) { dd.constant("temporary$it") }
+        fun sum() = dd.lift(yes, listOf(x, y)) { (it[0] as Double) + (it[1] as Double) }
+        val result = dd.releaseFrame(mark, sum())
+        assertEquals(12L, dd.reclaimedNodes)
+        assertEquals(result, sum())
+        assertEquals(x, dd.variable(0, listOf(0.0, 1.0)))
+        for (i in 0..1) for (j in 0..2) {
+            assertEquals(i + if (j == 1) 0.0 else 2.0, dd.evaluate(result, intArrayOf(i, j)))
+        }
+    }
+
+    @Test
+    fun deepReturnedGuardDoesNotUseTheJvmStack() {
+        val dimensions = 4096
+        val dd = DecisionDiagrams(List(dimensions) { 2 }, 3 * dimensions)
+        val vars = List(dimensions) { dd.variable(it, listOf(false, true)) }
+        val mark = dd.nodeCount
+        repeat(8) { dd.constant(it.toDouble()) }
+        val tuple = List(dimensions) { false }
+        val result = dd.releaseFrame(mark, dd.outsideTuple(vars, tuple))
+        assertEquals(8L, dd.reclaimedNodes)
+        assertEquals(result, dd.outsideTuple(vars, tuple))
+        assertEquals(false, dd.evaluate(result, IntArray(dimensions)))
+        assertEquals(true, dd.evaluate(result, IntArray(dimensions).also { it[it.lastIndex] = 1 }))
+    }
+
+    @Test
+    fun inspectionIsAtomicAcrossAllNewLeavesAndEdges() {
+        for (oversize in listOf(false, true)) {
+            val dd = DecisionDiagrams(listOf(2), 32)
+            val mark = dd.nodeCount
+            repeat(8) { dd.constant(it.toDouble()) }
+            val a = List(32767) { 8.0 }
+            val b = List(if (oversize) 32768 else 32767) { 9.0 }
+            val old = dd.variable(0, listOf(a, b))
+            val result = dd.releaseFrame(mark, old)
+            assertEquals(if (oversize) 0L else 8L, dd.reclaimedNodes)
+            assertEquals(result, dd.variable(0, listOf(a, b)))
+        }
+        val dd = DecisionDiagrams(listOf(2), 32)
+        repeat(8) { dd.constant(it.toDouble()) }
+        val closure = FunctionValue("f", mapOf("captured" to dd.constant("local")))
+        val choices = listOf(true, listOf(listOf(closure)))
+        val result = dd.variable(0, choices)
+        assertEquals(result, dd.releaseFrame(0, result))
+        assertEquals(0L, dd.reclaimedNodes)
+        assertEquals(result, dd.variable(0, choices))
+        assertEquals("local", dd.evaluate(closure.captured.getValue("captured"), intArrayOf(1)))
+    }
+
+    @Test
     fun irrelevantAxesDoNotExpandTheDomain() {
         val dd = DecisionDiagrams(List(100) { 2 }, maxNodes = 32)
         val a = dd.variable(4, listOf(true, false))

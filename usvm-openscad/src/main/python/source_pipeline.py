@@ -189,7 +189,7 @@ def make_parser():
     analyze.add_argument("--diagnose-use-errors", action="store_true",
                          help="look for assertion failures after syntax errors in used libraries")
     analyze.add_argument("--reclaim-call-nodes", action="store_true",
-                         help="release temporary decision nodes on calls and list iterations for singleton finite domains")
+                         help="release temporary decision nodes on calls and list iterations for finite domains")
     analyze.add_argument("--share-bindings", action="store_true",
                          help="share immutable environment entries across bindings and calls")
     analyze.add_argument("--small-branch-first", action="store_true",
@@ -481,9 +481,8 @@ def execute(args, *, series=None, specs=None):
         raise InputError("--series requires finite symbolic execution")
     if args.diagnose_use_errors and (mode != "model" or continuous or args.geometry or inspect_csg):
         raise InputError("--diagnose-use-errors requires a finite model assertion query")
-    if args.reclaim_call_nodes and (continuous or args.geometry_engine == "native"
-                                    or any(len(values) != 1 for values in domains.values())):
-        raise InputError("--reclaim-call-nodes requires singleton finite inputs and machine execution")
+    if args.reclaim_call_nodes and (continuous or args.geometry_engine == "native"):
+        raise InputError("--reclaim-call-nodes requires finite inputs and machine execution")
     if args.share_bindings and args.geometry_engine == "native":
         raise InputError("--share-bindings requires machine execution")
     if continuous or args.geometry_engine == "native" or args.observe_echo:

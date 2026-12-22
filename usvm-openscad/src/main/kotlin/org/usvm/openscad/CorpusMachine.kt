@@ -232,10 +232,12 @@ private data class Outcome(val status: String, val reason: String, val source: J
 
 /** One path union per reached source location. Repeated calls and loop iterations
  * may reach the same assertion with partially overlapping sets of inputs.
- * Frame reclamation only runs on singleton domains, where the sole reachable
- * guard is the initial true leaf, allocated before any reclaimable frame.
  */
 private class AssertionCoverage {
+    // A conservative watermark also covers newly interned unions of old paths.
+    var highestGuard = -1
+        private set
+
     // Populated during the existing IR validation walk, including unvisited branches.
     val locations = linkedSetOf<JsonElement>()
     private val anonymous = IdentityHashMap<JsonArray, Any>()
@@ -246,7 +248,9 @@ private class AssertionCoverage {
         // when the frontend supplies no location.
         val key = node.getOrNull(3)?.takeUnless { it.isJsonNull } ?: anonymous.getOrPut(node) { Any() }
         val previous = reached[key]
-        reached[key] = if (previous == null) path else diagrams.or(previous, path)
+        val guard = if (previous == null) path else diagrams.or(previous, path)
+        reached[key] = guard
+        highestGuard = maxOf(highestGuard, guard)
     }
 
     fun report(diagrams: DecisionDiagrams, totalModels: BigInteger, complete: Boolean) = JsonObject().apply {
@@ -1116,14 +1120,28 @@ private class Executor(
         }
     }
 
+    private class CallMark(
+        val first: Int, val forks: Int, val files: Map<Int, SymbolicValue>,
+        val defaults: Map<String, List<SymbolicValue>>?,
+    )
+
+    private fun markFrame(state: MachineState) =
+        if (reclaimCalls) CallMark(diagrams.nodeCount, forks, state.fileValues, state.tailDefaults) else null
+
+    // DFS leaves older suspended states untouched. A fork since entry can
+    // expose local handles to a sibling, even if both guards predate entry.
+    // A partial unsupported operation can also narrow the path without a fork.
+    private fun canRelease(state: MachineState, mark: CallMark): Boolean =
+        forks == mark.forks && state.path < mark.first && (coverage?.highestGuard ?: -1) < mark.first &&
+            state.fileValues === mark.files && state.tailDefaults === mark.defaults &&
+            (state.randomPosition ?: -1) < mark.first
+
     private fun iteration(
         name: String, body: JsonElement, sequence: SymbolicValue, index: Int, acc: SymbolicValue, outer: Environment,
     ): Action = { state ->
         val active = lift(state, listOf(sequence)) { index < (it.single() as List<*>).size }
         branch(state, active, { live ->
-            val mark = diagrams.nodeCount
-            val files = live.fileValues
-            val defaults = live.tailDefaults
+            val mark = markFrame(live)
             val element = lift(live, listOf(sequence)) { (it.single() as List<*>)[index] }
             live.env = outer.bind(name, element)
             live.todo.addLast { s ->
@@ -1131,9 +1149,7 @@ private class Executor(
                 // iteration. Drop the loop variable before reusing its handle.
                 s.env = outer
                 val item = s.pop()
-                val value = if (reclaimCalls && s.fileValues === files && s.tailDefaults === defaults &&
-                    (s.randomPosition ?: -1) < mark)
-                    diagrams.releaseFrame(mark, item) else item
+                val value = if (mark != null && canRelease(s, mark)) diagrams.releaseFrame(mark.first, item) else item
                 val next = lift(s, listOf(acc, value)) { Item(it[0] as Item?, it[1]) }
                 s.todo.addLast(iteration(name, body, sequence, index + 1, next, outer))
             }
@@ -1326,16 +1342,10 @@ private class Executor(
         } else {
             state.depth++
             depthReached = maxOf(depthReached, state.depth)
-            val mark = diagrams.nodeCount
-            val files = state.fileValues
-            val defaults = state.tailDefaults
+            val mark = markFrame(state)
             state.todo.addLast {
-                // Both maps are immutable snapshots. Only a write (including
-                // replacement in a live cell) can retain a frame-local handle.
-                // Pre-existing tail defaults must not disable all later releases.
-                if (reclaimCalls && it.fileValues === files && it.tailDefaults === defaults &&
-                    (it.randomPosition ?: -1) < mark) {
-                    it.stack.addLast(diagrams.releaseFrame(mark, it.pop()))
+                if (mark != null && canRelease(it, mark)) {
+                    it.stack.addLast(diagrams.releaseFrame(mark.first, it.pop()))
                 }
                 it.env = caller
                 it.source = oldSource

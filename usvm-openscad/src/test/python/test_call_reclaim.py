@@ -1,4 +1,4 @@
-"""Singleton call reclamation must preserve the observation and live closure handles."""
+"""Call reclamation must preserve finite observations and live handles."""
 import json
 import os
 from pathlib import Path
@@ -13,16 +13,30 @@ class CallReclaimTest(unittest.TestCase):
         self.addCleanup(workspace.cleanup)
         self.source = Path(workspace.name) / "probe.scad"
 
-    def analyze(self, code, status, *flags, inputs='{"base":[7]}'):
+    def analyze(self, code, status, *flags, inputs='{"base":[7]}', echo=True):
+        observe = ["--observe-echo"] if echo else []
         proc = subprocess.run(
             [os.environ["USVM_OPENSCAD_TEST_CLI"], "analyze", self.source,
-             "--inputs", inputs, "--observe-echo", *flags],
+             "--inputs", inputs, *observe, *flags],
             capture_output=True, text=True, timeout=90,
         )
         self.assertEqual(proc.returncode, code, (proc.stdout, proc.stderr))
         report = json.loads(proc.stdout)
         self.assertEqual(report["status"], status, report)
         return report
+
+    def compare_finite(self, inputs, *flags, status="observed"):
+        reference = self.analyze(0, status, *flags, inputs=inputs)["analysis"]
+        actual = self.analyze(0, status, *flags, "--reclaim-call-nodes", inputs=inputs)["analysis"]
+        nodes = {"diagramNodes", "peakDiagramNodes", "reclaimedNodes"}
+
+        def observations(result):
+            metrics = {k: v for k, v in result["metrics"].items() if k not in nodes}
+            # JSON distinguishes booleans from numbers even inside nested echo values.
+            return json.dumps(dict(result, metrics=metrics), sort_keys=True)
+
+        self.assertEqual(observations(actual), observations(reference))
+        return actual
 
     def test_reclaims_numeric_and_boolean_call_temporaries(self):
         self.source.write_text("""
@@ -85,11 +99,12 @@ function exercise(n)=let(
 ) [f(1),g(2),noise,f(3)];
 echo(exercise(base));
 """)
-        reference = self.analyze(0, "observed")["analysis"]
-        actual = self.analyze(0, "observed", "--reclaim-call-nodes")["analysis"]
-        self.assertEqual(actual["echoEvents"], reference["echoEvents"])
-        self.assertEqual(actual["echoEvents"][0]["arguments"][0]["value"],
-                         [731064, 732065, 14255, 731066])
+        for bases in ([7], [7, 8]):
+            with self.subTest(bases=bases):
+                actual = self.compare_finite(json.dumps({"base": bases}))
+                self.assertEqual([event["arguments"][0]["value"] for event in actual["echoEvents"]], [
+                    [n * 100000 + 31064, n * 100000 + 32065, n * 2000 + 255, n * 100000 + 31066]
+                    for n in bases])
 
     def test_comprehension_reclaims_each_let_without_user_calls(self):
         self.source.write_text("""
@@ -152,7 +167,82 @@ echo(saved());
                          [38, [8127, 9127, 10127, 11127], 38])
         self.assertGreater(actual["metrics"]["reclaimedNodes"], 0)
 
-    def test_rejects_multiple_configurations(self):
-        self.source.write_text("base=0; echo(base);")
-        report = self.analyze(2, "error", "--reclaim-call-nodes", inputs='{"base":[7,8]}')
-        self.assertIn("--reclaim-call-nodes", report["reason"])
+    def test_multi_axis_call_and_iteration_results_under_node_limit(self):
+        self.source.write_text("""
+base=0; width=0;
+function bounds(n,k)=let(xs=[for(i=[0:63]) n*1000+k*100+i]) [[min(xs),max(xs)],[n,true,undef]];
+echo([for(j=[0:15]) bounds(base+10*j,width)]);
+""")
+        inputs = '{"base":[7,8,7],"width":[3,4]}'
+        tight = ("--max-nodes", "3000")
+        exhausted = self.analyze(3, "budget_exhausted", *tight, inputs=inputs)
+        self.assertIn("3000 nodes", exhausted["analysis"]["reason"])
+        full = self.compare_finite(inputs)
+        actual = self.analyze(0, "observed", *tight, "--reclaim-call-nodes", inputs=inputs)["analysis"]
+        self.assertEqual(json.dumps(actual, sort_keys=True), json.dumps(full, sort_keys=True))
+        self.assertCountEqual([e["choices"] for e in actual["echoEvents"]],
+                              [[i, j] for i in range(3) for j in range(2)])
+        for event in actual["echoEvents"]:
+            base, width = event["inputs"]["base"], event["inputs"]["width"]
+            self.assertEqual(event["arguments"][0]["value"], [
+                [[n * 1000 + width * 100, n * 1000 + width * 100 + 63], [n, True, None]]
+                for n in range(base, base + 160, 10)])
+        metrics = actual["metrics"]
+        self.assertEqual(metrics["completedModels"], 6)
+        self.assertEqual(metrics["forks"], 0)
+        self.assertGreater(metrics["reclaimedNodes"], 3000)
+        self.assertLessEqual(metrics["peakDiagramNodes"], 3000)
+
+    def test_split_keeps_values_needed_by_suspended_sibling(self):
+        # Both masks predate the call. The true branch still needs v when the
+        # false branch returns and starts allocating unrelated temporaries.
+        self.source.write_text("""
+base=0; a=base<2; b=base>=2;
+function split(n)=let(v=[for(i=[0:31]) n*1000+i]) a ? max(v) : b;
+function noise(n)=min([for(i=[0:127]) n*2000-i]);
+echo(split(base));
+echo(noise(base));
+""")
+        actual = self.compare_finite('{"base":[0,1,2,3]}')
+        self.assertEqual(actual["metrics"]["forks"], 1)
+        self.assertGreater(actual["metrics"]["reclaimedNodes"], 0)
+        for n in range(4):
+            self.assertEqual([e["arguments"][0]["value"] for e in actual["echoEvents"]
+                              if e["inputs"]["base"] == n], [n * 1000 + 31 if n < 2 else True, n * 2000 - 127])
+
+    def test_coverage_keeps_union_of_guards_from_separate_calls(self):
+        self.source.write_text("""
+base=0;
+function checked(n)=let(xs=[for(i=[0:63]) n*1000+i]) assert(max(xs)>0) true;
+echo(base<2 ? (base==0 ? checked(base) : true) : (base==2 ? checked(base) : true));
+""")
+        actual = self.compare_finite('{"base":[0,1,2,3]}', "--assertion-coverage", status="no_violation")
+        coverage = actual["assertionCoverage"]
+        self.assertTrue(coverage["complete"])
+        self.assertEqual([site["reachedModels"] for site in coverage["sites"]], [2])
+
+    def test_seeded_random_position_survives_return_and_later_reclamation(self):
+        self.source.write_text("""
+base=0;
+function seed(n)=let(first=rands(0,1,2,n)) max([for(i=[0:31]) n*1000+i]);
+function noise(n)=min([for(i=[0:63]) n*2000-i]);
+echo(seed(base));
+echo(noise(base));
+echo(rands(0,1,1)[0]);
+echo(rands(0,1,3,base)[2]);
+""")
+        actual = self.compare_finite('{"base":[7,8]}')
+        self.assertGreater(actual["metrics"]["reclaimedNodes"], 0)
+        for n in (7, 8):
+            values = [e["arguments"][0]["value"] for e in actual["echoEvents"] if e["inputs"]["base"] == n]
+            self.assertEqual(values[2], values[3])
+
+    def test_rejects_continuous_or_native_execution(self):
+        self.source.write_text("base=0; assert(base>0); cube(base);")
+        for inputs, flags in (
+            ('{"base":{"real":[1,2]}}', ("--trig-mode", "interval")),
+            ('{"base":[7]}', ("--geometry-engine", "native", "--geometry", '{"kind":"nonempty","dimension":3}')),
+        ):
+            with self.subTest(flags=flags):
+                report = self.analyze(2, "error", *flags, "--reclaim-call-nodes", inputs=inputs, echo=False)
+                self.assertIn("--reclaim-call-nodes", report["reason"])

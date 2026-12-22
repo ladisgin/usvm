@@ -65,6 +65,55 @@ class TerminalBindingsTest {
         assertEquals("saved", dd.evaluate(first.captured.getValue("v"), intArrayOf()))
     }
 
+    private fun runFrame(body: String, goal: String = """["call","f",[]]""", inputs: String = "[0,1]") =
+        CorpusMachine.analyze(JsonParser.parseString("""{
+            "inputs":{"p":$inputs}, "reclaimCallNodes":true, "assertionCoverage":true,
+            "functions":{"f":{"params":[],"body":["let",[
+                ${(10..19).joinToString(",") { """["v",["lit",$it]]""" }}
+            ],$body]}}, "goal":$goal
+        }""").asJsonObject)
+
+    @Test
+    fun suspendedSiblingRetainsLocalValuesEvenWhenBothPathGuardsAreOld() {
+        val result = runFrame(
+            """["if",["var","p"],["op","==",["var","v"],["lit",19]],["lit",true]]""",
+            """["let",[["a",["op","!",["var","p"]]],["b",["op","!",["var","a"]]]],["call","f",[]]]""",
+        )
+        assertEquals("no_violation", result["status"].asString)
+        val metrics = result["metrics"].asJsonObject
+        assertEquals(2, metrics["completedModels"].asInt)
+        assertEquals(1, metrics["forks"].asInt)
+        assertEquals(0, metrics["reclaimedNodes"].asInt)
+    }
+
+    @Test
+    fun coverageRetainsUnionOfPreviouslyAllocatedGuards() {
+        val result = runFrame(
+            """["assert",["lit",true],["lit",true],{"line":17}]""",
+            """["if",["op","<",["var","p"],["lit",2]],
+                ["if",["op","==",["var","p"],["lit",0]],["call","f",[]],["lit",true]],
+                ["if",["op","==",["var","p"],["lit",2]],["call","f",[]],["lit",true]]]""",
+            "[0,1,2,3]",
+        )
+        assertEquals("no_violation", result["status"].asString)
+        assertEquals(10L, result["metrics"].asJsonObject["reclaimedNodes"].asLong)
+        val site = result.getAsJsonObject("assertionCoverage").getAsJsonArray("sites").single()
+        assertEquals(2, site.asJsonObject["reachedModels"].asInt)
+    }
+
+    @Test
+    fun unsupportedLeafNarrowsPathWithoutForking() {
+        val result = runFrame(
+            """["let",[["x",["op","tan",["var","p"]]]],["lit",true]]""",
+            inputs = "[0,1e12]",
+        )
+        assertEquals("unsupported", result["status"].asString)
+        val metrics = result["metrics"].asJsonObject
+        assertEquals(1, metrics["completedModels"].asInt)
+        assertEquals(0, metrics["forks"].asInt)
+        assertEquals(0, metrics["reclaimedNodes"].asInt)
+    }
+
     @Test
     fun lexicalSnapshotSurvivesCompactionAndDynamicShadowingAcrossForks() {
         val updates = (1..18).joinToString(",") { """["n",["lit",$it]]""" }
