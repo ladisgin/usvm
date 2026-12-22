@@ -295,6 +295,7 @@ private class Executor(
             scale = program["radialScale"]?.asDouble ?: 1.0,
             wallThickness = program["radialWallThickness"]?.asDouble,
             position = program["radialPosition"]?.asString ?: "middle",
+            auto = program["radialAuto"]?.asBoolean == true,
         ),
     )
     private val expressions = program.getAsJsonArray("expressions") ?: JsonArray()

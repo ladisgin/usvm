@@ -254,6 +254,46 @@ class ProbeSuggestionsTest {
     }
 
     @Test
+    fun automaticRadialChoiceUsesLocalProportionsPerCutter() {
+        val tool = node("cylinder", "r" to 16, "h" to 256)
+        val flipped = wrapper("scale", listOf(2, 1, -0.5), tool)
+        val short = node("cylinder", "r" to 16, "h" to Math.nextDown(256.0))
+        val centered = node("cylinder", "r" to 16, "h" to 512, "center" to true)
+        val roots = listOf(node("difference", children = listOf(cube, flipped, short, centered, tool, cylinder)))
+        val result = probeSuggestions(roots, 100, radial = true, offsets = RadialOffsets(auto = true))
+        assertTrue(result["truncated"].asBoolean)
+        assertEquals(16, result.getAsJsonArray("pairs").size())
+        for ((i, position) in listOf("lower", "middle", "middle", "lower").withIndex()) {
+            for (side in 0..3) {
+                val choice = result.pair(4 * i + side).getAsJsonObject("radialChoice")
+                assertEquals(position, choice["position"].asString)
+                assertEquals(i == 2, choice["centered"].asBoolean)
+                assertEquals(.25, choice["scale"].asDouble)
+            }
+        }
+        checkBox(result.pair(1), "outer", "[32.5,-0.25,-1.125]", "[33.5,0.25,-0.875]")
+        checkBox(result.pair(1), "inner", "[10,-1,-1.5]", "[14,1,-0.5]")
+        checkBox(result.pair(9), "outer", "[16.25,-0.25,-0.25]", "[16.75,0.25,0.25]")
+        assertFalse(radial(tool).pair(1).has("radialChoice"))
+    }
+
+    @Test
+    fun automaticOffsetsRequireRadialModeAndExcludeManualIrFields() {
+        val program = JsonParser.parseString("""{"inputs":{},"goal":["lit",true],"observation":"suggest_probes"}""").asJsonObject
+        program.addProperty("radialAuto", true)
+        assertFailsWith<IllegalArgumentException> { validateMachineIr(program) }
+        program.addProperty("radialProbes", true)
+        validateMachineIr(program)
+        for (field in listOf("radialScale", "radialWallThickness", "radialPosition")) {
+            if (field == "radialPosition") program.addProperty(field, "middle") else program.addProperty(field, 1)
+            assertFailsWith<IllegalArgumentException> { validateMachineIr(program) }
+            program.remove(field)
+        }
+        program.addProperty("radialAuto", "true")
+        assertFailsWith<IllegalArgumentException> { validateMachineIr(program) }
+    }
+
+    @Test
     fun radialGroupsAreAtomicAndCountAllFourReportedPaths() {
         val invalid = wrapper("translate", listOf(0, 1e30, 0), cylinder)
         val exact = radial(invalid, *Array(4) { cylinder })

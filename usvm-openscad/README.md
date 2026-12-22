@@ -466,6 +466,15 @@ The thickness is a placement hint. Verify each box against material
 using `intersects_box` for contact with positive volume and
 `contains_box` for complete coverage.
 
+With `--radial-probes --radial-auto`, each straight cylindrical cutter
+gets the same four directions and a quarter-scale outer box. The sampling
+height is min(r,h)/8 from the local start for a non-centered cylinder
+with h ≥ 16r. All other cylinders use mid-height. The rule uses local
+dimensions before transforms and does not inspect the material or try
+alternative heights. It can miss the part. Each pair records the local
+`radius`, `height`, `centered`, `position` and `scale` in `radialChoice`.
+Omit the manual position, scale and wall thickness options in this mode.
+
 ### Tracking probes when one parameter varies
 
 ```sh
@@ -497,8 +506,9 @@ Keys record the expanded and physical call sites, including module calls
 and loop bindings with their evaluated values. Reordering a loop can change
 the CSG path while preserving its key. A match needs a unique occurrence
 on each side, the same operator and the same local end or radial direction.
-`ambiguous` marks
-duplicates. `unobserved` means no corresponding proposal is visible, which
+`position_changed` marks a unique correspondence where the automatic
+rule switched between mid-height and the local start. It carries no
+motion claim. `ambiguous` marks duplicates. `unobserved` means no corresponding proposal is visible, which
 can also result from skipping a subtree or reaching the output limit.
 Unsupported loop values can prevent tracking. On a match, `cutterChanged`
 compares the two end rectangles and `probeChanged` compares the boxes for

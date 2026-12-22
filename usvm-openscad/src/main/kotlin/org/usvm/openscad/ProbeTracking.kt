@@ -27,6 +27,9 @@ internal class ProbeTracking(val axis: Int, private val parameter: String, val c
             reference["occurrences"].asInt > 1 -> "ambiguous"
             matches.isEmpty() -> "unobserved"
             matches.size > 1 || current[matches.first()].asJsonObject["occurrences"].asInt > 1 -> "ambiguous"
+            // A switch of cross section must not qualify as motion of a tracked probe.
+            current[matches.single()].asJsonObject.getAsJsonObject("radialChoice")?.get("position") !=
+                reference.getAsJsonObject("radialChoice")?.get("position") -> "position_changed"
             else -> {
                 val pair = current[matches.single()].asJsonObject
                 result.addProperty("current", matches.single())

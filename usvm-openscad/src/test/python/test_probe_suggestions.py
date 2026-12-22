@@ -162,6 +162,44 @@ if ($preview) cube(1); else part(depth);
             result = self.cli(0, "--inputs", "{}", "--geometry-engine", engine, "--geometry", json.dumps(prop))
             self.assertEqual("no_violation", result["status"])
 
+    def test_automatic_mode_excludes_manual_settings(self):
+        args = ("--suggest-probes", "--inputs", "{}", "--radial-auto")
+        self.assertIn("requires --radial-probes", self.cli(2, *args)["reason"])
+        for flag, value in (("--radial-position", "middle"), ("--radial-scale", "1"),
+                            ("--radial-wall-thickness", "0.5")):
+            with self.subTest(flag=flag):
+                self.assertIn("conflicts", self.cli(2, *args, "--radial-probes", flag, value)["reason"])
+
+    def test_automatic_choice_switch_is_not_probe_motion(self):
+        self.file.write_text("""
+            h=32;
+            difference() {
+                cube([20,20,4],center=true);
+                cylinder(h=h,r=2,$fn=32);
+            }
+        """)
+        flags = ("--radial-probes", "--radial-auto", "--inputs")
+        report = self.cli(0, "--suggest-probes", *flags, "{}")
+        self.assertIs(report["radialAuto"], True)
+        pairs = report["analysis"]["probeSuggestions"]["pairs"]
+        self.assertEqual(4, len(pairs))
+        self.assertEqual(dict(height=32, radius=2, centered=False, position="lower", scale=.25),
+                         pairs[1]["radialChoice"])
+        tracked = self.cli(0, "--track-probes", *flags, '{"h":[32,31,33]}')["analysis"]["probeTracking"]
+        for i, pair in enumerate(pairs):
+            ref = tracked["frames"][0]["pairs"][i]
+            self.assertEqual(pair, {k: ref[k] for k in pair})
+            self.assertEqual({"reference": i, "state": "position_changed"},
+                             tracked["comparisons"][0]["matches"][i])
+            other = tracked["comparisons"][1]["matches"][i]
+            self.assertTrue(other["cutterChanged"])
+            self.assertFalse(other["probeChanged"])
+        prop = {"kind": "all", "checks": [{"kind": "disjoint_box", **pairs[1]["inner"]},
+                                         {"kind": "contains_box", **pairs[1]["outer"]}]}
+        for engine in ("symbolic", "native"):
+            result = self.cli(0, "--inputs", "{}", "--geometry-engine", engine, "--geometry", json.dumps(prop))
+            self.assertEqual("no_violation", result["status"])
+
     def test_fixed_cut_and_native_change(self):
         r = self.cli(0, "--suggest-probes", "--inputs", "{}")
         self.assertEqual("observed", r["status"])

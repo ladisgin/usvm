@@ -133,9 +133,13 @@ private fun BoundsNode.cutter(): Cutter {
 }
 
 private data class ProbeBox(val min: Position, val max: Position)
+private data class RadialChoice(
+    val radius: Double, val height: Double, val centered: Boolean, val position: String, val scale: Double,
+)
 private data class ProbePair(
     val operator: String, val path: List<Int> = emptyList(), val cap: String, val inner: ProbeBox, val outer: ProbeBox,
     val key: Int? = null, val occurrences: Int? = null, val faces: List<ProbeBox>? = null,
+    val radialChoice: RadialChoice? = null,
 )
 
 // Nominal rectangles at the two local ends, in model coordinates. They can
@@ -175,6 +179,7 @@ internal data class RadialOffsets(
     val scale: Double = 1.0,
     val wallThickness: Double? = null,
     val position: String = "middle",
+    val auto: Boolean = false,
 )
 
 // The pivot is the point at the nominal radius, transformed into model coordinates.
@@ -199,7 +204,15 @@ private fun ProbeBox.towards(pivot: Position, offsets: RadialOffsets): ProbeBox 
     return ProbeBox(low, high)
 }
 
-private fun Cutter.radialPairs(world: Transform, offsets: RadialOffsets): List<ProbePair> {
+private fun Cutter.radialPairs(world: Transform, requested: RadialOffsets): List<ProbePair> {
+    // Decide from local dimensions alone, before any anisotropic scaling.
+    val choice = if (requested.auto) {
+        val height = upper.z - lower.z
+        val centered = lower.z < 0.0
+        val position = if (!centered && height >= 16 * lower.dx) "lower" else "middle"
+        RadialChoice(lower.dx, height, centered, position, scale = 0.25)
+    } else null
+    val offsets = if (choice == null) requested else RadialOffsets(scale = choice.scale, position = choice.position)
     // Long subtraction tools can extend far beyond the workpiece. Keep a
     // half-side of clearance from the chosen local end before transforms.
     val z = when (offsets.position) {
@@ -221,13 +234,13 @@ private fun Cutter.radialPairs(world: Transform, offsets: RadialOffsets): List<P
         val outside = at(outer)
         val adjusted = if (offsets.scale == 1.0 && offsets.wallThickness == null) outside
             else outside.towards(world(listOf(dx * radius, dy * radius, z)), offsets)
-        return pair("cylinder", label, at(inner), adjusted)
+        return pair("cylinder", label, at(inner), adjusted).copy(radialChoice = choice)
     }
     val pairs = listOf(
         side("x-", -1.0, 0.0), side("x+", 1.0, 0.0),
         side("y-", 0.0, -1.0), side("y+", 0.0, 1.0),
     )
-    if (offsets.position != "middle") {
+    if (choice != null || offsets.position != "middle") {
         // A large translation can round away the clearance without collapsing the box.
         val a = world(listOf(0.0, 0.0, lower.z))
         val b = world(listOf(0.0, 0.0, upper.z))

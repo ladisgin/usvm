@@ -215,6 +215,8 @@ def make_parser():
                        help="match cutter ends across finite choices of one input without rendering")
     analyze.add_argument("--radial-probes", action="store_true",
                          help="with --suggest-probes or --track-probes, sample cylinder walls instead of cutter ends")
+    analyze.add_argument("--radial-auto", action="store_true",
+                         help="choose radial height from local cylinder proportions and use quarter-scale outer boxes")
     analyze.add_argument("--radial-position", choices=("lower", "middle", "upper"),
                          help="sample cylinder walls near either local end or at mid-height (default)")
     analyze.add_argument("--radial-scale", type=float, metavar="S",
@@ -513,6 +515,12 @@ def execute(args, *, series=None, specs=None):
         if not (args.suggest_probes or args.track_probes):
             raise InputError("--radial-probes requires --suggest-probes or --track-probes")
         report["radialProbes"] = True
+    if args.radial_auto:
+        if not args.radial_probes:
+            raise InputError("--radial-auto requires --radial-probes")
+        if any(v is not None for v in (args.radial_position, args.radial_scale, args.radial_wall_thickness)):
+            raise InputError("--radial-auto conflicts with manual radial position, scale or wall thickness")
+        report["radialAuto"] = True
     if args.radial_position is not None:
         if not args.radial_probes:
             raise InputError("--radial-position requires --radial-probes")
@@ -605,7 +613,7 @@ def execute(args, *, series=None, specs=None):
                        inspect_complexity=args.csg_complexity, suggest_probes=args.suggest_probes,
                        track_probes=args.track_probes, radial_probes=args.radial_probes,
                        ideal_z=ideal_z, ideal_csg=ideal_csg, **target)
-    for field in ("radialScale", "radialWallThickness", "radialPosition"):
+    for field in ("radialScale", "radialWallThickness", "radialPosition", "radialAuto"):
         if field in report:
             program[field] = report[field]
     if args.profile:
