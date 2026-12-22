@@ -7,9 +7,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "main/python"))
-from geometry_kernel import _ascii_triangles, _exterior_genus, _mesh, _polyhedron_simple, observe, validate_query
+from geometry_kernel import (_ascii_triangles, _exterior_genus, _mesh, _polyhedron_planar, _polyhedron_simple,
+                             observe, validate_query)
 
 
 class GeometryQueryTests(unittest.TestCase):
@@ -85,6 +87,10 @@ endsolid sample
 
     def test_reject_malformed_queries(self):
         for query in [
+            {"kind": "polyhedron_planar"},
+            {"kind": "polyhedron_planar", "identity": "index"},
+            {"kind": "polyhedron_planar", "identity": "csg6", "epsilon": 0},
+            {"kind": "all", "checks": [{"kind": "polyhedron_planar", "identity": "csg6"}]},
             {"kind": "polyhedron_simple"},
             {"kind": "polyhedron_simple", "identity": "index"},
             {"kind": "polyhedron_simple", "identity": "csg6", "epsilon": 0},
@@ -101,6 +107,49 @@ endsolid sample
         ]:
             with self.subTest(query=query), self.assertRaises(ValueError):
                 validate_query(query)
+
+
+class PlanarFaceTests(unittest.TestCase):
+    query = {"kind": "polyhedron_planar", "identity": "csg6"}
+
+    def measure(self, points, faces, deadline=math.inf):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "shape.csg"
+            path.write_text(f"polyhedron(points = {json.dumps(points)}, faces = {json.dumps(faces)}, convexity = 1);")
+            return _polyhedron_planar(path, self.query, deadline)
+
+    def test_reports_every_nonplanar_face_after_coincident_and_collinear_vertices(self):
+        points = [[0, 0, 0], [0, 0, 0], [1, 0, 1], [2, 0, 2], [0, 1, 1], [1, 1, 2], [1, 1, 3]]
+        faces = [[0, 1, 2, 3], [0, 1, 2, 3, 4, 6], [3, 2, 4, 5], [6, 4, 2, 0]]
+        self.assertEqual({**self.query, "passed": False, "vertices": 7, "faces": 4, "faceIndices": [1, 3]},
+                         self.measure(points, faces))
+        self.assertTrue(self.measure([[1, 1, 1]] * 4, [[0, 1, 2, 3]])["passed"])
+
+    def test_exact_on_binary64_including_tiny_volume_and_rounded_integers(self):
+        face = [[0, 1, 2, 3]]
+        tiny = [[0, 0, 0], [1e-250, 0, 0], [0, 1e-250, 0], [0, 0, 1e-250]]
+        self.assertFalse(self.measure(tiny, face)["passed"])
+        points = [[2**53, 0, 0], [2**53, 1, 0], [2**53, 0, 1], [2**53 + 1, 1, 1]]
+        self.assertEqual({**self.query, "passed": True, "vertices": 4, "faces": 1, "faceIndices": []},
+                         self.measure(points, face))
+
+    def test_rejects_malformed_faces_and_expired_deadline(self):
+        points = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]]
+        for faces in ([], [[]], [[0, 1]], [[0, 1, 2, 3], [0, 1, 2, 0]], [[0, 1, -1]], [[0, 1, True]]):
+            with self.subTest(faces=faces), self.assertRaises(ValueError):
+                self.measure(points, faces)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.measure(points, [[0, 1, 2]], deadline=-1)
+
+    def test_limits_checked_before_integer_conversion(self):
+        points = [[0, 0, 0]] * 65_537
+        face = list(range(65_536))
+        with patch("geometry_kernel._read_polyhedron", return_value=(points, [face])):
+            self.assertTrue(_polyhedron_planar(None, self.query, math.inf)["passed"])
+        for mesh in ((points, [face + [65_536]]), (points, [face] * 16), ([[0, 0, 0]] * 1_000_001, [face])):
+            with patch("geometry_kernel._read_polyhedron", return_value=mesh):
+                with self.assertRaisesRegex(ValueError, "limit"):
+                    _polyhedron_planar(None, self.query, math.inf)
 
 
 class TriangleMeshTests(unittest.TestCase):
@@ -176,6 +225,13 @@ class NativeGeometryTests(unittest.TestCase):
     def check(self, code, query, **kwargs):
         self.path.write_text(code)
         return observe(self.path, query, **kwargs)
+
+    def test_polyhedron_planar_uses_final_csg_before_transforms(self):
+        code = "scale([1,1,0]) polyhedron([[0,0,0],[1,0,0],[0,1,0],[1,1,1]],[[0,1,2,3]]);"
+        report = self.check("if (!$preview) " + code, PlanarFaceTests.query)
+        self.assertEqual([0], report["faceIndices"])
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            self.check(code + code, PlanarFaceTests.query)
 
     def test_polyhedron_simple_before_boolean_operations(self):
         code = "polyhedron([[0,0,0],[4,0,0],[0,4,0],[1,1,-1],[1,1,1],[5,1,0]],[[0,1,2],[3,4,5]]);"

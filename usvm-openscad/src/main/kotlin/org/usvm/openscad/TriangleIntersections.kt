@@ -80,20 +80,44 @@ private class Triangle(val points: List<Point>) {
     }
 }
 
-internal fun simpleTriangles(raw: List<List<Number>>, faces: List<List<Int>>, budget: Int): Boolean {
-    if (faces.isEmpty() || faces.any { it.size != 3 })
-        unsupportedGeometry("Expected a nonempty triangle mesh")
-    if (raw.size > budget || faces.size > budget) throw DiagramBudgetExceeded("Mesh size budget exceeded")
+private fun integerVertices(raw: List<List<Number>>): List<Point> {
     val coordinates = raw.map { row -> row.map {
         val printed = csgCoordinate(it).toDouble()
         if (!printed.isFinite()) unsupportedGeometry("CSG coordinate overflow")
         BigDecimal(printed)
     } }
     val scale = coordinates.maxOf { row -> row.maxOf { it.scale() } }
-    val vertices = coordinates.map { row ->
+    return coordinates.map { row ->
         val (x, y, z) = row.map { it.setScale(scale).unscaledValue() }
         Point(x, y, z)
     }
+}
+
+// The caller validates sizes and indices before any face can refute the query.
+// Collinear points (including coincident positions) lie in a common plane.
+internal fun planarFaces(raw: List<List<Number>>, faces: List<List<Int>>): Boolean {
+    val vertices = integerVertices(raw)
+    for (face in faces) {
+        val origin = vertices[face.first()]
+        var direction: Point? = null
+        var normal: Point? = null
+        for (i in 1 until face.size) {
+            val offset = vertices[face[i]] - origin
+            when {
+                normal != null -> if (normal.dot(offset).signum() != 0) return false
+                direction != null -> normal = direction.cross(offset).takeUnless { it.zero() }
+                !offset.zero() -> direction = offset
+            }
+        }
+    }
+    return true
+}
+
+internal fun simpleTriangles(raw: List<List<Number>>, faces: List<List<Int>>, budget: Int): Boolean {
+    if (faces.isEmpty() || faces.any { it.size != 3 })
+        unsupportedGeometry("Expected a nonempty triangle mesh")
+    if (raw.size > budget || faces.size > budget) throw DiagramBudgetExceeded("Mesh size budget exceeded")
+    val vertices = integerVertices(raw)
     val triangles = faces.map { face ->
         Triangle(face.map { vertices[it] }).also { if (it.normal.zero()) return false }
     }

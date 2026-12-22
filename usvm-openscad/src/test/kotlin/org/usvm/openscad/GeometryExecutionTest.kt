@@ -13,6 +13,55 @@ class GeometryExecutionTest {
     ) = node(listOf(name, labels, args, children))
 
     @Test
+    fun planarityIsEvaluatedOnTheSelectedMeshWithoutRendering() {
+        val geometry = GeometryExecution(50, 3) { _, _ -> error("unexpected renderer") }
+        fun mesh(z: Double) = geometry.make("polyhedron", listOf("points", "faces"), listOf(
+            listOf(listOf(0, 0, 1), listOf(0, 0, 1), listOf(1, 0, 1), listOf(2, 0, 1),
+                listOf(1, 1, 1), listOf(0, 1, z)),
+            listOf(listOf(0, 2, 4), listOf(0, 1, 2, 3, 4, 5)),
+        ))
+        val query = "polyhedron_planar:csg6"
+        val flat = mesh(1.000001)
+        val warped = mesh(1.00001)
+        val root = geometry.markRoot(listOf("part", flat))
+        assertTrue(geometry.check(listOf(query, warped + root)))
+        assertTrue(geometry.check(listOf(query, flat)))
+        assertFalse(geometry.check(listOf(query, warped)))
+        assertEquals(2, geometry.evaluations)
+        assertEquals(1, geometry.cacheHits)
+        assertFailsWith<UnsupportedOperationException> { geometry.check(listOf(query, warped + flat)) }
+        assertFailsWith<DiagramBudgetExceeded> { geometry.check(listOf(query, mesh(2.0))) }
+    }
+
+    @Test
+    fun planarityValidatesTheEntireMeshAndBudgetsBeforeReturningAViolation() {
+        fun check(budget: Int, faces: List<List<Int>>, count: Int = 4): Boolean {
+            val geometry = GeometryExecution(budget, 1) { _, _ -> error("unexpected renderer") }
+            val points = List(count) { i -> listOf(i % 2, (i / 2) % 2, if (i == 3) 1 else 0) }
+            val mesh = geometry.make("polyhedron", listOf(null, null), listOf(points, faces))
+            return geometry.check(listOf("polyhedron_planar:csg6", mesh))
+        }
+        val face = listOf(0, 1, 2, 3)
+        for (bad in listOf(listOf(0, 1), listOf(0, 0, 1), listOf(0, 1, 4))) {
+            assertFailsWith<UnsupportedOperationException> { check(4, listOf(face, bad)) }
+        }
+        assertFailsWith<DiagramBudgetExceeded> { check(3, listOf(face)) }
+        assertFailsWith<DiagramBudgetExceeded> { check(4, List(5) { face }) }
+        assertFailsWith<DiagramBudgetExceeded> { check(9, List(9) { (0..8).toList() }, 9) }
+        assertFailsWith<DiagramBudgetExceeded> { check(70_000, listOf(List(65_537) { 0 })) }
+    }
+
+    @Test
+    fun planarityDoesNotUnderflowOrOverflow() {
+        val face = listOf(listOf(0, 1, 2, 3))
+        for (k in listOf(1e-200, 1e200)) {
+            val points = listOf(listOf(0, 0, 0), listOf(k, 0, 0), listOf(0, k, 0))
+            assertFalse(planarFaces(points + listOf(listOf(k, k, k)), face))
+            assertTrue(planarFaces(points + listOf(listOf(k, k, 0)), face))
+        }
+    }
+
+    @Test
     fun onlyTerminalPointsCanUseAnOppositeSubvolume() {
         val geometry = GeometryExecution(100, 2, continuousSearch = true) { _, _ -> false }
         val cube = geometry.make("cube", listOf("size"), listOf(5))

@@ -297,7 +297,7 @@ internal class GeometryExecution(
         }
     }
 
-    private fun polyhedron(roots: List<Shape>): Mesh {
+    private fun polyhedron(roots: List<Shape>, planarity: Boolean = false): Mesh {
         val pending = ArrayDeque(roots)
         var visited = 0
         var target: Node? = null
@@ -314,13 +314,28 @@ internal class GeometryExecution(
         }
         val node = target ?: unsupportedGeometry("No polyhedron in selected CSG tree")
         val args = geometryArguments(node.labels, node.values, listOf("points", "faces", "convexity"))
-        val points = vector(args["points"]).map { row ->
+        val rawPoints = vector(args["points"])
+        val rawFaces = vector(args["faces"])
+        if (planarity) {
+            if (rawPoints.size > minOf(maxNodes, 1_000_000) || rawFaces.size > maxNodes)
+                throw DiagramBudgetExceeded("Planarity mesh size budget exceeded")
+            if (rawFaces.isEmpty()) unsupportedGeometry("Expected a nonempty list of faces")
+            var remaining = minOf(8L * maxNodes, 1_000_000L)
+            for (row in rawFaces) {
+                val size = vector(row).size
+                remaining -= size
+                if (size > 65_536 || remaining < 0)
+                    throw DiagramBudgetExceeded("Planarity face index budget exceeded")
+                if (size < 3) unsupportedGeometry("Expected at least three indices per face")
+            }
+        }
+        val points = rawPoints.map { row ->
             val point = vector(row)
             if (point.size != 3 || point.any { it !is Number || !it.toDouble().isFinite() })
                 unsupportedGeometry("Expected finite 3D polyhedron points")
             point.map { it as Number }
         }
-        val faces = vector(args["faces"]).map { row ->
+        val faces = rawFaces.map { row ->
             vector(row).map { index ->
                 val n = (index as? Number)?.toDouble() ?: unsupportedGeometry("Expected numeric face index")
                 val i = n.toInt()
@@ -328,6 +343,8 @@ internal class GeometryExecution(
                 i
             }
         }
+        if (planarity && faces.any { it.toSet().size != it.size })
+            unsupportedGeometry("Repeated vertex index in a face")
         return Mesh(points, faces)
     }
 
@@ -390,14 +407,17 @@ internal class GeometryExecution(
             results[query] = passed
             return passed
         }
-        if (contract in listOf("polyhedron_edges:index", "polyhedron_edges:csg6", "polyhedron_simple:csg6")) {
+        if (contract in listOf("polyhedron_edges:index", "polyhedron_edges:csg6",
+                "polyhedron_simple:csg6", "polyhedron_planar:csg6")) {
             if (continuousSearch || hasIntervals) unsupportedGeometry("Mesh checks require finite inputs")
             if (evaluations >= maxEvaluations) throw DiagramBudgetExceeded("Geometry evaluation budget exceeded")
             evaluations++
-            val mesh = polyhedron(query.roots)
-            val passed = if (contract == "polyhedron_simple:csg6") {
-                simpleTriangles(mesh.points, mesh.faces, maxNodes)
-            } else mesh.pairedEdges(contract.endsWith(":csg6"))
+            val mesh = polyhedron(query.roots, planarity = contract == "polyhedron_planar:csg6")
+            val passed = when (contract) {
+                "polyhedron_simple:csg6" -> simpleTriangles(mesh.points, mesh.faces, maxNodes)
+                "polyhedron_planar:csg6" -> planarFaces(mesh.points, mesh.faces)
+                else -> mesh.pairedEdges(contract.endsWith(":csg6"))
+            }
             results[query] = passed
             return passed
         }

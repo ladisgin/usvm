@@ -63,9 +63,17 @@ evidence, in the following order.
   produces nothing. Standard grouping and transformation calls are traversed.
   In 2021.01, extrusions with a `file` argument or a positional string
   literal in the first slot supply their own profile.
-* `indeterminate` covers unknown modules, loops and unresolved conditions.
-  The check only resolves Boolean literals, unshadowed global Boolean
-  literals and logical negation. It leaves local bindings unresolved.
+* `indeterminate` covers unknown modules, uncertain loops and unresolved conditions.
+  The check recognizes Boolean literals, logical negation and equality or
+  inequality between plain single-line string literals without escapes.
+  Unshadowed global literal defaults can supply these operands. String
+  comparisons with dynamic variables and local bindings stay unresolved.
+  A `for` or `intersection_for` is considered reachable when each iterator
+  uses a nonempty literal vector or a demonstrably nonempty numeric literal
+  range with fewer than 10,000 elements. OpenSCAD 2021.01 skips larger
+  ranges in module loops. The inspector leaves them unresolved on all
+  profiles, as it does with empty and computed iterables. Underflowing
+  numeric literals stay unresolved in 2021.01. The implicit descending range `[3:1]` is nonempty in 2021.01.
 * `disabled` covers calls under `*`, background `%` or an inactive branch.
   A root mark `!` can lift background on its own call or ancestors.
 * `absent` means there is no such call. Declarations and standalone
@@ -587,6 +595,33 @@ vertices, faces and overlapping box pairs and 64 times that many sweep compariso
 The symbolic search does not render. Replay uses the timeout and tests the original CSG export
 independently and returns zero-based face indices for a defect. As with edge
 checks, differences in printed precision can affect whether a defect is observed.
+
+Use a finite-domain `polyhedron_planar` query to find a polygon whose
+vertices do not lie in one plane. For example, on an input with a Boolean
+parameter named `bend` run
+
+```sh
+"$cli" analyze panel.scad --inputs '{"bend":[false,true]}' \\
+  --geometry '{"kind":"polyhedron_planar","identity":"csg6"}'
+```
+
+The JVM checks one local polyhedron in the selected CSG before transforms
+and Boolean operations. It uses the same six-significant-digit CSG coordinates
+as `polyhedron_simple`. Each face is scanned linearly using exact integer
+cross and dot products on the resulting binary64 values. The first nonzero
+direction and the first nonzero normal define a plane. A line or a single
+point also lies in a plane. Use separate checks for degeneracy and closure.
+Printing the CSG can both hide and introduce small departures from a plane.
+Inspect the original arguments separately when this matters.
+
+Native replay reads the original program's CSG with `$preview=false` and
+reports all failing zero-based `faceIndices`, total `vertices` (including
+coincident positions) and `faces`. Search and replay require a nonempty
+face list, at least three distinct indices per face and no repeated index
+within a face. The limits are 65,536 indices per face, one million points
+and one million indices overall. The JVM additionally caps points and faces
+at `--max-nodes` each and total indices at eight times that budget.
+This standalone query cannot be nested under `all`.
 
 `analyze part.scad --polyhedron-faces` reports the evaluated point coordinates and ordered face indices in `analysis.polyhedron.points` and `analysis.polyhedron.faces` before transforms, Boolean operations or triangulation. For example, inspect a named module at one finite input configuration:
 

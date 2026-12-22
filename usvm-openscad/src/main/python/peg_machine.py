@@ -2825,7 +2825,7 @@ def _lower_project(project, source, domains, function, module, contract, geometr
             return lit(True)
         if geometry.get("kind") == "csg_complexity":
             return ["op", "geom_check", lit("csg_complexity:" + str(geometry["maxLiterals"])), shapes]
-        if geometry.get("kind") in ("polyhedron_edges", "polyhedron_simple"):
+        if geometry.get("kind") in ("polyhedron_edges", "polyhedron_simple", "polyhedron_planar"):
             return ["op", "geom_check", lit(geometry["kind"] + ":" + geometry["identity"]), shapes]
         return ["op", "geom_check", lit(json.dumps(geometry, allow_nan=False, sort_keys=True)), shapes]
 

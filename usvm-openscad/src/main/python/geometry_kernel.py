@@ -44,7 +44,8 @@ def validate_query(query):
         if set(q) != {"kind", "checks"} or not isinstance(q["checks"], list) or not q["checks"]:
             raise ValueError("all requires a nonempty checks array")
         q["checks"] = [validate_query(check) for check in q["checks"]]
-        if any(check["kind"] in ("polyhedron_edges", "polyhedron_simple", "ascii_stl_nondegenerate", "csg_complexity")
+        if any(check["kind"] in ("polyhedron_edges", "polyhedron_simple", "polyhedron_planar",
+                                 "ascii_stl_nondegenerate", "csg_complexity")
                for check in q["checks"]):
             raise ValueError("Mesh and preview checks must be standalone queries")
         if len({_dimension(check) for check in q["checks"]}) != 1:
@@ -56,9 +57,9 @@ def validate_query(query):
     elif kind == "ascii_stl_nondegenerate":
         if set(q) != {"kind"}:
             raise ValueError("ascii_stl_nondegenerate takes no fields besides kind")
-    elif kind == "polyhedron_simple":
+    elif kind in ("polyhedron_simple", "polyhedron_planar"):
         if set(q) != {"kind", "identity"} or q["identity"] != "csg6":
-            raise ValueError("polyhedron_simple requires identity csg6")
+            raise ValueError(f"{kind} requires identity csg6")
     elif kind == "polyhedron_edges":
         if set(q) != {"kind", "identity"} or q["identity"] not in ("index", "csg6"):
             raise ValueError("polyhedron_edges requires identity index or csg6")
@@ -526,7 +527,7 @@ def _triangle_defect(a, b, normal_a, normal_b):
     return None
 
 
-def _polyhedron_simple(path, query, deadline):
+def _mesh_timer(deadline):
     budget = max(deadline - time.monotonic(), 0)
 
     def check_time():
@@ -534,6 +535,11 @@ def _polyhedron_simple(path, query, deadline):
             raise subprocess.TimeoutExpired("polyhedron measurement", budget)
 
     check_time()
+    return check_time
+
+
+def _polyhedron_simple(path, query, deadline):
+    check_time = _mesh_timer(deadline)
     points, faces = _read_polyhedron(path)
     check_time()
     if not faces or any(len(face) != 3 for face in faces):
@@ -552,7 +558,58 @@ def _integer_vertices(points, check_time):
         row = [float(x).as_integer_ratio() for x in point]
         scale = max(scale, *(d for _, d in row))
         ratios.append(row)
-    return [tuple(n * (scale // d) for n, d in row) for row in ratios]
+    for i, row in enumerate(ratios):
+        if i % 1024 == 0:
+            check_time()
+        ratios[i] = tuple(n * (scale // d) for n, d in row)
+    return ratios
+
+
+def _planar_face(vertices, face, check_time):
+    # All points before the first nonzero normal lie on the same line.
+    # A line or a single point is contained in a plane, even if degenerate.
+    origin = vertices[face[0]]
+    direction = normal = None
+    for j in range(1, len(face)):
+        if j % 1024 == 0:
+            check_time()
+        delta = _sub(vertices[face[j]], origin)
+        if direction is None:
+            if any(delta):
+                direction = delta
+        elif normal is None:
+            candidate = _cross(direction, delta)
+            if any(candidate):
+                normal = candidate
+        elif _dot(normal, delta):
+            return False
+    return True
+
+
+def _polyhedron_planar(path, query, deadline):
+    check_time = _mesh_timer(deadline)
+    points, faces = _read_polyhedron(path)
+    check_time()
+    if not faces:
+        raise ValueError("polyhedron_planar requires a nonempty mesh")
+    if len(points) > 1_000_000:
+        raise ValueError("Planarity vertex limit exceeded")
+    total = 0
+    for face in faces:
+        check_time()
+        total += len(face)
+        if len(face) > 65_536 or total > 1_000_000:
+            raise ValueError("Planarity face index limit exceeded")
+        if len(face) < 3 or len(set(face)) != len(face):
+            raise ValueError("Expected at least three indices without repetitions per face")
+    vertices = _integer_vertices(points, check_time)
+    failed = []
+    for i, face in enumerate(faces):
+        check_time()
+        if not _planar_face(vertices, face, check_time):
+            failed.append(i)
+    check_time()
+    return {**query, "passed": not failed, "vertices": len(points), "faces": len(faces), "faceIndices": failed}
 
 
 def _triangle_report(vertices, faces, query, check_time):
@@ -769,10 +826,12 @@ def observe(source, query, *, libraries=(), definitions=(), timeout=60, preset=N
                 raise subprocess.TimeoutExpired("preview CSG measurement", timeout)
             return {**q, "products": products, "literals": literals, "passed": literals <= q["maxLiterals"],
                     "warnings": sorted(warnings)}
-        if q["kind"] in ("polyhedron_edges", "polyhedron_simple"):
+        if q["kind"] in ("polyhedron_edges", "polyhedron_simple", "polyhedron_planar"):
             csg = work / "shape.csg"
             _render(source, csg, definitions=(*definitions, "$preview=false"), **settings)
-            if q["kind"] == "polyhedron_simple":
+            if q["kind"] == "polyhedron_planar":
+                result = _polyhedron_planar(csg, q, settings["deadline"])
+            elif q["kind"] == "polyhedron_simple":
                 result = _polyhedron_simple(csg, q, settings["deadline"])
             else:
                 result = _polyhedron_edges(csg, q)

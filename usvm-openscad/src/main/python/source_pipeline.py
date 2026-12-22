@@ -578,7 +578,8 @@ def execute(args, *, series=None, specs=None):
             return check["kind"] == "genus" or any(map(contains_genus, check.get("checks", ())))
         if continuous and not ideal_csg and contains_genus(geometry):
             raise InputError("genus requires finite inputs or ideal-csg")
-        if geometry["kind"] in ("polyhedron_edges", "polyhedron_simple", "ascii_stl_nondegenerate", "csg_complexity") and continuous:
+        if continuous and geometry["kind"] in ("polyhedron_edges", "polyhedron_simple", "polyhedron_planar",
+                                               "ascii_stl_nondegenerate", "csg_complexity"):
             raise InputError(f"{geometry['kind']} requires finite inputs")
         if ideal_csg:
             if args.trig_mode != "interval" or args.trig_check:

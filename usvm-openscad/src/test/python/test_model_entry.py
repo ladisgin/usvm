@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 class ModelEntryTest(unittest.TestCase):
@@ -104,11 +105,59 @@ class ModelEntryTest(unittest.TestCase):
             with self.subTest(scope=scope):
                 self.entry("show=false; " + scope, "indeterminate", "cube", "condition")
 
-    def test_complex_guards_loops_and_unresolved_calls(self):
-        self.entry("x=2; if(x>0) cube();", "indeterminate", "cube", "condition")
+    def test_literal_loops_reach_the_call_without_expansion(self):
         for loop in ("for", "intersection_for"):
-            with self.subTest(loop=loop):
-                self.entry(loop + "(i=[1:2]) cube();", "indeterminate", "cube", "loop")
+            for values in ("[0,180]", "[[0,1],[-1,0]]", "[10:90:280]", "[3:1]", "[3:-1:1]", "[-1:0.1:-1]"):
+                with self.subTest(loop=loop, values=values):
+                    self.entry(f"{loop}(a={values}) rotate(a) cube();", "active", "cube", "primitive")
+        self.entry("for(i=[1:2],j=[true,false]) cube();", "active", "cube", "primitive")
+        self.entry("if(false) for(i=[1:2]) cube();", "disabled", "cube", "branch")
+
+    def test_legacy_lexer_can_drop_underflowed_literals(self):
+        for values in ("[1e-315]", "[1e-324]"):
+            self.entry(f"a=1; for(i={values}) cube();", "indeterminate", "cube", "loop")
+        self.entry("a=1; for(i=[0.0e-324]) cube();", "active", "cube", "primitive")
+        # With a unary minus the dropped literal leaves invalid syntax.
+        self.source.write_text("for(i=[-1e-324]) cube();")
+        self.assertNotIn("modelEntry", self.inspect(self.source, "--model-entry", code=2))
+
+    def test_native_module_range_limit_counts_both_endpoints(self):
+        for loop in ("for", "intersection_for"):
+            for expr in ("[0:9998]", "[9998:-1:0]"):
+                self.entry(f"{loop}(i={expr}) cube();", "active", "cube", "primitive")
+            for expr in ("[0:9999]", "[9999:-1:0]", "[0:99999]"):
+                self.entry(f"{loop}(i={expr}) cube();", "indeterminate", "cube", "loop")
+
+    def test_implicit_descending_range_depends_on_dialect(self):
+        from model_entry import _nonempty_iterable
+        from openscad_parser.ast import getASTfromString
+
+        first, second = getASTfromString("a=[3:1]; b=[3:-1:1];", origin="range.scad")
+        for dialect in ("2021.01", "2026.11-RC1", "2026-dev"):
+            with patch.dict(os.environ, USVM_OPENSCAD_STANDARD=dialect):
+                self.assertEqual(dialect == "2021.01", _nonempty_iterable(first.expr))
+                self.assertTrue(_nonempty_iterable(second.expr))
+
+    def test_complex_guards_and_uncertain_loops(self):
+        self.entry("x=2; if(x>0) cube();", "indeterminate", "cube", "condition")
+        for values in ("[]", "[each []]", "[for(j=[]) j]", "[1:0:2]", "[3:1:1]", "[0:-1:2]",
+                       "[0:100000]", "[0:n]", "[n]", "[1],j=[]"):
+            with self.subTest(values=values):
+                self.entry(f"n=2; for(i={values}) cube();", "indeterminate", "cube", "loop")
+        self.entry("intersection_for(i=items) cube();", "indeterminate", "cube", "loop")
+        self.entry("if(missing) for(i=[1]) cube();", "indeterminate", "cube", "condition")
+
+    def test_string_branch_uses_plain_global_literals(self):
+        self.entry('part="Both"; if(part!="Top") cube();', "active", "cube", "primitive")
+        self.entry('part="Top"; if("Top"==part) square(); else sphere();', "active", "square", "primitive")
+        self.entry('x=""; y=""; if(x!=y) cube();', "disabled", "cube", "branch")
+        self.entry('part="top"; if(!(part=="Top")) circle();', "active", "circle", "primitive")
+
+    def test_string_branch_respects_shadowing_and_dynamic_or_escaped_operands(self):
+        for call in ('let(part="Top") if(part=="Top")', 'for(part=["Top"]) if(part=="Top")',
+                     'translate([0,0]) if(part==str("Top"))', 'if($part=="Both")', r'if(part=="B\u006fth")'):
+            with self.subTest(call=call):
+                self.entry('part="Both"; $part="Both"; ' + call + ' cube();', "indeterminate", "cube", "condition")
 
     def test_first_active_wins_then_first_indeterminate_then_first_disabled(self):
         text = "if(false) square(); if(false) cube();"
