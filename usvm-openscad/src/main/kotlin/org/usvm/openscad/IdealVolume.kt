@@ -32,6 +32,7 @@ private class VolumeProof(
     private val imports = IdealSvgImports(assets, ::charge)
     private val drawings = IdealDxfOperands(assets, ::charge)
     private val profileCovers = IdealProfileCovers(remaining)
+    private var hasRoundedBox = false
     private fun charge() {
         if (--remaining < 0) throw DiagramBudgetExceeded("Ideal volume traversal budget exceeded")
     }
@@ -85,6 +86,7 @@ private class VolumeProof(
                         roundedBox(children.map { it.operand }, bound, ::charge) else null
                     else -> null
                 }
+                if (op == "minkowski" && proof != null) hasRoundedBox = true
                 // An absent operand (dimension zero) can be skipped by the
                 // language. Only a typed empty body can annihilate a product.
                 val empty = when {
@@ -261,6 +263,18 @@ private class VolumeProof(
         for (part in probeSubsets(p)) {
             if (proves(root, part, needMaterial)) return query.partialOverlap
         }
+        // A rounded corner may leave only a thin sliver near contact.
+        // Keep earlier candidates first under the same traversal budget.
+        if (!hasRoundedBox) return null
+        try {
+            for (part in probeSubsets(p, fineCorners = true)) {
+                if (proves(root, part, needMaterial)) return query.partialOverlap
+            }
+        } catch (e: DiagramBudgetExceeded) {
+            // Only the optional pass ran out of traversal visits. Preserve
+            // the undecided result so interval coverage can split this box.
+            if (remaining >= 0) throw e
+        }
         return null
     }
 
@@ -337,9 +351,9 @@ private fun axisBoxes(choices: List<VolumeAxes>): Sequence<VolumeAxes> = sequenc
 
 // A polygon vertex may penetrate near a face centre but miss every corner.
 // Check positive-volume subsets of the probe, never isolated samples.
-private fun probeSubsets(p: VolumeAxes): Sequence<VolumeAxes> = sequence {
+private fun probeSubsets(p: VolumeAxes, fineCorners: Boolean = false): Sequence<VolumeAxes> = sequence {
     val ends = p.map { axis ->
-        val step = (axis.upper - axis.lower) / 1024
+        val step = (axis.upper - axis.lower) / if (fineCorners) 4096 else 1024
         val left = axis.lower + step
         val right = axis.upper - step
         if (!(axis.lower < left && left < right && right < axis.upper)) return@sequence
@@ -347,12 +361,13 @@ private fun probeSubsets(p: VolumeAxes): Sequence<VolumeAxes> = sequence {
         buildList {
             add(RealInterval(axis.lower, left))
             add(RealInterval(right, axis.upper))
-            if (left < mid - step && mid - step < mid + step && mid + step < right)
+            if (!fineCorners && left < mid - step && mid - step < mid + step && mid + step < right)
                 add(RealInterval(mid - step, mid + step))
         }
     }
     // Keep all original corners ahead of the extra work under tight budgets.
     yieldAll(axisBoxes(ends.map { it.take(2) }))
+    if (fineCorners) return@sequence
     yieldAll(axisBoxes(ends).filter { box -> box.indices.any { i -> box[i] == ends[i].getOrNull(2) } })
 }
 

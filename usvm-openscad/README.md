@@ -1010,6 +1010,17 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   axis and tests the remaining displacement against the actual facet
   planes. A sphere uses latitude rings offset by half a step. Its rounding
   can differ from that of a cylinder even at identical radius and `$fn`.
+  When the last translation of the box uses the same direct real input
+  as the radius `r`, the checker can divide the face distances by that
+  radius before testing the facet planes. In particular, a moving face
+  at `L + r` contributes `1 + (L - x) / r`. Independent inputs with
+  equal bounds and computed expressions keep their interval enclosures.
+  The axial test of a cylinder keeps the original length units.
+  For rounded sums, after the usual probes the search also tries
+  corner boxes measuring 1/4096 of the probe along each axis. They
+  must retain positive volume and fit within the traversal budget.
+  If this optional pass runs out of visits the box stays undecided
+  and can still be subdivided.
   The proof relies on reflection symmetry along every axis. Other sums
   keep the existing sufficient inclusion test using interior points.
 * A straight, unscaled extrusion can certify material inside a square,

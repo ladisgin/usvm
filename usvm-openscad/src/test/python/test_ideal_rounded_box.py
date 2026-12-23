@@ -53,6 +53,24 @@ class IdealRoundedBoxTest(unittest.TestCase):
                 self.check(body, [4.772, 4.773], "contains_box", status)
                 self.check(body, [5.113, 5.114], "intersects_box", status)
 
+    def test_one_interval_uses_the_same_input_for_stock_and_radius(self):
+        for kernel in (CYLINDER, SPHERE):
+            with self.subTest(kernel=kernel):
+                body = "minkowski() {" + kernel + STOCK + "}"
+                self.check(body, [4.5, 4.7], "contains_box", "ideal_satisfied")
+                self.check(body, [5.2, 5.4], "disjoint_box", "ideal_satisfied")
+        # Only a thin sliver near the upper corner remains in the cylinder.
+        self.check("minkowski() {" + STOCK + CYLINDER + "}", [5, 5.12109375],
+                   "intersects_box", "ideal_satisfied")
+
+    def test_computed_shift_cannot_borrow_the_radius_identity(self):
+        for shift in ("9.2-r", "((r+.75)+9007199254740992)-9007199254740992-.75"):
+            with self.subTest(shift=shift):
+                # The first shift crosses the boundary. The second has exact
+                # linear part r, but binary64 rounding moves it to 5.25.
+                body = "s=" + shift + "; minkowski() {" + CYLINDER + "translate([s,0,s]) cube(16);}"
+                self.check(body, [4.5, 4.7], "contains_box", "inconclusive")
+
     def test_reversed_operands_in_a_subtractive_mask(self):
         def cut(kernel):
             return "difference() {cube(16); minkowski() {" + STOCK + kernel + "}}"

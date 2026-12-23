@@ -65,6 +65,82 @@ class IdealRoundedBoxTest {
     }
 
     @Test
+    fun sharedTranslationAndRadiusCancelOnlyForTheSameInput() {
+        val domain = RealInterval(1.5, 2.0)
+        val r = AffineValue.input("r", domain)
+        val kernel = primitive("cylinder", "h" to 1, "r" to r, "\$fn" to 4)
+        fun stock(s: Any) = shift(listOf(s, s, 0), cube)
+        val inner = near(1.1, 1.1, 1.0)
+        val outer = near(.7, .7, 1.0)
+
+        // The diamond reaches (t,t) exactly when 2(s-t) <= r. For s=r
+        // the boundary t=r/2 stays between .75 and 1 throughout the box.
+        val shared = sum(stock(r), kernel)
+        assertEquals(true, check(shared, inner, BoxRelation.INSIDE))
+        assertEquals(true, check(shared, outer, BoxRelation.OUTSIDE))
+
+        // Both (s=2,r=1.5) and (s=1.5,r=2) are possible in each case.
+        val reverse = requireNotNull(AffineValue.of(3.5)).linear("-", r, domain, OrderFacts())
+        for (s in listOf(AffineValue.input("s", domain), reverse, domain)) {
+            val body = sum(stock(s), kernel)
+            for (probe in listOf(inner, outer)) {
+                assertNull(check(body, probe, BoxRelation.INSIDE))
+                assertNull(check(body, probe, BoxRelation.OUTSIDE))
+            }
+        }
+    }
+
+    @Test
+    fun thinCornerSearchDoesNotPreemptTheOriginalLastCorner() {
+        // Only the narrower first corner fits inside the small cube. Checking
+        // the cutter there would exhaust the budget before reaching the far cube.
+        val small = primitive("cube", "size" to .001, "center" to true)
+        val cutter = shift(listOf(-.0007, 0, 0),
+            primitive("cylinder", "r" to .001, "h" to 1, "center" to true, "\$fn" to 256))
+        val cut = BoundsNode("difference", emptyList<String>(), emptyList<Any>(), listOf(small, cutter))
+        val far = shift(listOf(.99, .99, .99), primitive("cube", "size" to .1))
+        val rounded = shift(listOf(20, 20, 20), sum(cube, sphere(8)))
+        val box = GeometryBox(List(3) { RealInterval(0.0, 1.0) })
+        val probe = IntervalGeometryCheck.Probe(box, BoxRelation.INSIDE, partialOverlap = true)
+        assertEquals(true, idealVolumeProbe(listOf(cut, far), probe, 100, emptyMap(), false))
+        assertEquals(true, idealVolumeProbe(listOf(cut, rounded, far), probe, 100, emptyMap(), false))
+    }
+
+    @Test
+    fun optionalCornersLeaveAnUndecidedBoxAvailableForSubdivision() {
+        val rounded = shift(listOf(20, 20, 20), sum(cube, sphere(8)))
+        val box = GeometryBox(List(3) { RealInterval(0.0, 1.0) })
+        val probe = IntervalGeometryCheck.Probe(box, BoxRelation.INSIDE, partialOverlap = true)
+        fun overlap(low: Double, high: Double, budget: Int): Boolean? {
+            val moving = shift(listOf(RealInterval(low, high), -1, -1),
+                primitive("cube", "size" to listOf(1.05, 3, 3)))
+            return idealVolumeProbe(listOf(moving, rounded), probe, budget, emptyMap(), false)
+        }
+        // No common witness for both extremes. Each half has a common strip.
+        assertNull(overlap(-.65, .65, 160))
+        assertEquals(true, overlap(-.65, 0.0, 160))
+        assertEquals(true, overlap(Math.nextUp(0.0), .65, 160))
+        assertFailsWith<DiagramBudgetExceeded> { overlap(-.65, .65, 100) }
+    }
+
+    @Test
+    fun nestedTranslationsAndCylinderHeightRetainTheirOffsets() {
+        val r = AffineValue.input("r", RealInterval(1.5, 2.0))
+        val kernel = primitive("cylinder", "h" to 1, "r" to r, "\$fn" to 4)
+        fun stock(v: List<*>, child: BoundsNode) = sum(shift(v, child), kernel)
+        val moving = listOf(r, r, 0)
+        val fixed = listOf(.25, .25, 0)
+        // The extra shift changes the boundary to .25 + r/2, crossing 1.1.
+        for (body in listOf(stock(moving, shift(fixed, cube)), stock(fixed, shift(moving, cube)))) {
+            assertNull(check(body, near(1.1, 1.1, 1.0), BoxRelation.INSIDE))
+        }
+        // Z starts at 2. The axial distance .6 exceeds the half-height .5
+        // even though .6/r would be below .5 throughout the input box.
+        val elevated = stock(listOf(r, r, 2), cube)
+        assertEquals(true, check(elevated, near(1.1, 1.1, 1.9), BoxRelation.OUTSIDE))
+    }
+
+    @Test
     fun movingFacesAndPolarCapsDoNotFillTheOuterEnvelope() {
         val body = sum(primitive("cube", "size" to listOf(RealInterval(2.0, 3.0), 2, 2)), sphere(8))
         // The equatorial and polar reach of this octagonal sphere is cos(pi/8).

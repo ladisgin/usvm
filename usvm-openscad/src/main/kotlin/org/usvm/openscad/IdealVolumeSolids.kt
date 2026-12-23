@@ -270,7 +270,7 @@ internal fun volumePrimitive(node: BoundsNode, chargeFacet: (() -> Unit)? = null
     val kernel = if (section != null && requireNotNull(fn).toInt() % 2 == 0) {
         val halfHeight = height?.times(half)
         val centre = listOf(zero, zero, if (centered) zero else halfHeight ?: zero)
-        RoundKernel(centre, ends.single(), halfHeight, section)
+        RoundKernel(centre, ends.single(), halfHeight, section, (a["r"] as? AffineValue)?.input)
     } else null
     val bounds = listOf(radial, radial, z?.let { RealInterval(it.first.lower, it.second.upper) } ?: radial)
     return VolumePrimitive(bounds, kernel) { p ->
