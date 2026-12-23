@@ -447,7 +447,7 @@ internal class GeometryExecution(
         val roots = boundsTrees(selectedRoots(value), contract.kind == "nonempty" || contract.kind == "empty",
             onMissing = { if (it.dimension == null || contract.genus != null) throw ActiveMissingImport(it) }) { ++visits }
         return idealSpatialObservation(roots, contract, maxNodes,
-            if (legacyCgal) assets else emptyMap(), defaultMirror, onSplit)
+            if (legacyCgal) assets else emptyMap(), defaultMirror, { deferredImports.add(it) }, onSplit)
     }
 
     fun idealHeight(value: Any?, contract: IntervalGeometryCheck.AxisBounds): JsonObject {

@@ -1,5 +1,6 @@
 """Ideal spatial properties of an embedded closed SVG and its straight extrusion."""
 import json
+from hashlib import sha256
 import os
 from pathlib import Path
 import subprocess
@@ -16,13 +17,16 @@ YES, NO, UNKNOWN = (0, "ideal_satisfied"), (1, "ideal_violated"), (3, "inconclus
 
 
 class IdealSvgTest(unittest.TestCase):
-    def check(self, expected, path=RECT, body=BODY, query=BOX, *, options="", flags=(), continuous=False):
+    def check(self, expected, path=RECT, body=BODY, query=BOX, *, options="", flags=(), continuous=False,
+              assets=None):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "part.scad"
             source.write_text("t=1;\n" + body)
             source.with_suffix(".svg").write_text(
                 f'<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="12mm" {options}>'
                 f'<path d="{path}" fill="none" stroke="#000" stroke-width=".1"/></svg>')
+            for name, content in (assets or {}).items():
+                source.with_name(name).write_bytes(content)
             inputs = {"t": {"real": [.5, 2]}} if continuous else {}
             if continuous:
                 flags = (*flags, "--trig-mode", "interval", "--interval-max-boxes", "1", "--ideal-resolution", "2")
@@ -55,6 +59,33 @@ class IdealSvgTest(unittest.TestCase):
         self.check(UNKNOWN, body=BODY.replace("center=true", "center=true,dpi=10"))
         self.check(UNKNOWN, body="scale([0,1,1]) " + BODY, query=MATERIAL)
         self.check(UNKNOWN, body=BODY.replace("import", "offset(delta=-1) import"), query=MATERIAL)
+
+    def test_unsupported_embedded_contours_allow_only_independent_proofs(self):
+        assets = {
+            "cam.svg": b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><g/></svg>',
+            "hex.svg": b'<svg xmlns="http://www.w3.org/2000/svg" width="8mm" height="8mm">'
+                       b'<polygon points="0 0 1 1 2 0"/></svg>',
+        }
+        cam = ('difference(){ linear_extrude(3) import("cam.svg");'
+               'translate([0,0,1]) linear_extrude(2) import("hex.svg"); }')
+        post = "translate([-5,-1,0]) cube(3);"
+        expected = [dict(reason="Ideal volume: unsupported SVG contour",
+                         source=dict(asset=sha256(data).hexdigest() + ".svg")) for data in assets.values()]
+        for continuous in (False, True):
+            for query in (MATERIAL, BOX):
+                with self.subTest(continuous=continuous, query=query):
+                    result = self.check(YES, body="translate([t,0,0]) " + cam + post,
+                                        query=query, continuous=continuous, assets=assets)
+                    self.assertCountEqual(expected, result["deferredImports"])
+        for body in (cam, "difference(){" + post + cam + "}", "intersection(){" + post + cam + "}"):
+            result = self.check(UNKNOWN, body=body, assets=assets)
+            self.assertEqual(expected[0]["reason"], result["reason"])
+            self.assertCountEqual(expected, result["deferredImports"])
+        self.check(UNKNOWN, body=cam + post, query=dict(BOX, min=[1,1,1], max=[2,2,2]), assets=assets)
+        for body in ("%" + cam + post, cam + "!" + post):
+            self.assertNotIn("deferredImports", self.check(YES, body=body, assets=assets))
+        bad = cam.replace('"cam.svg"', '"cam.svg",dpi=10')
+        self.check(UNKNOWN, body=bad + post, assets=assets)
 
     def test_positive_offset_and_subtraction_over_a_real_interval(self):
         expanded = BODY.replace("import", "offset(delta=t) import")

@@ -86,6 +86,10 @@ private fun integerVertices(raw: List<List<Number>>): List<Point> {
         if (!printed.isFinite()) unsupportedGeometry("CSG coordinate overflow")
         BigDecimal(printed)
     } }
+    return integerLattice(coordinates)
+}
+
+private fun integerLattice(coordinates: List<List<BigDecimal>>): List<Point> {
     val scale = coordinates.maxOf { row -> row.maxOf { it.scale() } }
     return coordinates.map { row ->
         val (x, y, z) = row.map { it.setScale(scale).unscaledValue() }
@@ -113,25 +117,46 @@ internal fun planarFaces(raw: List<List<Number>>, faces: List<List<Int>>): Boole
     return true
 }
 
+private fun nondegenerateTriangles(vertices: List<Point>, faces: List<List<Int>>): List<Triangle>? {
+    return faces.map { face ->
+        Triangle(face.map { vertices[it] }).also { if (it.normal.zero()) return null }
+    }
+}
+
 internal fun simpleTriangles(raw: List<List<Number>>, faces: List<List<Int>>, budget: Int): Boolean {
     if (faces.isEmpty() || faces.any { it.size != 3 })
         unsupportedGeometry("Expected a nonempty triangle mesh")
     if (raw.size > budget || faces.size > budget) throw DiagramBudgetExceeded("Mesh size budget exceeded")
-    val vertices = integerVertices(raw)
-    val triangles = faces.map { face ->
-        Triangle(face.map { vertices[it] }).also { if (it.normal.zero()) return false }
-    }
-    val axis = (0..2).maxBy { i -> triangles.maxOf { it.max[i] } - triangles.minOf { it.min[i] } }
-    val sorted = triangles.sortedBy { it.min[axis] }
+    val triangles = nondegenerateTriangles(integerVertices(raw), faces) ?: return false
     var comparisons = 0L
     var exactTests = 0
+    return simpleSweep(triangles,
+        { if (++comparisons > 64L * budget) throw DiagramBudgetExceeded("Triangle sweep budget exceeded") },
+        { if (++exactTests > budget) throw DiagramBudgetExceeded("Triangle pair budget exceeded") })
+}
+
+// One closed, consistently oriented component. Input coordinates already
+// represent the binary vertices exactly, without CSG printing or rounding.
+internal fun simpleOutwardTriangles(
+    coordinates: List<List<BigDecimal>>, faces: List<List<Int>>, charge: () -> Unit,
+): Boolean {
+    val triangles = nondegenerateTriangles(integerLattice(coordinates), faces) ?: return false
+    // Six times the signed volume in lattice units.
+    if (triangles.sumOf { it.normal.dot(it.points[0]) }.signum() <= 0) return false
+    var comparisons = 0L
+    return simpleSweep(triangles, { if (comparisons++ % 16 == 0L) charge() }, charge)
+}
+
+private inline fun simpleSweep(triangles: List<Triangle>, compare: () -> Unit, exact: () -> Unit): Boolean {
+    val axis = (0..2).maxBy { i -> triangles.maxOf { it.max[i] } - triangles.minOf { it.min[i] } }
+    val sorted = triangles.sortedBy { it.min[axis] }
     for ((i, a) in sorted.withIndex()) {
         for (j in i + 1 until sorted.size) {
             val b = sorted[j]
             if (a.max[axis] < b.min[axis]) break
-            if (++comparisons > 64L * budget) throw DiagramBudgetExceeded("Triangle sweep budget exceeded")
+            compare()
             if ((0..2).any { a.max[it] < b.min[it] || b.max[it] < a.min[it] }) continue
-            if (++exactTests > budget) throw DiagramBudgetExceeded("Triangle pair budget exceeded")
+            exact()
             if (a.overlaps(b)) return false
         }
     }

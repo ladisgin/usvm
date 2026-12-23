@@ -73,15 +73,22 @@ internal class IdealSvgRegion(path: IdealSvgPath, centered: Boolean, private val
 /** Shared within one proof, including repeated uses of one embedded asset. */
 internal class IdealSvgImports(private val assets: Map<String, ByteArray>, private val charge: () -> Unit) {
     private val regions = mutableMapOf<Pair<String, Boolean>, IdealSvgRegion>()
+    private val unsupported = mutableSetOf<String>()
 
-    fun read(node: BoundsNode): IdealSvgRegion {
+    // Only an unsupported contour is opaque. Always check the arguments
+    // and embedded asset, even for another occurrence of the same file.
+    fun read(node: BoundsNode): IdealSvgRegion? {
         val args = geometryArguments(node.labels, node.values, listOf("file"), fragments + setOf("center", "convexity"))
         val file = args["file"] as? String ?: rejectVolume("missing SVG file")
         val data = assets[file]?.takeIf { file.endsWith(".svg") && node.children.isEmpty() }
             ?: rejectVolume("expected an embedded SVG in the 2021.01 profile")
         val center = args.getOrDefault("center", false) as? Boolean ?: rejectVolume("expected Boolean SVG center")
+        if (file in unsupported) return null
         return regions.getOrPut(file to center) {
-            val path = readIdealSvg(data, charge) ?: rejectVolume("unsupported SVG contour")
+            val path = readIdealSvg(data, charge) ?: run {
+                unsupported.add(file)
+                return null
+            }
             IdealSvgRegion(path, center, charge)
         }
     }

@@ -51,6 +51,7 @@ internal fun readIdealCsgContract(value: JsonElement): IdealSpatialContract {
 internal fun idealSpatialObservation(
     roots: List<BoundsNode>, contract: IdealSpatialContract, maxNodes: Int,
     assets: Map<String, ByteArray> = emptyMap(), defaultMirror: Boolean = false,
+    onDeferred: (MissingImport) -> Unit = {},
     onSplit: (IntervalSplitHint) -> Unit = {},
 ): JsonObject {
     var visits = 0
@@ -82,7 +83,8 @@ internal fun idealSpatialObservation(
         covered
     } else if (probe != null && (contract.dimension == 2 || roots.any(::needsVolumeProof) ||
             roots.any(::hasShortFacets))) {
-        idealVolumeProbe(roots, probe, maxNodes, assets, defaultMirror, onSplit = onSplit)
+        idealVolumeProbe(roots, probe, maxNodes, assets, defaultMirror,
+            result = result, onDeferred = onDeferred, onSplit = onSplit)
     } else if (probe != null) {
         fun relationAt(box: GeometryBox) = unionRelations(roots.map { classify(it, box) })
         when (val relation = relationAt(probe.box)) {
@@ -104,7 +106,7 @@ internal fun idealSpatialObservation(
                 // affine proof, including narrow positive-volume subsets.
                 if (stripResult != null || !movingCap || maxNodes - visits <= cost) stripResult else try {
                     idealVolumeProbe(roots, probe, maxNodes - visits, assets, defaultMirror,
-                        afterGuarded = true, onSplit = onSplit)
+                        afterGuarded = true, onDeferred = onDeferred, onSplit = onSplit)
                 } catch (_: DiagramBudgetExceeded) {
                     null
                 } catch (_: UnsupportedOperationException) {
@@ -117,7 +119,7 @@ internal fun idealSpatialObservation(
         // Preserve the pairwise separation proof for intersections of
         // polygonal prisms. Other trees can have an interior without being a pair.
         val present = if (contract.dimension == 3 && isPrismPair(roots)) idealPrismIntersection(roots, maxNodes, result)
-            else idealVolume(roots, maxNodes, result, assets, defaultMirror, contract.dimension)
+            else idealVolume(roots, maxNodes, result, assets, defaultMirror, contract.dimension, onDeferred)
         present?.let { it == (contract.kind == "nonempty") }
     }
     result.addProperty("semantics", "ideal_csg_without_native_meshing")

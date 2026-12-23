@@ -12,6 +12,7 @@ private class Solid(
     val height: RealInterval? = null,
     val empty: Boolean = false,
     val svg: IdealSvgRegion? = null,
+    val stl: IdealStl? = null,
     val sweep: IdealSvgSweep? = null,
     val operand: RoundOperand? = primitive?.operand,
     val innerSum: ((VolumeAxes) -> Boolean)? = null,
@@ -31,8 +32,10 @@ private fun disjoint(a: VolumeAxes, b: VolumeAxes) =
 private class VolumeProof(
     private var remaining: Int, assets: Map<String, ByteArray>, private val defaultMirror: Boolean,
     private val dimension: Int, private val probing: Boolean = false,
+    private val onDeferred: (MissingImport) -> Unit,
 ) {
     private val imports = IdealSvgImports(assets, ::charge)
+    val meshes = IdealStlImports(assets, ::charge)
     private val drawings = IdealDxfOperands(assets, ::charge)
     private val profileCovers = IdealProfileCovers(remaining)
     private var hasRoundedBox = false
@@ -119,8 +122,21 @@ private class VolumeProof(
                     varyingGeometry = varyingBefore
                     return Solid(op, file.dimension ?: throw ActiveMissingImport(file), null, missing = file)
                 }
+                if (file is String && file.endsWith(".stl")) {
+                    val mesh = meshes.read(n)
+                    return Solid(op, 3, mesh.bounds, stl = mesh)
+                }
                 if (allowOpaqueDxf && drawings.accepts(n)) return Solid(op, 2, null)
-                val region = imports.read(n)
+                val region = imports.read(n) ?: run {
+                    // Embedded filenames are content hashes. Keep them distinct
+                    // from failed path lookups, even if a sibling proves volume.
+                    val asset = file as? String ?: rejectVolume("missing SVG file")
+                    val source = JsonObject().apply { addProperty("asset", asset) }
+                    val deferred = MissingImport("Ideal volume: unsupported SVG contour", source, asset)
+                    onDeferred(deferred)
+                    varyingGeometry = varyingBefore
+                    return Solid(op, 2, null, missing = deferred)
+                }
                 Solid(op, 2, region.bounds, svg = region)
             }
             "union", "hull", "intersection", "difference", "minkowski" -> {
@@ -225,7 +241,7 @@ private class VolumeProof(
         if (s.empty) return !inside
         if (s.outer != null && disjoint(s.outer, p)) return !inside
         if (s.height != null && (p[2].lower > s.height.upper || p[2].upper < s.height.lower)) return !inside
-        val classify = s.primitive?.classify ?: s.sweep?.classify
+        val classify = s.primitive?.classify ?: s.sweep?.classify ?: s.stl?.let { it::classify }
         // Preserve the inexpensive centre certificate before charging for
         // the supporting planes of a rounded corner.
         if (s.op == "minkowski" && classify != null && inside && sumContains(s, p)) return true
@@ -377,7 +393,10 @@ private class VolumeProof(
         }
     }
 
-    private class Seed(val extent: VolumeAxes, val cuts: Int, val imported: Boolean, val offsetProfile: Boolean)
+    private class Seed(
+        val extent: VolumeAxes, val cuts: Int, val imported: Boolean, val offsetProfile: Boolean,
+        val columns: Sequence<VolumeAxes>? = null,
+    )
 
     // Candidate locations only. Neither a primitive's envelope nor a
     // positive occurrence alone suffices to certify the final object.
@@ -388,14 +407,21 @@ private class VolumeProof(
             charge()
             val profile = s.svg?.takeIf { s.parts.isEmpty() }
             val candidate = s.sweep?.seed ?: profile?.bounds ?: s.outer
-            val imported = s.sweep != null || profile != null
+            val imported = s.sweep != null || profile != null || s.stl != null
             if (candidate != null && (imported || s.primitive != null || s.op == "minkowski")) {
-                var box: VolumeAxes = candidate
-                for (map in maps.asReversed()) {
-                    charge()
-                    box = map.forward(box)
+                fun world(p: VolumeAxes, path: List<VolumeMap>): VolumeAxes {
+                    var box = p
+                    for (map in path.asReversed()) {
+                        charge()
+                        box = map.forward(box)
+                    }
+                    return box
                 }
-                found.add(Seed(box, cuts, imported, s.offsetProfile && !imported))
+                val columns = s.stl?.takeIf { cuts % 2 == 0 }?.let { mesh ->
+                    val path = maps.toList()
+                    mesh.seeds().take(32).map { world(it, path) }
+                }
+                found.add(Seed(world(candidate, maps), cuts, imported, s.offsetProfile && !imported, columns))
             }
             if (s.op == "minkowski") return
             if (s.map != null) maps.add(s.map)
@@ -545,6 +571,12 @@ private class VolumeProof(
 
     private fun witness(root: Solid): VolumeAxes? {
         val seeds = seeds(root)
+        for (seed in seeds) {
+            val columns = seed.columns ?: continue
+            for (box in columns) {
+                if (box.size == dimension && box.all { it.lower < it.upper } && proves(root, box, true)) return box
+            }
+        }
         // An additional extrusion can push a thin web past the eight-seed
         // face search limit. Preserve the original candidates first. Every
         // proposed box must still pass the entire tree, including offsets.
@@ -631,10 +663,12 @@ private fun probeSubsets(p: VolumeAxes, fineCorners: Boolean = false): Sequence<
 internal fun idealVolumeProbe(
     roots: List<BoundsNode>, query: IntervalGeometryCheck.Probe, maxNodes: Int,
     assets: Map<String, ByteArray>, defaultMirror: Boolean, afterGuarded: Boolean = false,
+    result: JsonObject? = null,
+    onDeferred: (MissingImport) -> Unit = {},
     onSplit: (IntervalSplitHint) -> Unit = {},
 ): Boolean? = try {
-    VolumeProof(maxNodes, assets, defaultMirror, query.box.axes.size, probing = true)
-        .probe(roots, query, afterGuarded, onSplit)
+    val proof = VolumeProof(maxNodes, assets, defaultMirror, query.box.axes.size, probing = true, onDeferred = onDeferred)
+    proof.probe(roots, query, afterGuarded, onSplit).also { if (result != null) proof.meshes.report(result) }
 } catch (_: ArithmeticException) {
     rejectVolume("cannot enclose transformed coordinates")
 }
@@ -643,10 +677,11 @@ internal fun idealVolumeProbe(
  * Failure to find a box alone is always inconclusive. */
 internal fun idealVolume(
     roots: List<BoundsNode>, maxNodes: Int, result: JsonObject, assets: Map<String, ByteArray>, defaultMirror: Boolean,
-    dimension: Int = 3,
+    dimension: Int = 3, onDeferred: (MissingImport) -> Unit = {},
 ): Boolean? {
     return try {
-        VolumeProof(maxNodes, assets, defaultMirror, dimension).check(roots, result)
+        val proof = VolumeProof(maxNodes, assets, defaultMirror, dimension, onDeferred = onDeferred)
+        proof.check(roots, result).also { proof.meshes.report(result) }
     } catch (_: ArithmeticException) {
         rejectVolume("cannot enclose transformed coordinates")
     }

@@ -5,6 +5,8 @@ import org.usvm.approximation.RealInterval
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -42,16 +44,36 @@ class IdealSvgRegionTest {
         var count = 0
         val cache = IdealSvgImports(data) { count++ }
         val node = BoundsNode("import", listOf("file"), listOf("a.svg"), emptyList())
-        val original = cache.read(node)
+        val original = assertNotNull(cache.read(node))
         val cost = count
         assertSame(original, cache.read(node))
         assertEquals(cost, count)
-        val centered = cache.read(node.copy(labels = listOf("file", "center"), values = listOf("a.svg", true)))
+        val centered = assertNotNull(cache.read(node.copy(labels = listOf("file", "center"), values = listOf("a.svg", true))))
         val before = count
         assertEquals(BoxRelation.OUTSIDE, original.classify(probe(0.0, 0.0)))
         assertEquals(BoxRelation.INSIDE, centered.classify(probe(0.0, 0.0)))
         assertTrue(count > before)
         assertFailsWith<UnsupportedOperationException> { cache.read(node.copy(values = listOf("missing.svg"))) }
+    }
+
+    @Test
+    fun unsupportedContourIsCachedWithoutHidingArgumentsOrExhaustion() {
+        val data = mapOf("a.svg" to asset("M1 1L3 1 3 3 1 3"))
+        var count = 0
+        val cache = IdealSvgImports(data) { count++ }
+        val node = BoundsNode("import", listOf("file"), listOf("a.svg"), emptyList())
+        assertNull(cache.read(node))
+        val cost = count
+        assertTrue(cost > 0)
+        assertNull(cache.read(node.copy(labels = listOf("file", "center"), values = listOf("a.svg", true))))
+        assertEquals(cost, count)
+        for (label in listOf("dpi", "center")) {
+            assertFailsWith<UnsupportedOperationException> {
+                cache.read(node.copy(labels = listOf("file", label), values = listOf("a.svg", 1)))
+            }
+        }
+        val limited = IdealSvgImports(data) { throw DiagramBudgetExceeded("limit") }
+        repeat(2) { assertFailsWith<DiagramBudgetExceeded> { limited.read(node) } }
     }
 
     @Test
