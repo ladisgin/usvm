@@ -926,9 +926,23 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   rectangles must remain strictly inside the plate and pairwise separated.
   The interpreter counts these holes without rendering. Contact, overlapping
   enclosures and unsupported profiles may leave the result unresolved.
-* `contains_box`, `intersects_box` and `disjoint_box` operate on cubes, faceted cylinders,
-  translations, rotations, unions, differences and intersections. The probe
-  classifier retains conservative spatial margins. A fully covered positive-volume
+* On axis-aligned trees of `square` or `cube`, translations, unions,
+  intersections and differences, the box queries first try a pair of
+  rectangular covers. One contains only guaranteed material and the
+  other encloses all possible material. The machine uses exact face
+  arithmetic on the binary64 input bounds. It can prove coverage
+  across a shared face, even when no single operand covers the probe.
+  A gap one binary64 step wide can refute containment. For example,
+  `cube(1); translate([1,0,0]) cube(1);` contains the box from
+  `[0.75,0.25,0.25]` to `[1.25,0.75,0.75]`. Moving the second cube to
+  `[1.0000000000000002,0,0]` leaves a gap. Full coverage requires a
+  neighbourhood of the closed probe. Contact at an outer boundary can
+  remain undecided. This proof assumes regularized Boolean operations
+  before meshing. Unsupported operators, excessive fragmentation and
+  inconclusive covers fall back to the general ideal checks.
+* The general classifier for `contains_box`, `intersects_box` and `disjoint_box`
+  on cubes, faceted cylinders, translations, rotations, unions, differences
+  and intersections retains conservative spatial margins. A fully covered positive-volume
   strip inside the probe suffices for `intersects_box`. If the classifier cannot
   prove overlap or separation, the ideal result remains undetermined. A positive-radius
   cylinder with nonpositive height is empty. If its height can vanish or

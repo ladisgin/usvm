@@ -54,6 +54,7 @@ internal fun idealSpatialObservation(
     }
     val result = JsonObject()
     val probe = contract.probe
+    val covered = if (probe != null && roots.isNotEmpty()) idealBoxCoverProbe(roots, probe, maxNodes) else null
     val passed = if (contract.genus != null) {
         idealPlateGenus(roots, maxNodes)?.let {
             result.addProperty("genus", it)
@@ -61,6 +62,8 @@ internal fun idealSpatialObservation(
         }
     } else if (probe != null && roots.isEmpty()) {
         null
+    } else if (covered != null) {
+        covered
     } else if (probe != null && (contract.dimension == 2 || roots.any(::needsVolumeProof))) {
         idealVolumeProbe(roots, probe, maxNodes, assets, defaultMirror)
     } else if (probe != null) {

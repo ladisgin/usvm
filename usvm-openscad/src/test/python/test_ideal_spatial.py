@@ -51,7 +51,8 @@ class IdealSpatialTests(unittest.TestCase):
         self.run_model(body, probe, (1, "ideal_violated"), domain=(3, 4))
         layer = "cube([4,4,0.1],center=true);"
         self.run_model(layer, dict(probe, min=[-1]*3, max=[1]*3), (0, "ideal_satisfied"), domain=(0, 0))
-        self.run_model(body, dict(probe, kind="contains_box"), (3, "inconclusive"), domain=(0, 0))
+        # The negative-X half of the probe is strictly outside the translated box.
+        self.run_model(body, dict(probe, kind="contains_box"), (1, "ideal_violated"), domain=(0, 0))
 
     def test_cut_and_other_members_control_the_result_of_a_moving_prism(self):
         stock = "difference(){cube(4); translate([.5,.5,0]) cube(2);}"
@@ -81,11 +82,13 @@ class IdealSpatialTests(unittest.TestCase):
         for body in (web, seam):
             cover = self.run_model(body, probe, (0, "ideal_satisfied"), domain=(.14, .16), args=opts)
             self.assertEqual([{"x": [.14, .16]}], [leaf["inputs"] for leaf in cover["leaves"]])
-        # Touching and overlapping tools, and an input range where they may
-        # touch. A slice of the uncut stock would be a false certificate.
-        for shift in ("1.5", "1.49", "1.5+x"):
+        # Two tools of height 3 at fixed offsets <= 1.5 remove all stock,
+        # including the case where their faces meet exactly. The moving
+        # pair can leave a gap or overlap within the same input interval.
+        for shift, expected in (("1.5", (1, "ideal_violated")), ("1.49", (1, "ideal_violated")),
+                                ("1.5+x", (3, "inconclusive"))):
             body = web.replace("x+1.55", shift).replace("x-1.55", "-(" + shift + ")")
-            self.run_model(body, probe, (3, "inconclusive"), args=opts)
+            self.run_model(body, probe, expected, args=opts)
 
     def test_moving_web_between_six_empty_face_strips(self):
         # X and Y stay in [-0.46,0.46], Z in [0.09,0.21]. Each face strip
@@ -97,13 +100,14 @@ class IdealSpatialTests(unittest.TestCase):
         }"""
         probe = dict(kind="intersects_box", min=[-1]*3, max=[1]*3)
         opts = ("--interval-max-boxes", "1", "--ideal-resolution", "0.03")
-        for t in (0.1, 0, -0.04):
+        # At -0.04 the guaranteed portions of the tools still overlap
+        # across the .02 travel. At zero there is no such common overlap.
+        for t, expected in ((.1, (0, "ideal_satisfied")), (0, (3, "inconclusive")), (-.04, (1, "ideal_violated"))):
             with self.subTest(thickness=t):
-                expected = (0, "ideal_satisfied") if t > 0 else (3, "inconclusive")
                 cover = self.run_model(f"t={t};" + body, probe, expected, domain=(.14, .16), args=opts)
                 domain = [{"x": [.14, .16]}]
-                self.assertEqual(domain if t > 0 else [], [leaf["inputs"] for leaf in cover["leaves"]])
-                self.assertEqual([] if t > 0 else domain, cover["unresolved"])
+                self.assertEqual(domain if t else [], [leaf["inputs"] for leaf in cover["leaves"]])
+                self.assertEqual([] if t else domain, cover["unresolved"])
 
     def test_genus_of_a_plate_with_two_separated_cuts(self):
         body = """linear_extrude(height=1) difference() {
