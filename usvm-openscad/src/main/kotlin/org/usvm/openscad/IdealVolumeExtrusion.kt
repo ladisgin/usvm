@@ -64,24 +64,27 @@ private fun inFan(vertices: List<VolumeAxes>, box: VolumeAxes, charge: () -> Uni
     return crossings == 1
 }
 
+// The envelope check on the leaf already validates the square's two
+// positive dimensions. Keep the faces separate for moving dimensions.
+private fun squareFaces(n: BoundsNode): List<Pair<RealInterval, RealInterval>>? {
+    val args = geometryArguments(n.labels, n.values, listOf("size", "center"))
+    val size = args.getOrDefault("size", 1) ?: return null
+    val axes = if (size is List<*>) size else listOf(size, size)
+    return axes.map {
+        val h = numeric(it) ?: return null
+        if (args["center"] == true) -(h * half) to h * half else zero to h
+    }
+}
+
 private fun base(n: BoundsNode, charge: () -> Unit, outer: VolumeAxes? = null): Section? {
     if (n.operator !in setOf("circle", "square", "polygon")) return null
     val bounds = outer ?: idealProfileEnvelope(n, null, charge)?.takeIf { it.size == 2 } ?: return null
     return when (n.operator) {
         "square" -> {
-            val args = geometryArguments(n.labels, n.values, listOf("size", "center"))
-            val size = args.getOrDefault("size", 1) ?: return null
-            val axes = if (size is List<*>) size else listOf(size, size)
-            val sizes = axes.map { numeric(it) ?: return null }
-            val center = args["center"] == true
+            val faces = squareFaces(n) ?: return null
             Section(bounds) { box ->
                 charge()
-                sizes.indices.all { i ->
-                    val h = sizes[i]
-                    val radius = h * half
-                    val relation = if (center) slab(box[i], -radius, radius, 0.0) else slab(box[i], zero, h, 0.0)
-                    relation == BoxRelation.INSIDE
-                }
+                faces.indices.all { i -> slab(box[i], faces[i].first, faces[i].second, 0.0) == BoxRelation.INSIDE }
             }
         }
         "circle" -> {
@@ -199,13 +202,9 @@ private fun section(n: BoundsNode, covers: IdealProfileCovers, charge: () -> Uni
     }
 }
 
-/** Strict interior for an unscaled straight prism, and strict exterior
- * from the swept envelopes of separate planar operands even with twist.
- * A union distributes over the sweep. A hull or difference must stay whole. */
-internal fun idealVolumeExtrusion(
-    n: BoundsNode, outer: VolumeAxes?, covers: IdealProfileCovers = IdealProfileCovers(), charge: () -> Unit,
-): VolumePrimitive? {
-    if (n.operator != "linear_extrude" || outer?.size != 3 || n.children.isEmpty()) return null
+private data class Sweep(val low: RealInterval, val high: RealInterval, val angle: Double)
+
+private fun unscaledSweep(n: BoundsNode): Sweep? {
     val args = geometryArguments(n.labels, n.values, listOf("height"),
         fragments + setOf("center", "convexity", "twist", "slices", "scale"))
     val scale = args["scale"] ?: 1
@@ -217,7 +216,51 @@ internal fun idealVolumeExtrusion(
     val low = if (centered) -(h * half) else zero
     val high = if (centered) h * half else h
     val twist = numeric(args["twist"] ?: 0) ?: return null
-    val angle = maxOf(abs(twist.lower), abs(twist.upper))
+    return Sweep(low, high, maxOf(abs(twist.lower), abs(twist.upper)))
+}
+
+/** The origin belongs to every valid unshifted circle. Adding that point
+ * preserves the entire square, so a straight sweep contains its prism.
+ * This inner stock must never be used to prove exclusion from the sum. */
+internal fun extrudedCore(node: BoundsNode, charge: () -> Unit): RoundStock? {
+    fun unwrap(raw: BoundsNode): BoundsNode? {
+        var n = raw
+        charge()
+        while (n.operator == "union" && n.labels.isEmpty() && n.values.isEmpty()) {
+            n = n.children.singleOrNull() ?: return null
+            charge()
+        }
+        return n
+    }
+    val prism = unwrap(node) ?: return null
+    if (prism.operator != "linear_extrude") return null
+    val (low, high, angle) = unscaledSweep(prism) ?: return null
+    if (angle != 0.0) return null
+    val profile = unwrap(prism.children.singleOrNull() ?: return null) ?: return null
+    val square = when (profile.operator) {
+        "square" -> profile
+        "minkowski" -> {
+            if (profile.children.size != 2 || profile.labels.isNotEmpty() || profile.values.isNotEmpty()) return null
+            val parts = profile.children.map { unwrap(it) ?: return null }
+            val circle = parts.singleOrNull { it.operator == "circle" } ?: return null
+            idealProfileEnvelope(circle, null, charge) ?: return null
+            parts.singleOrNull { it.operator == "square" } ?: return null
+        }
+        else -> return null
+    }
+    idealProfileEnvelope(square, null, charge) ?: return null
+    val faces = squareFaces(square) ?: return null
+    return RoundStock(faces.map { it.first } + low, faces.map { it.second } + high)
+}
+
+/** Strict interior for an unscaled straight prism, and strict exterior
+ * from the swept envelopes of separate planar operands even with twist.
+ * A union distributes over the sweep. A hull or difference must stay whole. */
+internal fun idealVolumeExtrusion(
+    n: BoundsNode, outer: VolumeAxes?, covers: IdealProfileCovers = IdealProfileCovers(), charge: () -> Unit,
+): VolumePrimitive? {
+    if (n.operator != "linear_extrude" || outer?.size != 3 || n.children.isEmpty()) return null
+    val (low, high, angle) = unscaledSweep(n) ?: return null
     val parts = mutableListOf<Section>()
     fun add(child: BoundsNode): Boolean {
         if (child.operator == "union" && child.labels.isEmpty()) {

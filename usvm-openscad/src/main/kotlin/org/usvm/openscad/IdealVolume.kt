@@ -14,6 +14,7 @@ private class Solid(
     val svg: IdealSvgRegion? = null,
     val sweep: IdealSvgSweep? = null,
     val operand: RoundOperand? = primitive?.operand,
+    val innerSum: ((VolumeAxes) -> Boolean)? = null,
     val offsetProfile: Boolean = op == "offset" || dim == 2 && parts.any { it.offsetProfile },
 )
 
@@ -38,6 +39,8 @@ private class VolumeProof(
     private var refineZ = false
     private var mayRefineHull = false
     private var refineHull = false
+    private var mayRefineSum = false
+    private var refineSum = false
     private fun charge() {
         if (--remaining < 0) throw DiagramBudgetExceeded("Ideal volume traversal budget exceeded")
     }
@@ -92,6 +95,8 @@ private class VolumeProof(
                     else -> null
                 }
                 if (op == "minkowski" && proof != null) hasRoundedBox = true
+                val innerSum = if (op == "minkowski" && probing && dim == 3 && bound != null && proof == null)
+                    roundedExtrusion(n, children) else null
                 // An absent operand (dimension zero) can be skipped by the
                 // language. Only a typed empty body can annihilate a product.
                 val empty = when {
@@ -102,7 +107,7 @@ private class VolumeProof(
                     else -> parts.all { it.empty }
                 }
                 Solid(op, dim, bound, parts, primitive = proof, empty = empty, svg = if (op == "union") svg else null,
-                    operand = if (op == "union") children.singleOrNull()?.operand else null)
+                    operand = if (op == "union") children.singleOrNull()?.operand else null, innerSum = innerSum)
             }
             "render", "color" -> Solid("union", dim, box, parts, empty = dim == 3 && parts.all { it.empty })
             "translate", "scale", "rotate", "multmatrix", "mirror" -> {
@@ -184,7 +189,7 @@ private class VolumeProof(
             "intersection" -> if (inside) s.parts.all { child(it, true) } else s.parts.any { child(it, false) }
             "hull" -> inside && (s.parts.any { child(it, true) } || hullContains(s, p))
             // Sum candidates have their own local probes and reference frames.
-            "minkowski" -> inside && sumContains(s, q)
+            "minkowski" -> inside && (sumContains(s, q) || innerSumContains(s, q))
             else -> if (inside) s.parts.any { child(it, true) } else s.parts.all { child(it, false) }
         }
     }
@@ -228,6 +233,22 @@ private class VolumeProof(
             return complete
         }
         return visit(hull)
+    }
+
+    // A prism contained in the stock gives a one-way certificate. The
+    // original sum retains its full outer bound, including any planar rim.
+    private fun roundedExtrusion(n: BoundsNode, children: List<Solid>): ((VolumeAxes) -> Boolean)? {
+        if (children.size != 2) return null
+        val i = children.indices.singleOrNull { children[it].operand is RoundKernel } ?: return null
+        val kernel = children[i].operand as RoundKernel
+        val stock by lazy(LazyThreadSafetyMode.NONE) { extrudedCore(n.children[1 - i], ::charge) }
+        return { p -> stock?.let { kernel.classify(it, p, ::charge) == BoxRelation.INSIDE } == true }
+    }
+
+    private fun innerSumContains(s: Solid, p: VolumeAxes): Boolean {
+        val contains = s.innerSum ?: return false
+        mayRefineSum = true
+        return refineSum && contains(p)
     }
 
     // Pick an interior point in every summand except one. If the entire
@@ -315,8 +336,12 @@ private class VolumeProof(
             refineZ = true
             retry(root, query)?.let { return it }
         }
-        if (!mayRefineHull || remaining <= 0) return null
-        refineHull = true
+        if (mayRefineHull && remaining > 0) {
+            refineHull = true
+            retry(root, query)?.let { return it }
+        }
+        if (!mayRefineSum || remaining <= 0) return null
+        refineSum = true
         return retry(root, query)
     }
 
