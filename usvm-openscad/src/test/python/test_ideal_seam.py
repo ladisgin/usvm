@@ -9,6 +9,7 @@ import unittest
 
 
 YES, NO, UNKNOWN = (0, "ideal_satisfied"), (1, "ideal_violated"), (3, "inconclusive")
+MIXED = (1, "ideal_mixed")
 SEAM = dict(kind="contains_box", min=[.75, .25, .25], max=[1.25, .75, .75])
 
 
@@ -41,7 +42,7 @@ def analyze(body, query, domain=None):
                               capture_output=True, text=True, timeout=60)
     report = json.loads(proc.stdout)
     status = proc.returncode, report["status"]
-    if status not in (YES, NO, UNKNOWN) or "replay" in report:
+    if status not in (YES, NO, UNKNOWN, MIXED) or "replay" in report:
         raise AssertionError(report)
     analysis = report["analysis"]
     metrics = analysis["metrics"]
@@ -101,7 +102,7 @@ class SeamCoverage(unittest.TestCase):
             self.assertEqual(query["kind"], obs["kind"])
             self.assertEqual(len(query["min"]), obs.get("dimension", 3))
             self.assertEqual("ideal_csg_without_native_meshing", obs["semantics"])
-            if expected != UNKNOWN:
+            if expected in (YES, NO):
                 self.assertEqual("satisfied" if expected == YES else "violated", obs["relation"])
         return analysis
 
@@ -123,7 +124,7 @@ class SeamCoverage(unittest.TestCase):
         self.assertEqual([{"w": domain}], result["idealCoverage"]["unresolved"])
 
     def test_external_contact_and_partial_coverage(self):
-        self.check(MOVING, SEAM, UNKNOWN)
+        self.check(MOVING, SEAM, YES)
         self.check(MOVING, SEAM, YES, [.875, 1.])
         self.check(MOVING, SEAM, NO, [.4, .6])
         for kind, across, right in (("intersects_box", YES, NO), ("disjoint_box", NO, YES)):
@@ -135,13 +136,19 @@ class SeamCoverage(unittest.TestCase):
         for probe, kind, threshold in ((SEAM, "contains_box", .75), (RIGHT, "intersects_box", .25),
                                        (RIGHT, "disjoint_box", .25)):
             with self.subTest(kind=kind):
-                result = self.check(MOVING, dict(probe, kind=kind), UNKNOWN, [.1, 1.])
+                result = self.check(MOVING, dict(probe, kind=kind), MIXED, [.1, 1.])
                 cover = result["idealCoverage"]
-                self.assertTrue(any(a <= threshold <= b for a, b in (u["w"] for u in cover["unresolved"])))
-                self.assertTrue(all(u["w"][1] - u["w"][0] <= .01 for u in cover["unresolved"]))
+                spans = [leaf["inputs"]["w"] for leaf in cover["leaves"]]
+                self.assertIn([threshold, threshold], spans)
+                self.assertEqual((.1, 1.), (spans[0][0], spans[-1][1]))
+                self.assertTrue(all(nextafter(a[1], inf) == b[0] for a, b in zip(spans, spans[1:])))
                 self.assertEqual({"satisfied", "violated"}, {l["idealCsg"]["relation"] for l in cover["leaves"]})
                 for leaf in cover["leaves"]:
                     lo, hi = leaf["inputs"]["w"]
-                    self.assertTrue(hi < threshold or lo > threshold)
-                    passed = hi < threshold if kind == "disjoint_box" else lo > threshold
+                    if kind == "contains_box":
+                        self.assertTrue(hi < threshold or lo >= threshold)
+                        passed = lo >= threshold
+                    else:
+                        self.assertTrue(hi <= threshold or lo > threshold)
+                        passed = hi <= threshold if kind == "disjoint_box" else lo > threshold
                     self.assertEqual("satisfied" if passed else "violated", leaf["idealCsg"]["relation"])

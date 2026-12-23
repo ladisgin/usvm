@@ -50,15 +50,17 @@ internal class IdealCapProbe(
         return 0
     }
 
-    fun classify(height: IdealCylinderHeight, radial: (BoxRelation) -> BoxRelation): BoxRelation {
-        val axial = height.relation(reference, shift)
-        val result = radial(axial)
+    fun classify(
+        height: IdealCylinderHeight, openInterior: Boolean = false, section: (BoxRelation) -> BoxRelation,
+    ): BoxRelation {
+        val axial = height.relation(reference, shift, openInterior)
+        val result = section(axial)
         if (result == BoxRelation.UNKNOWN && axial == BoxRelation.UNKNOWN) hints?.propose { height.hint(reference, shift) }
         return result
     }
 }
 
-/** A positive cylinder height with at most one binary64 rounding. The
+/** A positive axial extent with at most one binary64 rounding. The
  * subsequent centering and translations belong to ideal CSG and are exact. */
 internal class IdealCylinderHeight private constructor(
     private val centered: Boolean,
@@ -89,16 +91,17 @@ internal class IdealCylinderHeight private constructor(
         }
     }
 
-    fun relation(reference: RealInterval, shift: BigDecimal): BoxRelation {
+    fun relation(reference: RealInterval, shift: BigDecimal, openInterior: Boolean = false): BoxRelation {
         val lo = BigDecimal(reference.lower) - shift
         val hi = BigDecimal(reference.upper) - shift
         val minTop = if (centered) minimum.divide(BigDecimal(2)) else minimum
         val maxTop = if (centered) maximum.divide(BigDecimal(2)) else maximum
         val minBottom = if (centered) -maxTop else BigDecimal.ZERO
         val maxBottom = if (centered) -minTop else BigDecimal.ZERO
+        fun below(a: BigDecimal, b: BigDecimal) = if (openInterior) a <= b else a < b
         return when {
-            lo > maxBottom && hi < minTop -> BoxRelation.INSIDE
-            hi < minBottom || lo > maxTop -> BoxRelation.OUTSIDE
+            below(maxBottom, lo) && below(hi, minTop) -> BoxRelation.INSIDE
+            below(hi, minBottom) || below(maxTop, lo) -> BoxRelation.OUTSIDE
             else -> BoxRelation.UNKNOWN
         }
     }

@@ -202,7 +202,9 @@ private fun section(n: BoundsNode, covers: IdealProfileCovers, charge: () -> Uni
     }
 }
 
-private data class Sweep(val low: RealInterval, val high: RealInterval, val angle: Double)
+private data class Sweep(
+    val low: RealInterval, val high: RealInterval, val angle: Double, val height: Any?, val centered: Boolean,
+)
 
 private fun unscaledSweep(n: BoundsNode): Sweep? {
     val args = geometryArguments(n.labels, n.values, listOf("height"),
@@ -210,13 +212,14 @@ private fun unscaledSweep(n: BoundsNode): Sweep? {
     val scale = args["scale"] ?: 1
     val factors = if (scale is List<*>) scale else listOf(scale, scale)
     if (factors.size != 2 || factors.any { (it as? Number)?.toDouble() != 1.0 }) return null
-    val h = numeric(args.getOrDefault("height", 100)) ?: return null
+    val height = args.getOrDefault("height", 100)
+    val h = numeric(height) ?: return null
     if (h.lower <= 0) return null
     val centered = (args["center"] ?: false) as? Boolean ?: return null
     val low = if (centered) -(h * half) else zero
     val high = if (centered) h * half else h
     val twist = numeric(args["twist"] ?: 0) ?: return null
-    return Sweep(low, high, maxOf(abs(twist.lower), abs(twist.upper)))
+    return Sweep(low, high, maxOf(abs(twist.lower), abs(twist.upper)), height, centered)
 }
 
 /** The origin belongs to every valid unshifted circle. Adding that point
@@ -260,7 +263,7 @@ internal fun idealVolumeExtrusion(
     n: BoundsNode, outer: VolumeAxes?, covers: IdealProfileCovers = IdealProfileCovers(), charge: () -> Unit,
 ): VolumePrimitive? {
     if (n.operator != "linear_extrude" || outer?.size != 3 || n.children.isEmpty()) return null
-    val (low, high, angle) = unscaledSweep(n) ?: return null
+    val (low, high, angle, height, centered) = unscaledSweep(n) ?: return null
     val parts = mutableListOf<Section>()
     fun add(child: BoundsNode): Boolean {
         if (child.operator == "union" && child.labels.isEmpty()) {
@@ -283,10 +286,9 @@ internal fun idealVolumeExtrusion(
             listOf(x * c - y * s, y * c + x * s)
         }
     }
-    return VolumePrimitive(outer) { p ->
-        val z = slab(p[2], low, high, 0.0)
+    fun relation(p: VolumeAxes, z: BoxRelation): BoxRelation {
         val xy = p.take(2)
-        when {
+        return when {
             z == BoxRelation.OUTSIDE || sweep.all { charge(); separated(it, xy) } -> BoxRelation.OUTSIDE
             angle == 0.0 && z == BoxRelation.INSIDE && contains(xy) -> BoxRelation.INSIDE
             angle == 0.0 && parts.all { part ->
@@ -296,4 +298,14 @@ internal fun idealVolumeExtrusion(
             else -> BoxRelation.UNKNOWN
         }
     }
+    // For a straight prism the XY section is the same at every
+    // interior height. Equality at either end is safe only on the
+    // final open probe, never on the faces used to witness a sliver.
+    val extent = if (angle == 0.0) IdealCylinderHeight.of(height, centered) else null
+    val cap = extent?.let {
+        { p: VolumeAxes, probe: IdealCapProbe, open: Boolean ->
+            probe.classify(it, open) { z -> relation(p, z) }
+        }
+    }
+    return VolumePrimitive(outer, movingCap = cap) { p -> relation(p, slab(p[2], low, high, 0.0)) }
 }

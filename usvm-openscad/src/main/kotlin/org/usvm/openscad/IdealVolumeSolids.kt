@@ -155,7 +155,7 @@ internal class VolumePrimitive(
     val operand: RoundOperand? = null,
     val movingCube: ((VolumeAxes, IdealProbeZ) -> BoxRelation)? = null,
     val axis: Pair<RealInterval, RealInterval>? = null,
-    val movingCap: ((VolumeAxes, IdealCapProbe) -> BoxRelation)? = null,
+    val movingCap: ((VolumeAxes, IdealCapProbe, Boolean) -> BoxRelation)? = null,
     val contact: IdealProbeContact? = null,
     val classify: (VolumeAxes) -> BoxRelation,
 )
@@ -337,7 +337,7 @@ internal fun volumePrimitive(node: BoundsNode, chargeFacet: (() -> Unit)? = null
     val cap = if (chargeFacet != null && !sphere && ends.size == 1 && a["h"] is AffineValue)
         IdealCylinderHeight.of(a["h"], centered) else null
     val moving = cap?.let {
-        { p: VolumeAxes, probe: IdealCapProbe -> probe.classify(it) { axial -> relation(p, axial) } }
+        { p: VolumeAxes, probe: IdealCapProbe, _: Boolean -> probe.classify(it) { axial -> relation(p, axial) } }
     }
     return VolumePrimitive(bounds, kernel, axis = z, movingCap = moving) { p ->
         relation(p, if (z == null) BoxRelation.INSIDE else slab(p[2], z.first, z.second, 0.0))

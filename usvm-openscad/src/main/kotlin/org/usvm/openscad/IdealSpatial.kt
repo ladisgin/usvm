@@ -77,7 +77,9 @@ internal fun idealSpatialObservation(
     }
     val result = JsonObject()
     val probe = contract.probe
-    val covered = if (probe != null && roots.isNotEmpty()) idealBoxCoverProbe(roots, probe, maxNodes) else null
+    val boxHints = IdealCapHints()
+    var preferredSplit: IntervalSplitHint? = null
+    val covered = if (probe != null && roots.isNotEmpty()) idealBoxCoverProbe(roots, probe, maxNodes, boxHints) else null
     val passed = if (contract.genus != null) {
         idealPlateGenus(roots, maxNodes)?.let {
             result.addProperty("genus", it)
@@ -90,7 +92,7 @@ internal fun idealSpatialObservation(
     } else if (probe != null && (contract.dimension == 2 || roots.any(::needsVolumeProof) ||
             roots.any(::hasShortFacets))) {
         idealVolumeProbe(roots, probe, maxNodes, assets, defaultMirror,
-            result = result, onDeferred = onDeferred, onSplit = onSplit)
+            result = result, onDeferred = onDeferred, onSplit = { preferredSplit = it })
     } else if (probe != null) {
         fun relationAt(box: GeometryBox) = unionRelations(roots.map { classify(it, box) })
         when (val relation = relationAt(probe.box)) {
@@ -111,7 +113,7 @@ internal fun idealSpatialObservation(
                 // exact contact with a single limiting box.
                 if (stripResult != null || !(movingCap || canClip) || maxNodes - visits <= cost) stripResult else try {
                     idealVolumeProbe(roots, probe, maxNodes - visits, assets, defaultMirror,
-                        afterGuarded = true, onDeferred = onDeferred, onSplit = onSplit)
+                        afterGuarded = true, onDeferred = onDeferred, onSplit = { preferredSplit = it })
                 } catch (_: DiagramBudgetExceeded) {
                     null
                 } catch (_: UnsupportedOperationException) {
@@ -127,6 +129,7 @@ internal fun idealSpatialObservation(
             else idealVolume(roots, maxNodes, result, assets, defaultMirror, contract.dimension, onDeferred)
         present?.let { it == (contract.kind == "nonempty") }
     }
+    if (passed == null) (preferredSplit ?: boxHints.split)?.let(onSplit)
     result.addProperty("semantics", "ideal_csg_without_native_meshing")
     result.addProperty("kind", contract.kind)
     if (contract.dimension == 2) result.addProperty("dimension", 2)

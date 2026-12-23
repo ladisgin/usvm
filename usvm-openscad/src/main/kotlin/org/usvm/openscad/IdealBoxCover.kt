@@ -182,12 +182,39 @@ private class BoxProof(private val dim: Int, maxNodes: Int) {
         }
     }
 
+    // The inner and outer covers forget which dimensions move. Recover
+    // a candidate split only after an inconclusive, fully compiled tree.
+    // A hint partitions inputs, it never proves that a face is exposed.
+    fun split(roots: List<BoundsNode>, axes: VolumeAxes): IntervalSplitHint? {
+        fun visit(n: BoundsNode, shift: Cell): IntervalSplitHint? {
+            charge()
+            val local = if (n.operator == "translate") move(shift, offset(n), false) else shift
+            if (n.operator != "cube") return n.children.firstNotNullOfOrNull { visit(it, local) }
+            val args = geometryArguments(n.labels, n.values, listOf("size", "center"))
+            val raw = args.getOrDefault("size", 1)
+            val sizes = if (raw is List<*>) raw else List(dim) { raw }
+            for ((i, size) in sizes.withIndex()) {
+                if (size !is AffineValue || local[i].lo.compareTo(local[i].hi) != 0) continue
+                val extent = IdealCylinderHeight.of(size, args["center"] == true) ?: continue
+                extent.hint(axes[i], local[i].lo)?.let { return it }
+            }
+            return null
+        }
+        val origin = List(dim) { number(0) }
+        return roots.firstNotNullOfOrNull { visit(it, origin) }
+    }
+
     fun check(roots: List<BoundsNode>, query: IntervalGeometryCheck.Probe): Boolean? {
         val cover = group(roots)
         charge(dim)
         val box = query.box.axes.map { BoxSpan(BigDecimal(it.lower), BigDecimal(it.upper)) }
+        // Only the original positive-volume query ignores its boundary.
+        // Profiles and neighbourhood tests still need a strict margin.
+        val volume = dim == 3
+        if (volume && !box.solid()) return null
         if (!query.partialOverlap && query.required == BoxRelation.INSIDE) {
-            if (coversInterior(box, cover.inner)) return true
+            val covered = if (volume) subtract(listOf(box), cover.inner).isEmpty() else coversInterior(box, cover.inner)
+            if (covered) return true
             // Only a positive-size remainder outside even the outer union
             // refutes containment. Failure of the inner proof is insufficient.
             return if (subtract(listOf(box), cover.outer).isNotEmpty()) false else null
@@ -198,7 +225,8 @@ private class BoxProof(private val dim: Int, maxNodes: Int) {
         }
         for (part in cover.outer) {
             charge(dim)
-            if (box.indices.none { box[it].separated(part[it]) }) return null
+            val possible = if (volume) box.clip(part).solid() else box.indices.none { box[it].separated(part[it]) }
+            if (possible) return null
         }
         return !query.partialOverlap
     }
@@ -231,8 +259,14 @@ internal class IdealProfileCovers(maxNodes: Int = 65536) {
  * trees and inconclusive covers still get the usual spatial analysis. */
 internal fun idealBoxCoverProbe(
     roots: List<BoundsNode>, query: IntervalGeometryCheck.Probe, maxNodes: Int,
+    hints: IdealCapHints? = null,
 ): Boolean? = try {
-    BoxProof(query.box.axes.size, maxNodes).check(roots, query)
+    val axes = query.box.axes
+    val proof = BoxProof(axes.size, maxNodes)
+    proof.check(roots, query).also { result ->
+        if (result == null && axes.size == 3 && axes.all { it.lower < it.upper })
+            hints?.propose { proof.split(roots, axes) }
+    }
 } catch (_: NoBoxCover) {
     null
 } catch (_: UnsupportedOperationException) {

@@ -43,7 +43,8 @@ class IdealBoxCoverTest {
             assertEquals(false, check(group("union", *rest.toTypedArray()), box))
         }
         assertNull(check(body, box, budget = 5))
-        assertNull(check(body, GeometryBox(List(3) { RealInterval(.9, 2.0) })))
+        assertEquals(true, check(body, GeometryBox(List(3) { RealInterval(.9, 2.0) })))
+        assertEquals(false, check(body, GeometryBox(List(3) { RealInterval(.9, Math.nextUp(2.0)) })))
     }
 
     @Test
@@ -70,9 +71,44 @@ class IdealBoxCoverTest {
         assertNull(check(moving, partial = true))
         assertNull(check(moving, required = BoxRelation.OUTSIDE))
         val side = group("intersection", cube(), cube(2))
-        assertNull(check(side, probe(1.0, 1.25), partial = true))
-        assertNull(check(side, probe(1.0, 1.25), required = BoxRelation.OUTSIDE))
+        assertEquals(false, check(side, probe(1.0, 1.25), partial = true))
+        assertEquals(true, check(side, probe(1.0, 1.25), required = BoxRelation.OUTSIDE))
+        assertEquals(true, check(side, probe(Math.nextDown(1.0), 1.25), partial = true))
         assertEquals(true, check(side, probe(Math.nextUp(1.0), 1.25), required = BoxRelation.OUTSIDE))
+    }
+
+    @Test
+    fun noTerminalContactRuleForSectionsOrDegenerateProbes() {
+        val face = probe(1.0, 1.0)
+        assertNull(check(cube(), face))
+        assertNull(check(cube(), face, partial = true))
+        val square = cube().copy(operator = "square")
+        val area = IntervalGeometryCheck.Probe(GeometryBox(listOf(yz, RealInterval(.5, 1.0))), BoxRelation.INSIDE)
+        assertNull(idealBoxCoverProbe(listOf(square), area, 1024))
+        assertNull(check(cube(), probe(.25, 1.0), budget = 3))
+    }
+
+    @Test
+    fun aMovingCenteredBoxRetainsTheExactNestedShiftOnEveryAxis() {
+        for (axis in 0..2) {
+            fun vector(value: Any, other: Any = 0) = List(3) { if (it == axis) value else other }
+            fun shifted(value: Any, part: BoundsNode) =
+                BoundsNode("translate", listOf("v"), listOf(vector(value)), listOf(part))
+            val length = AffineValue.input("w", RealInterval(.1, 2.0))
+            val part = BoundsNode("cube", listOf("size", "center"), listOf(vector(length, 4), true), emptyList())
+            // A binary64 sum with 4096 would lose the low bit. The
+            // upper contact is now strictly between two input values.
+            val body = shifted(4096, shifted(Math.nextUp(.25), shifted(-4096, part)))
+            val axes = List(3) { if (it == axis) RealInterval(.5, 1.0) else yz }
+            val p = IntervalGeometryCheck.Probe(GeometryBox(axes), BoxRelation.INSIDE)
+            val hints = IdealCapHints()
+            assertNull(idealBoxCoverProbe(listOf(body), p, 4096, hints))
+            val low = Math.nextDown(Math.nextDown(.5))
+            assertEquals(IntervalSplitHint("w", Math.nextDown(low), listOf(low, Math.nextDown(1.5))), hints.split)
+            val covered = IdealCapHints()
+            assertEquals(true, idealBoxCoverProbe(listOf(body, cube(4)), p, 4096, covered))
+            assertNull(covered.split)
+        }
     }
 
     @Test

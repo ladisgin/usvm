@@ -63,6 +63,19 @@ class IdealBoxContactTest(unittest.TestCase):
         rows = [((DOMAIN[0], LOW), NO), ((nextafter(LOW, inf), DOMAIN[1]), None)]
         self.check(PART, "intersects_box", DOMAIN, "budget_exhausted", rows, budget=2)
 
+    def test_prism_cut_checks_each_contact_and_the_strict_sliver_between_them(self):
+        body = "difference(){cube(6);linear_extrude(h){square([4,1.5]);translate([0,1.5])square([4,2]);}}"
+        intervals = [(DOMAIN[0], nextafter(LOW, -inf)), (LOW, LOW),
+                     (nextafter(LOW, inf), nextafter(HIGH, -inf)), (HIGH, HIGH),
+                     (nextafter(HIGH, inf), DOMAIN[1])]
+        for kind, expected in (("contains_box", (YES, YES, NO, NO, NO)),
+                               ("intersects_box", (YES, YES, YES, NO, NO)),
+                               ("disjoint_box", (NO, NO, NO, YES, YES))):
+            with self.subTest(kind=kind):
+                self.check(body, kind, DOMAIN, "ideal_mixed", list(zip(intervals, expected)), budget=6)
+        rows = list(zip(intervals, (NO, NO, NO, None, None)))
+        self.check(body, "disjoint_box", DOMAIN, "budget_exhausted", rows, budget=4)
+
     def test_other_operands_still_control_the_result(self):
         # The cut removes the whole probe even where the moving box covers
         # it. A sibling union can instead fill the probe at every height.

@@ -34,6 +34,49 @@ class IdealProbeInteriorTest {
         assertEquals(true, check(group("difference", stock, body), query))
     }
 
+    private fun prism(height: Any, center: Boolean = false, twist: Int = 0): BoundsNode {
+        val tile = BoundsNode("square", listOf("size"), listOf(listOf(4, 1.25)), emptyList())
+        val next = transform("translate", listOf(0, 1.25), tile)
+        return BoundsNode("linear_extrude", listOf("height", "center", "twist"),
+            listOf(height, center, twist), listOf(tile, next))
+    }
+
+    @Test
+    fun straightExtrusionCoversBothStripsRightUpToItsCap() {
+        val p = probe(1.0, 2.0)
+        fun cut(height: Any) = group("difference", stock, prism(height))
+        separated(prism(1), p)
+        separated(cut(2), p)
+        assertEquals(true, check(prism(2), p))
+        val between = AffineValue.input("h", RealInterval(Math.nextUp(1.0), Math.nextDown(2.0)))
+        for (body in listOf(prism(between), cut(between))) {
+            assertEquals(false, check(body, p))
+            assertEquals(true, check(body, p.copy(partialOverlap = true)))
+            assertEquals(false, check(body, p.copy(required = BoxRelation.OUTSIDE)))
+        }
+        assertNull(check(prism(2), probe(2.0, 2.0)))
+        assertNull(check(prism(2, twist = 90), p))
+        // A transform which changes Z discards the cap reference.
+        assertNull(check(transform("rotate", listOf(90, 0, 0), prism(2)), p.copy(
+            box = GeometryBox(listOf(xy, RealInterval(-2.0, -1.0), xy)))))
+    }
+
+    @Test
+    fun translatedCenteredCapsKeepExactFaceCoordinates() {
+        val p = probe(1.0, 2.0)
+        fun shifted(z: Double) = transform("translate", listOf(0, 0, z), prism(1, center = true))
+        assertEquals(true, check(shifted(1.5), p))
+        for (z in listOf(Math.nextDown(1.5), Math.nextUp(1.5)))
+            assertEquals(false, check(shifted(z), p))
+        separated(shifted(.5), p)
+        separated(shifted(2.5), p)
+        val h = AffineValue.input("h", RealInterval(.5, 2.5))
+        val splits = mutableListOf<IntervalSplitHint>()
+        val mixed = group("difference", stock, prism(h))
+        assertNull(idealVolumeProbe(listOf(mixed), p, 10000, emptyMap(), false, onSplit = splits::add))
+        assertEquals(listOf(IntervalSplitHint("h", Math.nextDown(1.0), listOf(1.0, Math.nextDown(2.0), 2.0))), splits)
+    }
+
     @Test
     fun bothSupportingPlanesExcludeOnlyTheInteriorOfTheOriginalProbe() {
         val query = probe(1.0, 2.0)

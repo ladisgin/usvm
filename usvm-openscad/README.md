@@ -946,9 +946,13 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   A gap one binary64 step wide can refute containment. For example,
   `cube(1); translate([1,0,0]) cube(1);` contains the box from
   `[0.75,0.25,0.25]` to `[1.25,0.75,0.75]`. Moving the second cube to
-  `[1.0000000000000002,0,0]` leaves a gap. Full coverage requires a
-  neighbourhood of the closed probe. Contact at an outer boundary can
-  remain undecided. This proof assumes regularized Boolean operations
+  `[1.0000000000000002,0,0]` leaves a gap. For a positive-volume 3D
+  probe the inner cover can fill the entire open interior up to its
+  boundary. Contact with the outer cover alone has zero volume. A
+  moving dimension under fixed translations can suggest cuts at both
+  probe faces. Every resulting interval must pass the full tree check.
+  Planar queries and profile checks still require a neighbourhood of
+  the closed probe. This proof assumes regularized Boolean operations
   before meshing. Unsupported operators, excessive fragmentation and
   inconclusive covers fall back to the general ideal checks.
 * For a 3D probe against an untransformed `cube`, the ideal classifier
@@ -988,7 +992,12 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   separation if both ends of every cylinder stay on the same side of
   the probe, including its boundary plane. For example, a hull entirely
   above the probe that just touches its top removes no volume from it
-  in a difference. The proof follows all required operands in Boolean
+  in a difference. For a straight unscaled `linear_extrude` the same
+  axial test uses exact centering and fixed translations. A supported
+  height expression with at most one rounding can guide splits where
+  the cap crosses either face. Only strict face tests can witness a
+  thin overlap or gap between consecutive binary64 coordinates.
+  The proof follows all required operands in Boolean
   order and keeps strict XY tests. It uses only the remaining traversal
   budget. Face neighbourhoods, support points for hull containment and
   point witnesses in Minkowski sums still require strict clearance.

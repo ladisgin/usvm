@@ -2,7 +2,7 @@
 from math import inf, nextafter
 import unittest
 
-from test_ideal_seam import analyze, NO, UNKNOWN, YES
+from test_ideal_seam import analyze, MIXED, NO, UNKNOWN, YES
 
 
 PROBE = dict(kind="contains_box", min=[3.75, 1.25, .25], max=[4.25, 1.75, .75])
@@ -89,20 +89,20 @@ class LensCoverage(unittest.TestCase):
                 self.assertEqual(kind, leaf["idealCsg"]["kind"])
                 self.assertEqual("ideal_" + leaf["idealCsg"]["relation"], status[1])
 
-    def test_contact_at_each_cap_remains_unresolved(self):
+    def test_exact_contacts_and_adjacent_inputs_across_the_profile_seam(self):
         # Material survives above w, so increasing w first breaks full
         # containment at .25 and then removes all positive overlap at .75.
-        for kind, threshold in (("contains_box", .25), ("intersects_box", .75), ("disjoint_box", .75)):
+        spans = [[.125, nextafter(.25, -inf)], [.25, .25], [nextafter(.25, inf), nextafter(.75, -inf)],
+                 [.75, .75], [nextafter(.75, inf), 1.125]]
+        for kind, results in (("contains_box", (YES, YES, NO, NO, NO)),
+                              ("intersects_box", (YES, YES, YES, NO, NO)),
+                              ("disjoint_box", (NO, NO, NO, YES, YES))):
             with self.subTest(kind=kind):
                 status, analysis = analyze(MOVING, dict(PROBE, kind=kind), [.125, 1.125])
-                self.assertEqual(UNKNOWN, status, analysis)
+                self.assertEqual(MIXED, status, analysis)
                 cover = analysis["idealCoverage"]
-                self.assertFalse(cover["complete"])
-                self.assertTrue(any(a <= threshold <= b for a, b in (u["w"] for u in cover["unresolved"])))
-                self.assertTrue(all(u["w"][1] - u["w"][0] <= .01 for u in cover["unresolved"]))
-                self.assertEqual({"satisfied", "violated"}, {l["idealCsg"]["relation"] for l in cover["leaves"]})
-                for leaf in cover["leaves"]:
-                    lo, hi = leaf["inputs"]["w"]
-                    self.assertTrue(hi < threshold or lo > threshold)
-                    passed = lo > threshold if kind == "disjoint_box" else hi < threshold
-                    self.assertEqual("satisfied" if passed else "violated", leaf["idealCsg"]["relation"])
+                self.assertTrue(cover["complete"])
+                self.assertEqual([], cover["unresolved"])
+                self.assertEqual(spans, [leaf["inputs"]["w"] for leaf in cover["leaves"]])
+                self.assertEqual([result[1] for result in results],
+                                 ["ideal_" + leaf["idealCsg"]["relation"] for leaf in cover["leaves"]])

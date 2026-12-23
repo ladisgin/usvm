@@ -46,6 +46,7 @@ private class VolumeProof(
     private var mayRefineSum = false
     private var refineSum = false
     private var mayRefineCap = false
+    private var hasPrismCap = false
     private var refineCap = false
     private val capHints = IdealCapHints()
     private var hasHull = false
@@ -213,7 +214,12 @@ private class VolumeProof(
                 val height = if (outer == null) idealExtrusionHeight(n) else null
                 if (svg != null)
                     return Solid(op, 3, outer, height = height, sweep = idealSvgSweep(n, svg, expanded = box == null))
-                Solid(op, 3, outer, primitive = idealVolumeExtrusion(n, outer, profileCovers, ::charge),
+                val prism = idealVolumeExtrusion(n, outer, profileCovers, ::charge)
+                if (prism?.movingCap != null && dimension == 3) {
+                    hasPrismCap = true
+                    mayRefineCap = true
+                }
+                Solid(op, 3, outer, primitive = prism,
                     height = height, offsetProfile = parts.any { it.offsetProfile })
             }
             "square", "polygon", "circle", "polyhedron", "offset", "projection", "rotate_extrude" -> {
@@ -252,7 +258,7 @@ private class VolumeProof(
             val movingCap = s.primitive?.movingCap
             val relation = when {
                 refineZ && moving != null && z != null -> moving(p, z)
-                movingCap != null && cap != null && cap.motion == null -> movingCap(p, cap)
+                movingCap != null && cap != null && cap.motion == null -> movingCap(p, cap, openInterior)
                 else -> classify(p)
             }
             return relation == if (inside) BoxRelation.INSIDE else BoxRelation.OUTSIDE
@@ -496,7 +502,7 @@ private class VolumeProof(
         }
         if (dimension == 3 && remaining > 0 && query.box.axes.all { it.lower < it.upper }) {
             optionalProof { contact(root, query) }?.let { return it }
-            if (remaining > 0 && (hasHull || mayRefineZ && hasMovingShift)) {
+            if (remaining > 0 && (hasPrismCap || hasHull || mayRefineZ && hasMovingShift)) {
                 optionalProof { interior(root, query) }?.let { return it }
             }
         }
