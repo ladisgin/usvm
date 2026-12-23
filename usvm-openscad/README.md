@@ -1186,6 +1186,14 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   the control hull. Inconclusive separation leaves the probe undecided.
   A nonnegative `offset(delta=...)` preserves
   known interior points. The original bounds cannot exclude an expanded mask.
+  Straight, unscaled SVG extrusions also support exact contact at the caps.
+  The proof tracks each cap through translations, fixed nonzero axis scales
+  and quarter turns. It keeps the source rounding of height and shift and
+  applies centering exactly. When their sum cannot be proven monotone, it
+  can still use independent bounds. Cap contact may decide the open interior
+  of a positive-volume probe. Point witnesses and the planar contour test
+  still require strict separation. Every interval is checked against the
+  whole CSG tree, including any cuts.
 * The 2021.01 profile warns on `mirror()` and reflects across X=0. By default
   a missing normal prevents a volume proof. For this profile only, use
   `--ideal-default-mirror` to accept that reflection and keep the diagnostic

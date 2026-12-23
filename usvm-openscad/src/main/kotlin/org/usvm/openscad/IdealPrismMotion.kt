@@ -110,8 +110,41 @@ internal class IdealPrismFrame private constructor(
         return sign(lo, hi, terms, open = false)
     }
 
-    // Compare the entire local coordinate with one face of a square.
-    // Centering is an exact CSG operation on the already rounded size.
+    // Compare one pulled-back coordinate with both faces of a span.
+    // Centering is exact, after the source has rounded the size.
+    private fun extent(
+        axis: Axis, size: RealInterval, motion: RoundedMotion?, centered: Boolean, open: Boolean,
+    ): BoxRelation {
+        if (open && axis.lo >= axis.hi) return BoxRelation.UNKNOWN
+        fun side(factor: BigDecimal): Int {
+            if (factor.signum() == 0) return sign(axis.lo, axis.hi, axis.terms, open)
+            val weight = axis.denominator * factor
+            if (size.lower != size.upper && motion != null) {
+                val exact = sign(axis.lo, axis.hi, axis.terms + (motion to weight), open)
+                if (exact != 0 || axis.terms.isEmpty()) return exact
+                // A rounded height can oppose the translation. Even if their
+                // sum is not monotone, independent bounds can clear this cap.
+            }
+            val a = BigDecimal(size.lower) * weight
+            val b = BigDecimal(size.upper) * weight
+            // A cut against an endpoint of an independent size interval
+            // need not be a transition of the moving face.
+            return sign(axis.lo + minOf(a, b), axis.hi + maxOf(a, b), axis.terms, open,
+                suggest = size.lower == size.upper)
+        }
+        val lower = side(if (centered) halfWidth else BigDecimal.ZERO)
+        val upper = side(if (centered) -halfWidth else -BigDecimal.ONE)
+        return when {
+            lower < 0 || upper > 0 -> BoxRelation.OUTSIDE
+            lower > 0 && upper < 0 -> BoxRelation.INSIDE
+            else -> BoxRelation.UNKNOWN
+        }
+    }
+
+    fun extrusion(
+        height: RealInterval, motion: RoundedMotion?, centered: Boolean, open: Boolean,
+    ): BoxRelation = if (axes.size != 3) BoxRelation.UNKNOWN else extent(axes[2], height, motion, centered, open)
+
     fun rectangle(
         sizes: List<Pair<RealInterval, RoundedMotion?>>, centered: Boolean, open: Boolean,
     ): BoxRelation {
@@ -119,24 +152,18 @@ internal class IdealPrismFrame private constructor(
         var result = BoxRelation.INSIDE
         for ((i, axis) in axes.withIndex()) {
             val (size, motion) = sizes[i]
-            fun side(factor: BigDecimal): Int {
-                if (factor.signum() == 0) return sign(axis.lo, axis.hi, axis.terms, open)
-                val weight = axis.denominator * factor
-                if (size.lower != size.upper && motion != null)
-                    return sign(axis.lo, axis.hi, axis.terms + (motion to weight), open)
-                val a = BigDecimal(size.lower) * weight
-                val b = BigDecimal(size.upper) * weight
-                return sign(axis.lo + minOf(a, b), axis.hi + maxOf(a, b), axis.terms, open)
+            when (extent(axis, size, motion, centered, open)) {
+                BoxRelation.OUTSIDE -> return BoxRelation.OUTSIDE
+                BoxRelation.UNKNOWN -> result = BoxRelation.UNKNOWN
+                BoxRelation.INSIDE -> Unit
             }
-            val lower = side(if (centered) halfWidth else BigDecimal.ZERO)
-            val upper = side(if (centered) -halfWidth else -BigDecimal.ONE)
-            if (lower < 0 || upper > 0) return BoxRelation.OUTSIDE
-            if (lower == 0 || upper == 0) result = BoxRelation.UNKNOWN
         }
         return result
     }
 
-    private fun sign(low: BigDecimal, high: BigDecimal, terms: List<Term>, open: Boolean): Int {
+    private fun sign(
+        low: BigDecimal, high: BigDecimal, terms: List<Term>, open: Boolean, suggest: Boolean = true,
+    ): Int {
         var lo = low
         var hi = high
         if (terms.isNotEmpty()) {
@@ -148,7 +175,7 @@ internal class IdealPrismFrame private constructor(
             val last = at(input.domain.upper)
             val minimum = lo + minOf(first, last)
             val maximum = hi + maxOf(first, last)
-            if (minimum.signum() <= 0 && maximum.signum() >= 0)
+            if (suggest && minimum.signum() <= 0 && maximum.signum() >= 0)
                 hints?.propose { motionHint(input, at, listOf(-low, -high)) }
             lo = minimum
             hi = maximum

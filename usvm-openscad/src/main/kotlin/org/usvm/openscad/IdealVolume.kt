@@ -50,6 +50,7 @@ private class VolumeProof(
     private var mayRefineCap = false
     private var hasPrismCap = false
     private var hasPolygonPrism = false
+    private var hasSvgSweep = false
     private var hasFacet = false
     private var hasRectangle = false
     private var refineCap = false
@@ -231,8 +232,11 @@ private class VolumeProof(
                     while (profile?.op == "union") profile = profile.parts.singleOrNull()
                     profile?.text?.extrude(n)?.let { return Solid(op, 3, null, height = height, text = it) }
                 }
-                if (svg != null)
-                    return Solid(op, 3, outer, height = height, sweep = idealSvgSweep(n, svg, expanded = box == null))
+                if (svg != null) {
+                    val sweep = idealSvgSweep(n, svg, expanded = box == null)
+                    if (sweep != null) hasSvgSweep = true
+                    return Solid(op, 3, outer, height = height, sweep = sweep)
+                }
                 val primitive = idealVolumeExtrusion(n, outer, profileCovers, ::charge)
                 if (primitive?.prism != null) hasPolygonPrism = true
                 if (primitive?.movingCap != null && dimension == 3) {
@@ -274,7 +278,11 @@ private class VolumeProof(
             usedFont = s.text.fontSha256
             return true
         }
-        val classify = s.primitive?.classify ?: s.sweep?.classify ?: s.stl?.let { it::classify }
+        if (s.sweep != null) {
+            val relation = s.sweep.classify(p, frame, openInterior)
+            return relation == if (inside) BoxRelation.INSIDE else BoxRelation.OUTSIDE
+        }
+        val classify = s.primitive?.classify ?: s.stl?.let { it::classify }
         // Preserve the inexpensive centre certificate before charging for
         // the supporting planes of a rounded corner.
         if (s.op == "minkowski" && classify != null && inside && sumContains(s, p)) return true
@@ -546,7 +554,7 @@ private class VolumeProof(
                     optionalProof { interior(root, query) }?.let { return it }
                 }
             }
-            val project = if (dimension == 2) hasRectangle else hasPolygonPrism || hasFacet
+            val project = if (dimension == 2) hasRectangle else hasPolygonPrism || hasFacet || hasSvgSweep
             if (remaining > 0 && project) {
                 optionalProof { projectedProbe(root, query) }?.let { return it }
             }
@@ -567,7 +575,7 @@ private class VolumeProof(
         fun witness(point: VolumeAxes) = proves(root, point, needMaterial, frame = IdealPrismFrame.original(point))
         val ends = p.map { listOf(RealInterval(it.lower, it.lower), RealInterval(it.upper, it.upper)) }
         for (corner in axisBoxes(ends)) if (witness(corner)) return query.partialOverlap
-        if (hasFacet) {
+        if (hasFacet || hasSvgSweep) {
             val centre = p.map {
                 val mid = (it.lower * 0.5 + it.upper * 0.5).coerceIn(it.lower, it.upper)
                 RealInterval(mid, mid)

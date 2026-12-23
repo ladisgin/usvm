@@ -123,7 +123,7 @@ internal fun checkSvgOffset(n: BoundsNode) {
 /** [seed] guides the search only. A mitered expansion can extend arbitrarily
  * far beyond the original bounds. Only the axial bounds survive unchanged. */
 internal class IdealSvgSweep(
-    val seed: VolumeAxes, val classify: (VolumeAxes) -> BoxRelation,
+    val seed: VolumeAxes, val classify: (VolumeAxes, IdealPrismFrame?, Boolean) -> BoxRelation,
 )
 
 internal fun idealSvgSweep(
@@ -141,8 +141,13 @@ internal fun idealSvgSweep(
     val centered = args["center"] == true
     val low = if (centered) -(size * half) else zero
     val high = if (centered) size * half else size
-    return IdealSvgSweep(svg.bounds + height) { p ->
-        val z = slab(p[2], low, high, 0.0)
+    val motion = (h as? AffineValue)?.motion
+    return IdealSvgSweep(svg.bounds + height) { p, frame, open ->
+        // Only the two caps admit contact. Keep the planar test strict,
+        // including at holes and along the edge of an expanded mask.
+        val axial = slab(p[2], low, high, 0.0)
+        val z = if (frame != null && axial == BoxRelation.UNKNOWN)
+            frame.extrusion(size, motion, centered, open) else axial
         if (z == BoxRelation.OUTSIDE) BoxRelation.OUTSIDE else when (svg.classify(p)) {
             BoxRelation.INSIDE -> z
             BoxRelation.OUTSIDE -> if (expanded) BoxRelation.UNKNOWN else BoxRelation.OUTSIDE
