@@ -11,6 +11,8 @@ private class Solid(
     val parts: List<Solid> = emptyList(), val map: VolumeMap? = null, val primitive: VolumePrimitive? = null,
     val height: RealInterval? = null,
     val empty: Boolean = false,
+    val svg: IdealSvgRegion? = null,
+    val sweep: IdealSvgSweep? = null,
 )
 
 private fun envelope(parts: List<Solid>): VolumeAxes? {
@@ -22,7 +24,10 @@ private fun envelope(parts: List<Solid>): VolumeAxes? {
 private fun disjoint(a: VolumeAxes, b: VolumeAxes) =
     a.indices.any { i -> a[i].upper < b[i].lower || a[i].lower > b[i].upper }
 
-private class VolumeProof(private var remaining: Int) {
+private class VolumeProof(
+    private var remaining: Int, assets: Map<String, ByteArray>, private val defaultMirror: Boolean,
+) {
+    private val imports = IdealSvgImports(assets, ::charge)
     private fun charge() {
         if (--remaining < 0) throw DiagramBudgetExceeded("Ideal volume traversal budget exceeded")
     }
@@ -40,7 +45,12 @@ private class VolumeProof(private var remaining: Int) {
         val dim = parts.firstOrNull()?.dim ?: 0
         if (parts.any { it.dim != dim }) rejectVolume("mixed dimensions")
         val box = envelope(parts)
+        val svg = parts.singleOrNull()?.svg
         return when (op) {
+            "import" -> {
+                val region = imports.read(n)
+                Solid(op, 2, region.bounds, svg = region)
+            }
             "union", "hull", "intersection", "difference", "minkowski" -> {
                 if (n.labels.isNotEmpty()) rejectVolume("unexpected arguments on $op")
                 if (op == "intersection" && parts.size != children.size ||
@@ -68,12 +78,14 @@ private class VolumeProof(private var remaining: Int) {
                     op == "difference" -> parts.first().empty
                     else -> parts.all { it.empty }
                 }
-                Solid(op, dim, bound, parts, primitive = hull, empty = empty)
+                Solid(op, dim, bound, parts, primitive = hull, empty = empty, svg = if (op == "union") svg else null)
             }
             "render", "color" -> Solid("union", dim, box, parts, empty = dim == 3 && parts.all { it.empty })
             "translate", "scale", "rotate", "multmatrix", "mirror" -> {
                 // A group with no active operands has no axes to invert.
-                val map = volumeMap(n, dim)
+                val transform = if (defaultMirror && op == "mirror" && n.labels.isEmpty() && n.values.isEmpty())
+                    n.copy(labels = listOf("v"), values = listOf(listOf(1, 0, 0))) else n
+                val map = volumeMap(transform, dim)
                 if (map.inverse == null) return Solid("singular", dim, box?.let(map.forward))
                 val empty = children.isNotEmpty() && children.all { it.empty }
                 Solid(op, dim, box?.let(map.forward), parts, map, empty = empty)
@@ -88,9 +100,16 @@ private class VolumeProof(private var remaining: Int) {
                 // A font may have unknown XY extents. The height of a
                 // vertical extrusion still bounds every possible glyph.
                 val height = if (outer == null) idealExtrusionHeight(n) else null
+                if (svg != null)
+                    return Solid(op, 3, outer, height = height, sweep = idealSvgSweep(n, svg, expanded = box == null))
                 Solid(op, 3, outer, primitive = idealVolumeExtrusion(n, outer, ::charge), height = height)
             }
             "square", "polygon", "circle", "polyhedron", "offset", "projection", "rotate_extrude" -> {
+                if (op == "offset" && svg != null) {
+                    checkSvgOffset(n)
+                    // Retain a sufficient interior test but no exterior estimate.
+                    return Solid(op, 2, null, svg = svg)
+                }
                 val size = if (op in setOf("polyhedron", "rotate_extrude")) 3 else 2
                 Solid(op, size, idealProfileEnvelope(n, box, ::charge))
             }
@@ -105,7 +124,8 @@ private class VolumeProof(private var remaining: Int) {
         if (s.empty) return !inside
         if (s.outer != null && disjoint(s.outer, p)) return !inside
         if (s.height != null && (p[2].lower > s.height.upper || p[2].upper < s.height.lower)) return !inside
-        s.primitive?.let { return it.classify(p) == if (inside) BoxRelation.INSIDE else BoxRelation.OUTSIDE }
+        val classify = s.primitive?.classify ?: s.sweep?.classify
+        if (classify != null) return classify(p) == if (inside) BoxRelation.INSIDE else BoxRelation.OUTSIDE
         if (s.parts.isEmpty()) return false
         val q = if (s.map == null) p else requireNotNull(s.map.inverse)(p)
         return when (s.op) {
@@ -144,7 +164,7 @@ private class VolumeProof(private var remaining: Int) {
         }
     }
 
-    private class Seed(val outer: VolumeAxes, val cuts: Int)
+    private class Seed(val extent: VolumeAxes, val cuts: Int, val imported: Boolean)
 
     // Candidate locations only. Neither a primitive's envelope nor a
     // positive occurrence alone suffices to certify the final object.
@@ -153,13 +173,14 @@ private class VolumeProof(private var remaining: Int) {
         val maps = mutableListOf<VolumeMap>()
         fun visit(s: Solid, cuts: Int) {
             charge()
-            if (s.outer != null && (s.primitive != null || s.op == "minkowski")) {
-                var box: VolumeAxes = s.outer
+            val candidate = s.sweep?.seed ?: s.outer
+            if (candidate != null && (s.sweep != null || s.primitive != null || s.op == "minkowski")) {
+                var box: VolumeAxes = candidate
                 for (map in maps.asReversed()) {
                     charge()
                     box = map.forward(box)
                 }
-                found.add(Seed(box, cuts))
+                found.add(Seed(box, cuts, s.sweep != null))
             }
             if (s.op == "minkowski") return
             if (s.map != null) maps.add(s.map)
@@ -178,7 +199,7 @@ private class VolumeProof(private var remaining: Int) {
     private fun betweenFaces(root: Solid, seeds: List<Seed>): VolumeAxes? {
         if (seeds.size !in 2..8) return null
         val regions = List(3) { i ->
-            val faces = seeds.flatMap { listOf(it.outer[i].lower, it.outer[i].upper) }.distinct().sorted()
+            val faces = seeds.flatMap { listOf(it.extent[i].lower, it.extent[i].upper) }.distinct().sorted()
             faces.zipWithNext().mapNotNull { (a, b) ->
                 val gap = (b - a) / 4
                 if (a < a + gap && a + gap < b - gap && b - gap < b) RealInterval(a + gap, b - gap) else null
@@ -234,11 +255,17 @@ private class VolumeProof(private var remaining: Int) {
         val seeds = seeds(root)
         betweenFaces(root, seeds)?.let { return it }
         // Nested subtractions often leave narrow supports inside a hollow shell.
-        for (seed in seeds.filter { it.cuts % 2 == 0 }.sortedByDescending { it.cuts }) {
-            val width = seed.outer.map { it.upper - it.lower }
+        val positive = seeds.filter { it.cuts % 2 == 0 }.sortedByDescending { it.cuts }
+        // Stacked imports often have their first few layers cut away.
+        // Start with the middle occurrence, then retain the usual search.
+        val imports = positive.filter { it.imported }
+        val middle = imports.getOrNull(imports.size / 2)
+        val ordered = if (middle == null) positive else listOf(middle) + positive.filter { it !== middle }
+        for (seed in ordered) {
+            val width = seed.extent.map { it.upper - it.lower }
             val radius = width.min() / 256
             if (!radius.isFinite() || radius <= 0) continue
-            val mid = seed.outer.map { it.lower * .5 + it.upper * .5 }
+            val mid = seed.extent.map { it.lower * .5 + it.upper * .5 }
             fun tryBox(x: Double, y: Double, z: Double): VolumeAxes? {
                 val position = listOf(x, y, z)
                 val box = List(3) { i ->
@@ -250,6 +277,12 @@ private class VolumeProof(private var remaining: Int) {
                 return box.takeIf { proves(root, it, true) }
             }
             tryBox(0.0, 0.0, 0.0)?.let { return it }
+            if (seed.imported) {
+                for (d in listOf(-.5 + 1.0 / 128, .5 - 1.0 / 128)) {
+                    tryBox(d, 0.0, 0.0)?.let { return it }
+                    tryBox(0.0, d, 0.0)?.let { return it }
+                }
+            }
             for (z in listOf(-.25, .25, 0.0)) {
                 if (z != 0.0) tryBox(0.0, 0.0, z)?.let { return it }
                 for (d in listOf(.25, -.25, .4375, -.4375)) {
@@ -277,17 +310,20 @@ private fun cornerBoxes(p: VolumeAxes): Sequence<VolumeAxes> = sequence {
 
 internal fun idealVolumeProbe(
     roots: List<BoundsNode>, query: IntervalGeometryCheck.Probe, maxNodes: Int,
+    assets: Map<String, ByteArray>, defaultMirror: Boolean,
 ): Boolean? = try {
-    VolumeProof(maxNodes).probe(roots, query)
+    VolumeProof(maxNodes, assets, defaultMirror).probe(roots, query)
 } catch (_: ArithmeticException) {
     rejectVolume("cannot enclose transformed coordinates")
 }
 
 /** Certify a common interior box or structural emptiness for every valuation.
  * Failure to find a box alone is always inconclusive. */
-internal fun idealVolume(roots: List<BoundsNode>, maxNodes: Int, result: JsonObject): Boolean? {
+internal fun idealVolume(
+    roots: List<BoundsNode>, maxNodes: Int, result: JsonObject, assets: Map<String, ByteArray>, defaultMirror: Boolean,
+): Boolean? {
     return try {
-        VolumeProof(maxNodes).check(roots, result)
+        VolumeProof(maxNodes, assets, defaultMirror).check(roots, result)
     } catch (_: ArithmeticException) {
         rejectVolume("cannot enclose transformed coordinates")
     }

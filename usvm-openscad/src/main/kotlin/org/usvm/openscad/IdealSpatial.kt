@@ -40,6 +40,7 @@ internal fun readIdealCsgContract(value: JsonElement): IdealSpatialContract {
 
 internal fun idealSpatialObservation(
     roots: List<BoundsNode>, contract: IdealSpatialContract, maxNodes: Int,
+    assets: Map<String, ByteArray> = emptyMap(), defaultMirror: Boolean = false,
 ): JsonObject {
     var visits = 0
     fun classify(node: BoundsNode, box: GeometryBox): BoxRelation {
@@ -54,8 +55,10 @@ internal fun idealSpatialObservation(
             result.addProperty("genus", it)
             it == contract.genus
         }
+    } else if (probe != null && roots.isEmpty()) {
+        null
     } else if (probe != null && roots.any(::needsVolumeProof)) {
-        idealVolumeProbe(roots, probe, maxNodes)
+        idealVolumeProbe(roots, probe, maxNodes, assets, defaultMirror)
     } else if (probe != null) {
         fun relationAt(box: GeometryBox) = unionRelations(roots.map { classify(it, box) })
         when (val relation = relationAt(probe.box)) {
@@ -67,7 +70,7 @@ internal fun idealSpatialObservation(
         // Preserve the pairwise separation proof for intersections of
         // polygonal prisms. Other trees can have an interior without being a pair.
         val present = if (isPrismPair(roots)) idealPrismIntersection(roots, maxNodes, result)
-            else idealVolume(roots, maxNodes, result)
+            else idealVolume(roots, maxNodes, result, assets, defaultMirror)
         present?.let { it == (contract.kind == "nonempty") }
     }
     result.addProperty("semantics", "ideal_csg_without_native_meshing")

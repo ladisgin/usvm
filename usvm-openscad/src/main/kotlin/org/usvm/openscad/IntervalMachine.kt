@@ -154,6 +154,7 @@ internal fun analyzeIntervals(
         outcome("budget_exhausted", "Total interval instruction budget exceeded")
     }
 
+    if (program.has("idealDefaultMirror")) geometry.reportIdealWarnings(result)
     if (traceLimit > 0) result.add("intervalTrace", trace)
     result.add("metrics", JsonObject().apply {
         addProperty("boxesChecked", boxes)

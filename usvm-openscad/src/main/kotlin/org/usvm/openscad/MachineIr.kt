@@ -108,9 +108,16 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
                 "idealCsgContract requires interval rotations"
             }
             val contract = readIdealCsgContract(it)
-            require(program.has("continuousInputs") || contract.kind in setOf("empty", "nonempty")) {
-                "Finite ideal CSG requires a 3D empty or nonempty check"
+            require(program.has("continuousInputs") || contract.probe != null || contract.kind in setOf("empty", "nonempty")) {
+                "Finite ideal CSG requires a 3D box, empty or nonempty check"
             }
+        }
+    }
+    program["idealDefaultMirror"]?.let {
+        require(program.has("idealCsgContract") && it.isJsonPrimitive && it.asJsonPrimitive.isBoolean && it.asBoolean &&
+            program.has("nativeProfileId") && System.getenv("USVM_OPENSCAD_STANDARD") == "2021.01" &&
+            (System.getenv("USVM_OPENSCAD_BACKEND") ?: "CGAL") == "CGAL") {
+            "idealDefaultMirror requires an ideal CSG contract and a matching OpenSCAD 2021.01 CGAL profile"
         }
     }
     program["idealResolution"]?.let {

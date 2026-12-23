@@ -391,7 +391,8 @@ private class Executor(
                 if (forks != 0) throw IntervalRefinement("Ideal CSG requires a single execution path per box")
                 try {
                     val tree = diagrams.evaluate(result, IntArray(axes.size))
-                    idealObservation = if (spatialContract != null) geometry.idealSpatial(tree, spatialContract)
+                    idealObservation = if (spatialContract != null)
+                        geometry.idealSpatial(tree, spatialContract, program.has("idealDefaultMirror"))
                         else geometry.idealHeight(tree, requireNotNull(idealContract))
                     completed++
                 } catch (e: UnsupportedOperationException) {
@@ -529,6 +530,7 @@ private class Executor(
     }
 
     private fun report(outcome: Outcome) = JsonObject().apply {
+        if (finiteIdeal && program.has("idealDefaultMirror")) geometry.reportIdealWarnings(this)
         addProperty("status", outcome.status)
         addProperty("reason", outcome.reason)
         outcome.source?.let { add("source", it) }

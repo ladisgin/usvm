@@ -392,11 +392,20 @@ internal class GeometryExecution(
         sites: ProbeSites = ProbeSites(),
     ): JsonObject = probeSuggestions(ProbeChildren(selectedRoots(value)), maxNodes, keys, paths, radialProbes, offsets, sites)
 
-    fun idealSpatial(value: Any?, contract: IdealSpatialContract): JsonObject {
+    fun reportIdealWarnings(result: JsonObject) {
+        if (nodes.any { it.operator == "mirror" && it.labels.isEmpty() }) {
+            result.add("idealWarnings", com.google.gson.JsonArray().apply {
+                add("WARNING: Unable to convert mirror(undef) parameter to a vec3 or vec2 of numbers")
+            })
+        }
+    }
+
+    fun idealSpatial(value: Any?, contract: IdealSpatialContract, defaultMirror: Boolean = false): JsonObject {
         boxChecks++
         var visits = 0
         val roots = boundsTrees(selectedRoots(value), contract.kind == "nonempty" || contract.kind == "empty") { ++visits }
-        return idealSpatialObservation(roots, contract, maxNodes)
+        return idealSpatialObservation(roots, contract, maxNodes,
+            if (legacyCgal) assets else emptyMap(), defaultMirror)
     }
 
     fun idealHeight(value: Any?, contract: IntervalGeometryCheck.AxisBounds): JsonObject {

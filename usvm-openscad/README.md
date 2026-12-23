@@ -877,8 +877,9 @@ check cannot certify the original solid.
 ### Checking ideal spatial geometry
 
 For a single finite configuration (including an unmodified model with no
-overrides), use `--geometry-engine ideal-csg` with a 3D `empty` or `nonempty`
-query. For example, save `difference(){cube(8); translate([6,0,0]) cube(10);}`
+overrides), use `--geometry-engine ideal-csg` with a 3D `empty`, `nonempty`,
+`contains_box`, `intersects_box` or `disjoint_box` query. For example,
+save `difference(){cube(8); translate([6,0,0]) cube(10);}`
 as `stock.scad` and run
 
 ```sh
@@ -964,6 +965,23 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   outer bounds. A hull contains its operands. For a polyhedron made of two
   strictly convex horizontal faces, a box between the two planes and
   strictly inside both projected faces is inside the hull.
+* The 2021.01 CGAL profile supports straight extrusions of an embedded SVG
+  with one closed path, dimensions in millimetres and no viewBox. Use
+  `import("part.svg", center=true)` or omit centering. The bounded XML reader
+  takes ASCII input up to 64 KiB, 32 elements and 512 segments. It accepts
+  moves, straight lines and cubic curves (`M L C Z`, including lowercase),
+  with separated coordinates. DTDs, references, transforms, open paths
+  and unrecognized styles are unsupported. The importer fills closed paths
+  even with `fill="none"`. Bounds on the control points and endpoints enclose
+  possible centering. The proof requires strict separation from the contour
+  and uses signed ray crossings. A nonnegative `offset(delta=...)` preserves
+  known interior points. The original bounds cannot exclude an expanded mask.
+* The 2021.01 profile warns on `mirror()` and reflects across X=0. By default
+  a missing normal prevents a volume proof. For this profile only, use
+  `--ideal-default-mirror` to accept that reflection and keep the diagnostic
+  in `analysis.idealWarnings` for evaluated calls. This option does not cover
+  `mirror(undef)` or change native replay. Raw IR requires `idealDefaultMirror: true`
+  with an ideal CSG contract and a matching `nativeProfileId`.
 * For sums of two to eight solids the checker fixes a verified point in
   every summand except one and checks the translated box in that summand.
   The outer bound allows dropped empty terms. A nested difference can

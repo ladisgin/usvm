@@ -242,6 +242,8 @@ def make_parser():
                          help="report the first N interval assessments and point probes in execution order")
     analyze.add_argument("--ideal-resolution", type=float, metavar="WIDTH",
                          help="retain unresolved ideal-csg boxes at this input width and continue with their neighbours")
+    analyze.add_argument("--ideal-default-mirror", action="store_true",
+                         help="model mirror() as reflection across X=0 in ideal-csg for 2021.01 and report its warning")
     analyze.add_argument("--batch-splits", action="store_true",
                          help="suggest up to eight loop range transitions per ideal-csg-z refinement")
     inputs = analyze.add_mutually_exclusive_group()
@@ -558,6 +560,10 @@ def execute(args, *, series=None, specs=None):
     ideal_z = args.geometry_engine == "ideal-csg-z"
     ideal_csg = args.geometry_engine == "ideal-csg"
     finite_ideal = ideal_csg and not continuous
+    if args.ideal_default_mirror:
+        if not ideal_csg or scad_profile.standard() != "2021.01" or scad_profile.backend() != "CGAL":
+            raise InputError("--ideal-default-mirror requires ideal-csg and OpenSCAD 2021.01 with CGAL")
+        report["idealDefaultMirror"] = True
     if args.ideal_resolution is not None:
         if not ideal_csg or not continuous or not math.isfinite(args.ideal_resolution) or args.ideal_resolution <= 0:
             raise InputError("--ideal-resolution requires continuous ideal-csg and a positive finite input width")
@@ -591,8 +597,9 @@ def execute(args, *, series=None, specs=None):
                                                "ascii_stl_nondegenerate", "csg_complexity"):
             raise InputError(f"{geometry['kind']} requires finite inputs")
         if finite_ideal:
-            if geometry["kind"] not in ("empty", "nonempty") or geometry["dimension"] != 3:
-                raise InputError("Finite ideal-csg requires a 3D empty or nonempty check")
+            if (geometry["kind"] not in ("empty", "nonempty", "contains_box", "intersects_box", "disjoint_box")
+                    or geometry.get("dimension", 3) != 3):
+                raise InputError("Finite ideal-csg requires a 3D box, empty or nonempty check")
         elif ideal_csg:
             if args.trig_mode != "interval" or args.trig_check:
                 raise InputError("ideal-csg uses interval rotations and requires --trig-mode interval without --trig-check")
@@ -638,6 +645,9 @@ def execute(args, *, series=None, specs=None):
             program[field] = report[field]
     if args.profile:
         program["nativeProfileId"] = args.profile["id"]
+    if args.ideal_default_mirror:
+        program["idealDefaultMirror"] = True
+        program["nativeProfileId"] = os.environ["USVM_OPENSCAD_PROFILE_ID"]
     if hybrid:
         program["hybridGeometry"] = True
     if args.ideal_resolution is not None:
