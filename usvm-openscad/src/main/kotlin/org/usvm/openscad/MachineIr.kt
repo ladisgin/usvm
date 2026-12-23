@@ -109,7 +109,7 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
             }
             val contract = readIdealCsgContract(it)
             require(program.has("continuousInputs") || contract.probe != null || contract.kind in setOf("empty", "nonempty")) {
-                "Finite ideal CSG requires a 3D box, empty or nonempty check"
+                "Finite ideal CSG requires a 2D or 3D box, empty or nonempty check"
             }
         }
     }

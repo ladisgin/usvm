@@ -64,9 +64,9 @@ private fun inFan(vertices: List<VolumeAxes>, box: VolumeAxes, charge: () -> Uni
     return crossings == 1
 }
 
-private fun base(n: BoundsNode, charge: () -> Unit): Section? {
+private fun base(n: BoundsNode, charge: () -> Unit, outer: VolumeAxes? = null): Section? {
     if (n.operator !in setOf("circle", "square", "polygon")) return null
-    val bounds = idealProfileEnvelope(n, null, charge)?.takeIf { it.size == 2 } ?: return null
+    val bounds = outer ?: idealProfileEnvelope(n, null, charge)?.takeIf { it.size == 2 } ?: return null
     return when (n.operator) {
         "square" -> {
             val args = geometryArguments(n.labels, n.values, listOf("size", "center"))
@@ -110,6 +110,20 @@ private fun base(n: BoundsNode, charge: () -> Unit): Section? {
             Section(bounds, vertices) { p -> inFan(vertices, p, charge) }
         }
         else -> null
+    }
+}
+
+/** Share the section tests with straight extrusions. A failed fan or
+ * inscribed disk test says nothing about the exterior of the profile. */
+internal fun idealAreaPrimitive(n: BoundsNode, outer: VolumeAxes, charge: () -> Unit): VolumePrimitive? {
+    val profile = base(n, charge, outer) ?: return null
+    return VolumePrimitive(outer) { p ->
+        when {
+            separated(outer, p) -> BoxRelation.OUTSIDE
+            profile.contains(p) -> BoxRelation.INSIDE
+            profile.polygon?.let { outsideEdge(it, p, charge) } == true -> BoxRelation.OUTSIDE
+            else -> BoxRelation.UNKNOWN
+        }
     }
 }
 

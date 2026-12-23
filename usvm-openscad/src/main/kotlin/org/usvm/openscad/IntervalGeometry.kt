@@ -562,7 +562,10 @@ internal sealed interface IntervalGeometryCheck {
 
 /** Read the tokens before constructing geometry checks. A JSON object tree would silently
  * discard duplicate keys, changing the contract compared with the native kernel. */
-internal fun intervalGeometryChecks(contract: String): List<IntervalGeometryCheck> {
+internal fun intervalGeometryChecks(contract: String, dimension: Int = 3): List<IntervalGeometryCheck> {
+    // Only a standalone ideal CSG probe selects two coordinates. All
+    // analytical checks for native geometry still require three.
+    require(dimension in 2..3)
     val checks = mutableListOf<IntervalGeometryCheck>()
     val reader = JsonReader(StringReader(contract)).apply { strictness = Strictness.STRICT }
 
@@ -573,7 +576,7 @@ internal fun intervalGeometryChecks(contract: String): List<IntervalGeometryChec
     fun coordinates(): List<Double?> {
         expect(JsonToken.BEGIN_ARRAY)
         reader.beginArray()
-        val axes = List(3) {
+        val axes = List(dimension) {
             if (reader.peek() == JsonToken.NULL) {
                 reader.nextNull()
                 null
@@ -623,6 +626,7 @@ internal fun intervalGeometryChecks(contract: String): List<IntervalGeometryChec
             }
         }
         reader.endObject()
+        if (dimension == 2 && (kind == "all" || kind == "bounds")) unsupported("expected one planar probe")
         if (kind == "all") {
             if (fields != setOf("kind", "checks")) unsupported("invalid compound geometry query")
             return

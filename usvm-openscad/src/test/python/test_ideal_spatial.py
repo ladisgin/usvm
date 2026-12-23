@@ -140,7 +140,8 @@ class IdealSpatialTests(unittest.TestCase):
     def test_unsupported_profiles_and_incompatible_contracts(self):
         bad = "linear_extrude(height=1) polygon([[0,0],[1,1],[1,0],[0,1]]);"
         self.run_model("intersection(){" + PRISM + bad + "}", EMPTY, (3, "inconclusive"))
-        self.run_model(PRISM, dict(EMPTY, dimension=2), (2, "error"))
+        self.run_model(PRISM, dict(EMPTY, dimension=2), (3, "inconclusive"))
+        self.run_model(PRISM, dict(EMPTY, dimension=4), (2, "error"))
         self.run_model(PRISM, EMPTY, (2, "error"), args=("--ideal-resolution", "nan"))
         self.run_model(PRISM, EMPTY, (2, "error"), engine="ideal-csg-z")
         self.run_model(PRISM, BOX, (2, "error"), engine="symbolic", args=("--ideal-resolution", "1"))

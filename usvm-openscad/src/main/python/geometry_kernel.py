@@ -35,7 +35,7 @@ def _dimension(q):
     return len(q["min"])
 
 
-def validate_query(query):
+def validate_query(query, *, allow_planar_probe=False):
     if not isinstance(query, dict):
         raise ValueError("Geometry query must be an object")
     q = dict(query)
@@ -80,8 +80,10 @@ def validate_query(query):
         if set(q) != fields or not all(isinstance(q[k], list) for k in ("min", "max")):
             raise ValueError("Expected min and max coordinate arrays")
         lo, hi = q["min"], q["max"]
-        if len(lo) != len(hi) or len(lo) not in ((2, 3) if kind == "bounds" else (3,)):
-            raise ValueError("bounds accepts 2D/3D coordinates and box checks require 3D")
+        if len(lo) != len(hi) or len(lo) not in (2, 3):
+            raise ValueError("Expected matching 2D or 3D coordinate arrays")
+        if kind != "bounds" and len(lo) == 2 and not allow_planar_probe:
+            raise ValueError("2D box checks require ideal-csg")
         for v in lo + hi:
             if kind != "bounds" or v is not None:
                 _number(v)

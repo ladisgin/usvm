@@ -227,7 +227,8 @@ def make_parser():
                          help="scale outer radial boxes and their distance from the cutter by 0 < S <= 1")
     analyze.add_argument("--radial-wall-thickness", type=float, metavar="T",
                          help="keep outer radial boxes within half of T model units from the nominal cutter wall")
-    query.add_argument("--geometry", metavar="JSON|@FILE", help="check a property of the model geometry")
+    query.add_argument("--geometry", metavar="JSON|@FILE",
+                       help="check a property of the model geometry (2D box checks require ideal-csg)")
     analyze.add_argument("--geometry-engine", choices=("symbolic", "hybrid", "native", "ideal-csg-z", "ideal-csg"),
                          help="symbolic CSG (default), finite analytical checks with render fallback, native rendering, or ideal CSG without rendering")
     analyze.add_argument("--trig-mode", choices=("point", "interval", "taylor"), default="point",
@@ -588,7 +589,7 @@ def execute(args, *, series=None, specs=None):
         from geometry_kernel import validate_query
         if mode not in ("model", "module"):
             raise InputError("--geometry requires a model or --module")
-        geometry = validate_query(read_json_argument(args.geometry))
+        geometry = validate_query(read_json_argument(args.geometry), allow_planar_probe=ideal_csg)
         def contains_genus(check):
             return check["kind"] == "genus" or any(map(contains_genus, check.get("checks", ())))
         if continuous and not ideal_csg and contains_genus(geometry):
@@ -597,14 +598,13 @@ def execute(args, *, series=None, specs=None):
                                                "ascii_stl_nondegenerate", "csg_complexity"):
             raise InputError(f"{geometry['kind']} requires finite inputs")
         if finite_ideal:
-            if (geometry["kind"] not in ("empty", "nonempty", "contains_box", "intersects_box", "disjoint_box")
-                    or geometry.get("dimension", 3) != 3):
-                raise InputError("Finite ideal-csg requires a 3D box, empty or nonempty check")
+            if geometry["kind"] not in ("empty", "nonempty", "contains_box", "intersects_box", "disjoint_box"):
+                raise InputError("Finite ideal-csg requires a 2D or 3D box, empty or nonempty check")
         elif ideal_csg:
             if args.trig_mode != "interval" or args.trig_check:
                 raise InputError("ideal-csg uses interval rotations and requires --trig-mode interval without --trig-check")
-            if geometry["kind"] not in ("contains_box", "disjoint_box", "intersects_box", "empty", "nonempty", "genus") or geometry.get("dimension", 3) != 3:
-                raise InputError("ideal-csg requires one 3D box, empty, nonempty or genus check")
+            if geometry["kind"] not in ("contains_box", "disjoint_box", "intersects_box", "empty", "nonempty", "genus"):
+                raise InputError("ideal-csg requires one 2D or 3D box, empty, nonempty or genus check")
         if ideal_z and (geometry["kind"] != "bounds" or len(geometry["min"]) != 3 or
                        any(v is not None for k in ("min", "max") for v in geometry[k][:2])):
             raise InputError("ideal-csg-z requires one 3D bounds contract on the Z axis only")

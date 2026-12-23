@@ -877,7 +877,7 @@ check cannot certify the original solid.
 ### Checking ideal spatial geometry
 
 For a single finite configuration (including an unmodified model with no
-overrides), use `--geometry-engine ideal-csg` with a 3D `empty`, `nonempty`,
+overrides), use `--geometry-engine ideal-csg` with a 2D or 3D `empty`, `nonempty`,
 `contains_box`, `intersects_box` or `disjoint_box` query. For example,
 save `difference(){cube(8); translate([6,0,0]) cube(10);}`
 as `stock.scad` and run
@@ -905,6 +905,18 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   --geometry '{"kind":"contains_box","min":[-0.1,-0.1,1],"max":[0.1,0.1,1.2]}'
 ```
 
+* For a planar model, `{"kind":"nonempty","dimension":2}` asks for
+  positive area. A two-axis `witnessBox` proves the claim and refutes
+  `empty`. Use two coordinates per endpoint for a planar probe, e.g.
+  `{"kind":"contains_box","min":[1,2],"max":[2,4]}`. Each observation
+  includes `dimension: 2`. Both finite inputs and real intervals use
+  the returned profile directly, without extrusion or rendering.
+  Supported interiors include squares, inscribed regions of faceted
+  circles, fixed single polygons with a verified fan, and the embedded
+  SVG subset described below. Boolean operations and planar transforms
+  use the same inclusion and exclusion rules as solids. Four strips and
+  four corner rectangles can establish partial overlap. Contact alone
+  never proves positive area. A dimension mismatch is inconclusive.
 * `{"kind":"genus","value":2}` checks a straight, positive-height
   `linear_extrude` of a rectangular plate with rectangular or circular
   cuts. For example, move a centered square cut of side 2 at [x,5] across
@@ -942,7 +954,7 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
 * For the same contracts, `emptyProof` records an independent sufficient
   condition for emptiness. `empty_groups` requires a selected tree of empty
   unions, optionally under supported transforms. An absent tree (for
-  example, a library with only declarations), 2D output and a lone
+  example, a library with only declarations), a mismatched dimension and a lone
   background object are inconclusive. `empty_operands` starts from a
   provably empty 3D primitive. A difference with empty stock is empty,
   as is an intersection with any empty member. A union, convex hull or
@@ -965,7 +977,7 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   outer bounds. A hull contains its operands. For a polyhedron made of two
   strictly convex horizontal faces, a box between the two planes and
   strictly inside both projected faces is inside the hull.
-* The 2021.01 CGAL profile supports straight extrusions of an embedded SVG
+* The 2021.01 CGAL profile supports planar imports and straight extrusions of an embedded SVG
   with one closed path, dimensions in millimetres and no viewBox. Use
   `import("part.svg", center=true)` or omit centering. The bounded XML reader
   takes ASCII input up to 64 KiB, 32 elements and 512 segments. It accepts

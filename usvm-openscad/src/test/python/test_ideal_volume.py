@@ -103,7 +103,7 @@ class IdealVolumeTests(unittest.TestCase):
 
     def test_finite_cli_rejects_incompatible_requests(self):
         for options in ({"inputs": {"x": [0, 6]}}, {"flags": ("--ideal-resolution", "1")},
-                        {"query": dict(NONEMPTY, dimension=2)}, {"query": {"kind": "genus", "value": 0}}):
+                        {"query": dict(NONEMPTY, dimension=1)}, {"query": {"kind": "genus", "value": 0}}):
             with self.subTest(options=options):
                 self.analyze(CUT, (2, "error"), **options)
 
@@ -130,7 +130,7 @@ class IdealVolumeTests(unittest.TestCase):
         program = {"inputs": {}, "idealCsgContract": NONEMPTY, "goal": ["lit", []]}
         invalid = [
             {"inputs": {"x": [0, 6]}}, {"idealResolution": 1}, {"hybridGeometry": True},
-            {"idealCsgContract": dict(NONEMPTY, dimension=2)},
+            {"idealCsgContract": dict(NONEMPTY, dimension=4)},
             {"idealCsgContract": {"kind": "genus", "value": 0}},
             {"goal": ["op", "geom_check", ["lit", "{}"], ["lit", []]]},
         ]
