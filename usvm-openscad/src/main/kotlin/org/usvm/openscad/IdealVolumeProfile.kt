@@ -117,11 +117,19 @@ internal fun idealProfileEnvelope(
         }
         "offset" -> {
             if (child == null || child.size != 2) return null
-            // A round offset is bounded by dilation by a disk. A negative
-            // offset only removes points. Do not apply this to mitered delta.
-            val radius = dimension(args("r", extra = fragmentOptions)["r"]) ?: return null
-            if (radius.upper <= 0.0) child
-            else child.map { it + RealInterval(-radius.upper, radius.upper) }
+            // Both inward offsets only remove points. An outward round
+            // offset is bounded by dilation by a disk. A miter can extend
+            // much farther than delta at an acute vertex.
+            val a = args("r", extra = fragmentOptions + setOf("delta", "chamfer"))
+            if (a.getOrDefault("chamfer", false) !is Boolean) return null
+            if ("delta" in a) {
+                if ("r" in a || (dimension(a["delta"]) ?: return null).upper > 0) return null
+                child
+            } else {
+                val radius = dimension(a["r"]) ?: return null
+                if (radius.upper <= 0.0) child
+                else child.map { it + RealInterval(-radius.upper, radius.upper) }
+            }
         }
         "projection" -> {
             if (child == null || child.size != 3) return null

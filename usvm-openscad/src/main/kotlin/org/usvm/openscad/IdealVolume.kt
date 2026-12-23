@@ -29,12 +29,13 @@ private class VolumeProof(
     private val dimension: Int,
 ) {
     private val imports = IdealSvgImports(assets, ::charge)
+    private val drawings = IdealDxfOperands(assets, ::charge)
     private val profileCovers = IdealProfileCovers(remaining)
     private fun charge() {
         if (--remaining < 0) throw DiagramBudgetExceeded("Ideal volume traversal budget exceeded")
     }
 
-    private fun compile(n: BoundsNode): Solid {
+    private fun compile(n: BoundsNode, allowOpaqueDxf: Boolean = true): Solid {
         charge()
         val op = n.operator
         if (op == "background") return Solid(op, 0, null)
@@ -42,7 +43,12 @@ private class VolumeProof(
             val primitive = volumePrimitive(n) ?: return Solid(op, 3, null, empty = true)
             return Solid(op, 3, primitive.outer, primitive = primitive)
         }
-        val children = n.children.map(::compile)
+        // An unverified drawing might contribute no contour. Do not
+        // assume it can stand in for a required operand, even through
+        // a transform, an extrusion or a nested group.
+        val children = n.children.mapIndexed { i, child ->
+            compile(child, allowOpaqueDxf && op != "intersection" && !(op == "difference" && i == 0))
+        }
         val parts = children.filter { it.dim != 0 }
         val dim = parts.firstOrNull()?.dim ?: 0
         if (parts.any { it.dim != dim }) rejectVolume("mixed dimensions")
@@ -50,6 +56,7 @@ private class VolumeProof(
         val svg = parts.singleOrNull()?.svg
         return when (op) {
             "import" -> {
+                if (allowOpaqueDxf && drawings.accepts(n)) return Solid(op, 2, null)
                 val region = imports.read(n)
                 Solid(op, 2, region.bounds, svg = region)
             }

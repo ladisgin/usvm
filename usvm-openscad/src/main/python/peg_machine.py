@@ -1466,9 +1466,12 @@ class SourceMachine:
             return [[name, ["unsupported", "Computed argument with a special formal"]]
                     for name, _ in retained], extras
         effects = self.binding_effects(params)
-        # Same-scope definitions without special formals cannot introduce
-        # a new special default before argument evaluation.
-        guarded = caller is target and not specials and "$children" not in supplied
+        # A use library initializes its globals before the actuals. Without
+        # special globals or formals it adds no dynamic defaults, so the
+        # same sibling-read guards apply as for a local call. compile_source
+        # excludes special names from command-line overrides.
+        guarded = (not specials and "$children" not in supplied
+                   and not any(name.startswith("$") for name in library_globals))
         return self.binding_arguments(retained, other_bindings=effects, guarded=guarded), extras
 
     def closure_arguments(self, args):

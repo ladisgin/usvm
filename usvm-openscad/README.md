@@ -227,7 +227,11 @@ a computed group such as `m($a=$a+1, $b=2, $c=f())` can read the caller's
 `$a`. A read of `$b` inside `f` can depend on binding order. Such paths
 return `unsupported`. The check follows executed branches and nested calls.
 It conservatively includes shadowed reads. The existing two-argument rule
-for a single literal special value is unchanged.
+for a single literal special value is unchanged. An imported named module
+or function without special formals can use the same path check if its
+library declares no special globals and the call does not supply
+`$children`. For example, `cap(r, $fa=360/$fn)` can read the caller's
+`$fn` even when `cap` comes from a `use` library.
 
 The same path check applies to fragment variables on primitives without
 asset loading or mixed positional and named dimensions. A single computed
@@ -977,7 +981,9 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   evaluated path and says nothing about whether empty output was intended.
 * The proof pulls boxes back through translations, Euler rotations, diagonal
   scales, diagonal affine matrices and reflections with an explicit nonzero
-  normal. With a fixed zero scale factor only the forward enclosure is
+  normal. In 3D it also solves upper triangular affine transforms by back
+  substitution, including shears where Y depends on Z. Each diagonal
+  interval must exclude zero. With a fixed zero scale factor only the forward enclosure is
   available. A probe strictly separated from that enclosure is outside.
   The collapse itself certifies neither volume nor emptiness. Cones interpolate their
   two radii between the cap planes. Inscribed regions account for faceting.
@@ -996,6 +1002,16 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   outer bounds. A hull contains its operands. For a polyhedron made of two
   strictly convex horizontal faces, a box between the two planes and
   strictly inside both projected faces is inside the hull.
+* A nonpositive `offset(delta=...)` preserves the original outer
+  envelope. A positive miter can extend beyond that envelope by more
+  than the specified distance. In that case no general XY bound is used.
+* In the 2021.01 CGAL profile a structurally recognized embedded ASCII
+  DXF drawing (layer 0 lines, arcs and circles) can accompany a proof
+  about other geometry. Its planar shape is unknown. For an extrusion
+  the height can still exclude a probe above or below both caps.
+  The drawing cannot supply a witness or prove emptiness. Since a path
+  can be open, this rule is disabled under intersections and in the
+  first operand of a difference.
 * The 2021.01 CGAL profile supports planar imports and straight extrusions of an embedded SVG
   with one closed path, dimensions in millimetres and no viewBox. Use
   `import("part.svg", center=true)` or omit centering. The bounded XML reader

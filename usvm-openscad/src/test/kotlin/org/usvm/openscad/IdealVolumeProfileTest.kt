@@ -50,9 +50,21 @@ class IdealVolumeProfileTest {
         val expanded = bounds(shape("offset", "r" to RealInterval(-1.0, 3.0)), rect)
         assertTrue(expanded[0].lower <= -1.0 && expanded[0].upper >= 7.0)
         assertTrue(expanded[1].lower <= -4.0 && expanded[1].upper >= 3.0)
-        assertFailsWith<UnsupportedOperationException> { bounds(shape("offset", "delta" to 4), rect) }
         assertEquals(rect, bounds(shape("projection", "cut" to true), rect + RealInterval(1.0, 3.0)))
         assertNull(idealProfileEnvelope(shape("projection"), rect) {})
+    }
+
+    @Test
+    fun onlyAnInwardMiterHasAKnownPlanarEnvelope() {
+        assertEquals(rect, bounds(shape("offset", "delta" to RealInterval(-3.0, 0.0)), rect))
+        assertEquals(rect, bounds(shape("offset", "delta" to -1, "chamfer" to true), rect))
+        for (node in listOf(
+            shape("offset", "delta" to 4),
+            shape("offset", "delta" to RealInterval(-3.0, .01)),
+            shape("offset", "delta" to null),
+            shape("offset", "delta" to -1, "r" to 2),
+            shape("offset", "delta" to -1, "chamfer" to 1),
+        )) assertNull(idealProfileEnvelope(node, rect) {})
     }
 
     @Test

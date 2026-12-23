@@ -22,6 +22,30 @@ internal class VolumeMap(
     val inverse: ((VolumeAxes) -> VolumeAxes)?,
 )
 
+// The determinant is the product of the pivots. Each pivot must
+// stay away from zero throughout the input box.
+private fun upperTriangular(m: List<VolumeAxes>): VolumeMap {
+    if ((0..2).any { i -> m[i][i].lower <= 0 && m[i][i].upper >= 0 })
+        rejectVolume("possibly singular transform")
+    return VolumeMap({ p ->
+        List(3) { i ->
+            var value = m[i][i] * p[i] + m[i][3]
+            for (j in i + 1..2) value += m[i][j] * p[j]
+            value
+        }
+    }, { p ->
+        // Subtract each contribution in source coordinates. The Z
+        // translation and scale must be undone before solving for Y.
+        val q = p.toMutableList()
+        for (i in 2 downTo 0) {
+            var value = p[i] - m[i][3]
+            for (j in i + 1..2) value -= m[i][j] * q[j]
+            q[i] = value / m[i][i]
+        }
+        q
+    })
+}
+
 /** Enclose both a transformed bounding box and the preimage of a probe.
  * A forward image of an inner box generally is NOT an inner box. */
 internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap {
@@ -56,10 +80,13 @@ internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap {
                 if (row !is List<*> || row.size != 4) rejectVolume("expected four columns")
                 row.map(::number)
             }
-            if (m.size == 4 && m.last() != listOf(zero, zero, zero, one) ||
-                (0..2).any { i -> (0..2).any { j -> i != j && m[i][j] != zero } })
-                rejectVolume("expected diagonal affine transform")
-            diagonal(List(3) { m[it][it] }, List(3) { m[it][3] })
+            val affine = m.size == 3 || m.last() == listOf(zero, zero, zero, one)
+            if (affine && (0..2).all { i -> (0..2).all { j -> i == j || m[i][j] == zero } })
+                diagonal(List(3) { m[it][it] }, List(3) { m[it][3] })
+            else if (affine && dim == 3 && m[1][0] == zero && m[2][0] == zero && m[2][1] == zero)
+                upperTriangular(m)
+            else if (dim == 3) rejectVolume("expected upper triangular affine transform")
+            else rejectVolume("expected diagonal affine transform")
         }
         "rotate" -> {
             val args = geometryArguments(node.labels, node.values, listOf("a", "v"))
