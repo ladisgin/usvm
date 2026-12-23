@@ -358,10 +358,16 @@ internal class GeometryExecution(
         return Mesh(points, faces)
     }
 
-    private fun boundsTrees(shapes: List<Shape>, visit: () -> Int): List<BoundsNode> {
+    private fun boundsTrees(shapes: List<Shape>, skipUnaryUnions: Boolean = false, visit: () -> Int): List<BoundsNode> {
         fun tree(shape: Shape, depth: Int): BoundsNode {
             if (visit() > maxNodes || depth > 128) throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
-            val node = nodes[shape.handle]
+            var node = nodes[shape.handle]
+            // BOSL2 helper calls introduce long chains of identity groups. Count
+            // every occurrence, but only recurse at a real operation or branch.
+            while (skipUnaryUnions && node.operator == "union" && node.labels.isEmpty() && node.children.size == 1) {
+                if (visit() > maxNodes) throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
+                node = nodes[node.children.single().handle]
+            }
             return BoundsNode(node.operator, node.labels, node.values, node.children.map { tree(it, depth + 1) }, node.probeKey)
         }
         return shapes.map { tree(it, 1) }
@@ -389,7 +395,7 @@ internal class GeometryExecution(
     fun idealSpatial(value: Any?, contract: IdealSpatialContract): JsonObject {
         boxChecks++
         var visits = 0
-        val roots = boundsTrees(selectedRoots(value)) { ++visits }
+        val roots = boundsTrees(selectedRoots(value), contract.kind == "nonempty" || contract.kind == "empty") { ++visits }
         return idealSpatialObservation(roots, contract, maxNodes)
     }
 

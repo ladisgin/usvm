@@ -227,9 +227,9 @@ def make_parser():
                          help="scale outer radial boxes and their distance from the cutter by 0 < S <= 1")
     analyze.add_argument("--radial-wall-thickness", type=float, metavar="T",
                          help="keep outer radial boxes within half of T model units from the nominal cutter wall")
-    query.add_argument("--geometry", metavar="JSON|@FILE", help="check a property of the final rendered geometry")
+    query.add_argument("--geometry", metavar="JSON|@FILE", help="check a property of the model geometry")
     analyze.add_argument("--geometry-engine", choices=("symbolic", "hybrid", "native", "ideal-csg-z", "ideal-csg"),
-                         help="symbolic CSG (default), finite analytical checks with render fallback, native rendering, or ideal CSG coverage")
+                         help="symbolic CSG (default), finite analytical checks with render fallback, native rendering, or ideal CSG without rendering")
     analyze.add_argument("--trig-mode", choices=("point", "interval", "taylor"), default="point",
                          help="use finite choices, interval bounds or Taylor series bounds")
     analyze.add_argument("--taylor-terms", type=int,
@@ -557,13 +557,17 @@ def execute(args, *, series=None, specs=None):
     geometry = None
     ideal_z = args.geometry_engine == "ideal-csg-z"
     ideal_csg = args.geometry_engine == "ideal-csg"
+    finite_ideal = ideal_csg and not continuous
     if args.ideal_resolution is not None:
-        if not ideal_csg or not math.isfinite(args.ideal_resolution) or args.ideal_resolution <= 0:
-            raise InputError("--ideal-resolution requires ideal-csg and a positive finite input width")
+        if not ideal_csg or not continuous or not math.isfinite(args.ideal_resolution) or args.ideal_resolution <= 0:
+            raise InputError("--ideal-resolution requires continuous ideal-csg and a positive finite input width")
         report["idealResolution"] = args.ideal_resolution
     if args.batch_splits and not ideal_z:
         raise InputError("--batch-splits requires --geometry-engine ideal-csg-z")
-    if (ideal_z or ideal_csg) and (args.geometry is None or len(continuous) != 1 or any(len(v) != 1 for v in domains.values())):
+    if finite_ideal:
+        if args.geometry is None or any(len(v) != 1 for v in domains.values()):
+            raise InputError("Finite ideal-csg requires --geometry and one input configuration")
+    elif (ideal_z or ideal_csg) and (args.geometry is None or len(continuous) != 1 or any(len(v) != 1 for v in domains.values())):
         raise InputError(f"{args.geometry_engine} requires --geometry, one real input, and singleton finite inputs")
     hybrid = args.geometry_engine == "hybrid"
     if hybrid and (args.geometry is None or continuous):
@@ -586,7 +590,10 @@ def execute(args, *, series=None, specs=None):
         if continuous and geometry["kind"] in ("polyhedron_edges", "polyhedron_simple", "polyhedron_planar",
                                                "ascii_stl_nondegenerate", "csg_complexity"):
             raise InputError(f"{geometry['kind']} requires finite inputs")
-        if ideal_csg:
+        if finite_ideal:
+            if geometry["kind"] not in ("empty", "nonempty") or geometry["dimension"] != 3:
+                raise InputError("Finite ideal-csg requires a 3D empty or nonempty check")
+        elif ideal_csg:
             if args.trig_mode != "interval" or args.trig_check:
                 raise InputError("ideal-csg uses interval rotations and requires --trig-mode interval without --trig-check")
             if geometry["kind"] not in ("contains_box", "disjoint_box", "intersects_box", "empty", "nonempty", "genus") or geometry.get("dimension", 3) != 3:

@@ -57,7 +57,11 @@ internal fun idealSpatialObservation(
             else -> relation == probe.required
         }
     } else {
-        idealPrismIntersection(roots, maxNodes, result)?.let { it == (contract.kind == "nonempty") }
+        fun hasSolid(node: BoundsNode): Boolean =
+            node.operator in setOf("cube", "sphere", "cylinder") || node.children.any(::hasSolid)
+        val present = if (roots.any(::hasSolid)) idealVolume(roots, maxNodes, result)
+            else idealPrismIntersection(roots, maxNodes, result)
+        present?.let { it == (contract.kind == "nonempty") }
     }
     result.addProperty("semantics", "ideal_csg_without_native_meshing")
     result.addProperty("kind", contract.kind)

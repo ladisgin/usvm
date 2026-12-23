@@ -92,22 +92,32 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
     }
     if (ideal) {
         require(!(program.has("idealZContract") && program.has("idealCsgContract"))) { "Conflicting ideal contracts" }
-        require(!program.has("observation") && program["continuousInputs"]?.isJsonObject == true &&
-            program.getAsJsonObject("continuousInputs").size() == 1 &&
+        require(!program.has("observation") && !program.has("hybridGeometry") &&
             inputs.entrySet().all { (_, domain) -> domain.asJsonArray.size() == 1 }) {
-            "Ideal CSG requires one real input and singleton finite inputs"
+            "Ideal CSG requires a standalone contract and singleton finite inputs"
+        }
+        if (program.has("continuousInputs") || program.has("idealZContract")) {
+            require(program["continuousInputs"]?.isJsonObject == true &&
+                program.getAsJsonObject("continuousInputs").size() == 1) {
+                "Ideal CSG coverage requires one real input"
+            }
         }
         program["idealZContract"]?.let(::readIdealZContract)
         program["idealCsgContract"]?.let {
             require(!program.has("trigCheck") && (!program.has("trigMode") || program["trigMode"].asString == "interval")) {
                 "idealCsgContract requires interval rotations"
             }
-            readIdealCsgContract(it)
+            val contract = readIdealCsgContract(it)
+            require(program.has("continuousInputs") || contract.kind in setOf("empty", "nonempty")) {
+                "Finite ideal CSG requires a 3D empty or nonempty check"
+            }
         }
     }
     program["idealResolution"]?.let {
-        require(program.has("idealCsgContract") && it.isJsonPrimitive && it.asJsonPrimitive.isNumber &&
-            it.asDouble.isFinite() && it.asDouble > 0.0) { "idealResolution requires idealCsgContract and a positive width" }
+        require(program.has("idealCsgContract") && program.has("continuousInputs") &&
+            it.isJsonPrimitive && it.asJsonPrimitive.isNumber && it.asDouble.isFinite() && it.asDouble > 0.0) {
+            "idealResolution requires continuous idealCsgContract and a positive width"
+        }
     }
     program["batchSplits"]?.let {
         require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "batchSplits: expected a Boolean" }

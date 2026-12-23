@@ -876,7 +876,20 @@ check cannot certify the original solid.
 
 ### Checking ideal spatial geometry
 
-Use `--geometry-engine ideal-csg --trig-mode interval` with one real parameter,
+For a single finite configuration (including an unmodified model with no
+overrides), use `--geometry-engine ideal-csg` with a 3D `empty` or `nonempty`
+query. For example, save `difference(){cube(8); translate([6,0,0]) cube(10);}`
+as `stock.scad` and run
+
+```sh
+usvm-openscad analyze stock.scad --inputs '{}' --geometry-engine ideal-csg \
+  --geometry '{"kind":"nonempty","dimension":3}'
+```
+
+The finite result is in `analysis.idealCsg`. A failed assertion, unsupported
+tree or missing proof leaves the question open. No replay or mesh is requested.
+
+For coverage use `--geometry-engine ideal-csg --trig-mode interval` with one real parameter,
 singleton finite parameters and a model or module. This mode checks the CSG
 tree returned by the program before native meshing. The ordinary symbolic
 engine retains its checks for degenerate facets. Taylor mode and external
@@ -908,7 +921,24 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   cylinder with nonpositive height is empty. If its height can vanish or
   become very small, strict Z separation from its entire possible extent
   still excludes it. This gives no assurance about native mesh validity.
-* `{"kind":"empty","dimension":3}` and `nonempty` check the intersection of
+* For solids built from cubes, spheres and cylinders, `nonempty` can be
+  established by a `witnessBox` with strict positive width on each axis.
+  The same box refutes `empty`. The search tries cells between envelope
+  faces on small trees and locations derived from positive primitive
+  occurrences. It checks the entire box against the returned tree with
+  outward interval arithmetic, including every necessary exclusion in
+  a difference. One box must work for all inputs of the current interval.
+  A search miss never establishes emptiness.
+* The proof pulls boxes back through translations, Euler rotations, diagonal
+  scales and diagonal affine matrices. It uses conservative inscribed
+  and circumscribed regions for faceted solids. A hull contains its
+  operands. Its enclosing box can prove separation. Profile sweeps,
+  projections, round offsets and polyhedra can supply outer bounds only.
+  A Minkowski sum remains opaque. A nested difference can still exclude
+  it where another cut provably removes the entire probe. The proof assumes
+  well-defined ideal sets and does not validate meshes or native diagnostics.
+  Tree visits, profile vertices and probe work are bounded by `--max-nodes`.
+* `{"kind":"empty","dimension":3}` and `nonempty` also check the intersection of
   two unions of straight polygonal prisms. Each prism has the form
   `translate([x,y,z]) rotate(a) linear_extrude(height=h) polygon(points)`.
   Either transform can be omitted. Translation, scalar Z rotation in degrees
@@ -925,7 +955,7 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   first penetrating pair's zero-based indices in union order. One proven
   penetration suffices to refute emptiness, even if other pairs are undecided.
 
-The status applies to the entire binary64 domain. Inspect
+On a continuous input the status applies to the entire binary64 domain. Inspect
 `analysis.idealCoverage.leaves[].idealCsg` for the relation on each proved
 region. Complete results are `ideal_satisfied` (exit 0), `ideal_violated`
 or `ideal_mixed` (exit 1). No native mesh or witness replay is used.

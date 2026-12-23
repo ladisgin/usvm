@@ -328,6 +328,7 @@ private class Executor(
     } else null
     private val idealContract = program["idealZContract"]?.let(::readIdealZContract)
     private val spatialContract = program["idealCsgContract"]?.let(::readIdealCsgContract)
+    private val finiteIdeal = spatialContract != null && !program.has("continuousInputs")
     private var idealObservation: JsonObject? = null
     private var candidate: Outcome? = null
     private var needsGeometryReplay = false
@@ -342,7 +343,8 @@ private class Executor(
         diagrams = DecisionDiagrams(axes.map { it.choices.size() }, maxNodes, axisOrder)
         explore()
     } catch (e: IntervalRefinement) {
-        report(Outcome("refine", e.message ?: "Undecided interval condition", refinementSource, null)).apply {
+        val status = if (finiteIdeal) "inconclusive" else "refine"
+        report(Outcome(status, e.message ?: "Undecided interval condition", refinementSource, null)).apply {
             e.split?.let { hint ->
                 add("intervalSplit", JsonObject().apply {
                     addProperty("input", hint.input)
@@ -461,6 +463,7 @@ private class Executor(
             Outcome("budget_exhausted", "Instruction budget exceeded", selector.peek().source, null)
         } else incomplete ?: Outcome("no_violation", if (program.has("excludedInputs"))
             "All remaining input models satisfy the goal" else "All input models satisfy the goal", null, null)
+        if (finiteIdeal) return finiteIdealReport(outcome)
         if (idealObservation != null && outcome.status == "no_violation") {
             val property = if (spatialContract != null) "geometry" else "height"
             return report(Outcome("ideal_observed", "Evaluated ideal CSG $property on the entire box", null, null)).apply {
@@ -486,6 +489,23 @@ private class Executor(
             return report(Outcome("observed", message, null, null)).apply { add(field, observedGeometry) }
         }
         return report(outcome)
+    }
+
+    // The IR validator permits exactly one configuration. A failed assertion
+    // interrupts CSG construction and must not trigger a native witness replay.
+    private fun finiteIdealReport(outcome: Outcome): JsonObject {
+        if (outcome.status == "budget_exhausted") return report(outcome)
+        if (outcome.status != "no_violation") return report(outcome.copy(status = "inconclusive"))
+        val observation = idealObservation
+            ?: return report(Outcome("inconclusive", "Missing ideal CSG observation", null, null))
+        val status = when (observation["relation"].asString) {
+            "satisfied" -> "ideal_satisfied"
+            "violated" -> "ideal_violated"
+            else -> "inconclusive"
+        }
+        return report(Outcome(status, "Evaluated ideal CSG on one input configuration", null, null)).apply {
+            add("idealCsg", observation)
+        }
     }
 
     override fun step(state: MachineState): StepResult<MachineState> {
@@ -526,7 +546,7 @@ private class Executor(
         val totalModels = axes.fold(BigInteger.ONE) { n, axis -> n * axis.choices.size().toBigInteger() }
         coverage?.let {
             // A counterexample stops the traversal even if some other paths have completed.
-            val complete = (outcome.status == "no_violation" || outcome.status == "observed") &&
+            val complete = outcome.status in setOf("no_violation", "observed", "ideal_satisfied", "ideal_violated") &&
                 program.getAsJsonArray("excludedInputs").let { it == null || it.isEmpty }
             add("assertionCoverage", it.report(diagrams, totalModels, complete))
         }

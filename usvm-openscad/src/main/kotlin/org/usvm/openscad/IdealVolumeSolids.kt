@@ -1,0 +1,152 @@
+package org.usvm.openscad
+
+import org.usvm.approximation.RealInterval
+
+internal typealias VolumeAxes = List<RealInterval>
+
+internal fun rejectVolume(detail: String): Nothing = unsupportedGeometry("Ideal volume: $detail")
+
+private fun number(value: Any?): RealInterval {
+    val span = intervalBoundsOrNull(value) ?: (value as? Number)?.toDouble()?.takeIf { it.isFinite() }
+        ?.let { RealInterval(it, it) } ?: rejectVolume("expected a finite number")
+    if (span.lower < -4096 || span.upper > 4096) rejectVolume("coordinate out of range")
+    return span
+}
+
+private val zero = RealInterval(0.0, 0.0)
+private val one = RealInterval(1.0, 1.0)
+private val half = RealInterval(.5, .5)
+
+internal class VolumeMap(
+    val forward: (VolumeAxes) -> VolumeAxes,
+    val inverse: (VolumeAxes) -> VolumeAxes,
+)
+
+/** Enclose both a transformed bounding box and the preimage of a probe.
+ * A forward image of an inner box generally is NOT an inner box. */
+internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap {
+    fun vector(v: Any?, z: RealInterval): VolumeAxes {
+        if (v !is List<*> || v.size !in 2..3) rejectVolume("expected a vector")
+        return if (v.size == 2) v.map(::number) + z else v.map(::number)
+    }
+    fun diagonal(scale: VolumeAxes, shift: VolumeAxes): VolumeMap {
+        if (scale.take(dim).any { it.lower <= 0 && it.upper >= 0 }) rejectVolume("possibly singular transform")
+        return VolumeMap(
+            { p -> List(dim) { p[it] * scale[it] + shift[it] } },
+            { p -> List(dim) { (p[it] - shift[it]) / scale[it] } },
+        )
+    }
+    fun arg(key: String) = geometryArguments(node.labels, node.values, listOf(key))[key]
+    return when (node.operator) {
+        "translate" -> diagonal(List(3) { one }, vector(arg("v"), zero))
+        "scale" -> {
+            val v = arg("v")
+            diagonal(if (v is List<*>) vector(v, one) else List(3) { number(v) }, List(3) { zero })
+        }
+        "multmatrix" -> {
+            val rows = arg("m") as? List<*> ?: rejectVolume("expected matrix")
+            if (rows.size !in 3..4) rejectVolume("expected affine matrix")
+            val m = rows.map { row ->
+                if (row !is List<*> || row.size != 4) rejectVolume("expected four columns")
+                row.map(::number)
+            }
+            if (m.size == 4 && m.last() != listOf(zero, zero, zero, one) ||
+                (0..2).any { i -> (0..2).any { j -> i != j && m[i][j] != zero } })
+                rejectVolume("expected diagonal affine transform")
+            diagonal(List(3) { m[it][it] }, List(3) { m[it][3] })
+        }
+        "rotate" -> {
+            val args = geometryArguments(node.labels, node.values, listOf("a", "v"))
+            if (args["v"] != null) rejectVolume("expected Euler rotation")
+            val a = args["a"]
+            val angles = if (a is List<*>) vector(a, zero) else listOf(zero, zero, number(a))
+            if (dim == 2 && angles.take(2).any { it != zero }) rejectVolume("expected planar rotation")
+            fun padded(p: VolumeAxes) = if (dim == 2) p + zero else p
+            VolumeMap({ p ->
+                val q = padded(p).toMutableList()
+                for (i in angles.indices) {
+                    val j = (i + 1) % 3
+                    val k = (i + 2) % 3
+                    val x = q[j]
+                    val y = q[k]
+                    val c = angles[i].cosDegrees()
+                    val s = angles[i].sinDegrees()
+                    q[j] = x * c - y * s
+                    q[k] = x * s + y * c
+                }
+                q.take(dim)
+            }, { p -> inverseEuler(padded(p), angles).take(dim) })
+        }
+        else -> rejectVolume("unsupported transform")
+    }
+}
+
+internal class VolumePrimitive(
+    val outer: VolumeAxes,
+    val classify: (VolumeAxes) -> BoxRelation,
+)
+
+internal fun volumePrimitive(node: BoundsNode): VolumePrimitive {
+    if (node.children.isNotEmpty()) rejectVolume("unexpected primitive children")
+    fun args(vararg names: String, extra: Set<String> = emptySet()) =
+        geometryArguments(node.labels, node.values, names.toList(), extra)
+    fun span(size: RealInterval, centered: Boolean): Pair<RealInterval, RealInterval> {
+        if (size.lower <= 0) rejectVolume("possibly nonpositive dimension")
+        return if (centered) -(size * half) to size * half else zero to size
+    }
+    fun Map<String, Any?>.centered() = getOrDefault("center", false) as? Boolean
+        ?: rejectVolume("expected Boolean center")
+    if (node.operator == "cube") {
+        val a = args("size", "center")
+        val size = a.getOrDefault("size", 1)
+        val axes = if (size is List<*>) size else List(3) { size }
+        if (axes.size != 3) rejectVolume("expected three dimensions")
+        val spans = axes.map { span(number(it), a.centered()) }
+        return VolumePrimitive(spans.map { RealInterval(it.first.lower, it.second.upper) }) { p ->
+            intersectRelations(spans.mapIndexed { i, (lo, hi) -> slab(p[i], lo, hi, 0.0) })
+        }
+    }
+
+    val sphere = node.operator == "sphere"
+    val fragments = setOf("\$fn", "\$fa", "\$fs")
+    val a = if (sphere) args("r", extra = fragments + "d")
+        else args("h", "r1", "r2", "center", extra = fragments + setOf("r", "d", "d1", "d2"))
+    // Library wrappers pass undef for unused radius alternatives.
+    val radii = a.filterValues { it != null }.keys.intersect(setOf("r", "d", "r1", "r2", "d1", "d2"))
+    val ends = when (radii) {
+        emptySet<String>() -> if (a.keys.any { it in setOf("r", "d", "r1", "r2", "d1", "d2") })
+            rejectVolume("undefined radii") else listOf(one)
+        setOf("r"), setOf("d"), setOf("r1", "r2"), setOf("d1", "d2") ->
+            radii.map { if (it.startsWith("d")) number(a[it]) * half else number(a[it]) }
+        else -> rejectVolume("ambiguous or incomplete radii")
+    }
+    val minRadius = ends.minOf { it.lower }
+    val maxRadius = ends.maxOf { it.upper }
+    if (minRadius <= 0) rejectVolume("possibly nonpositive radius")
+    for (key in fragments) if (key in a) {
+        val setting = (a[key] as? Number)?.toDouble() ?: rejectVolume("variable fragment count")
+        if (!setting.isFinite() || setting < 0 || setting > 1e6) rejectVolume("invalid fragment settings")
+    }
+    val fn = (a["\$fn"] as? Number)?.toDouble() ?: 0.0
+    // An n-gon encloses the disk r*cos(pi/n). Automatic resolution uses
+    // at least 5 sides above the tiny-radius cutoff. On a sphere the two
+    // rings nearest the equator already enclose a conservative central ball.
+    val factor = when {
+        sphere -> 0.25
+        minRadius >= 0.001 && (fn == 0.0 || fn >= 5.0) -> 0.8
+        else -> 0.5
+    }
+    val inner = number(minRadius) * number(factor)
+    val outer = number(maxRadius)
+    val radial = RealInterval(-maxRadius, maxRadius)
+    val z = if (sphere) null else span(number(a.getOrDefault("h", 1)), a.centered())
+    return VolumePrimitive(listOf(radial, radial, z?.let { RealInterval(it.first.lower, it.second.upper) } ?: radial)) { p ->
+        val axial = if (z == null) BoxRelation.INSIDE else slab(p[2], z.first, z.second, 0.0)
+        val squared = p.take(if (sphere) 3 else 2).fold(zero) { total, x -> total + x * x }
+        when {
+            axial == BoxRelation.OUTSIDE || squared.lower > (outer * outer).upper -> BoxRelation.OUTSIDE
+            axial == BoxRelation.INSIDE && squared.upper < (inner * inner).lower -> BoxRelation.INSIDE
+            else -> BoxRelation.UNKNOWN
+        }
+    }
+}
