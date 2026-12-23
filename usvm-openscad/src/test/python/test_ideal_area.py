@@ -1,5 +1,6 @@
 """Planar area, cuts and partial coverage through the installed ideal CSG CLI."""
 import json
+from math import inf, nextafter
 import os
 from pathlib import Path
 import subprocess
@@ -8,17 +9,18 @@ import unittest
 
 
 YES, NO, UNKNOWN, ERROR = (0, "ideal_satisfied"), (1, "ideal_violated"), (3, "inconclusive"), (2, "error")
+MIXED, EXHAUSTED = (1, "ideal_mixed"), (3, "budget_exhausted")
 AREA = dict(kind="nonempty", dimension=2)
 PROBE = dict(kind="contains_box", min=[1, -.5], max=[2, .5])
 EDGE = "difference(){circle(r=6,$fn=16); translate([t,-5]) square([6,10]);}"
 
 
-class IdealAreaTest(unittest.TestCase):
-    def check(self, body, query, expected, *, domain=None, engine="ideal-csg"):
+class AreaCli(unittest.TestCase):
+    def check(self, body, query, expected, *, domain=None, engine="ideal-csg", budget=127):
         inputs = {} if domain is None else {"t": {"real": domain}}
         flags = []
         if domain is not None:
-            flags += ["--trig-mode", "interval", "--interval-max-boxes", "127"]
+            flags += ["--trig-mode", "interval", "--interval-max-boxes", str(budget)]
             if engine == "ideal-csg":
                 flags += ["--ideal-resolution", "0.01"]
         elif engine == "ideal-csg":
@@ -40,22 +42,36 @@ class IdealAreaTest(unittest.TestCase):
         self.assertEqual(0, analysis["metrics"]["geometryEvaluations"])
         if domain is not None:
             self.assertEqual(0, analysis["metrics"]["pointsChecked"])
+            self.assertEqual(0, analysis["metrics"]["geometryPointDecisions"])
             cover = analysis["idealCoverage"]
-            self.assertEqual(expected != UNKNOWN, cover["complete"])
+            self.assertEqual(expected in (YES, NO, MIXED), cover["complete"])
             self.assertEqual(cover["complete"], not cover["unresolved"])
             observations = [leaf["idealCsg"] for leaf in cover["leaves"]]
         else:
             observations = [analysis["idealCsg"]] if "idealCsg" in analysis else []
-        if expected in (YES, NO):
+        if expected in (YES, NO, MIXED):
             self.assertTrue(observations)
         for obs in observations:
-            self.assertEqual(2, obs["dimension"])
+            self.assertEqual(len(query["min"]) if "min" in query else query["dimension"], obs.get("dimension", 3))
             self.assertEqual(query["kind"], obs["kind"])
             self.assertEqual("ideal_csg_without_native_meshing", obs["semantics"])
             if expected in (YES, NO):
                 self.assertEqual("satisfied" if expected == YES else "violated", obs["relation"])
         return analysis
 
+    def check_partition(self, body, query, spans, expected):
+        domain = [spans[0][0], spans[-1][1]]
+        budget = 1 + len(spans)
+        result = self.check(body, query, MIXED, domain=domain, budget=budget)
+        metrics = result["metrics"]
+        self.assertEqual((budget, budget), (metrics["boxesChecked"], metrics["geometryBoxChecks"]))
+        leaves = result["idealCoverage"]["leaves"]
+        self.assertEqual(spans, [leaf["inputs"]["t"] for leaf in leaves])
+        self.assertEqual([status[1] for status in expected],
+                         ["ideal_" + leaf["idealCsg"]["relation"] for leaf in leaves])
+
+
+class IdealAreaTest(AreaCli):
     def test_area_witness_after_axis_reversal_on_fixed_and_real_inputs(self):
         body = "scale([1,-1,1]) translate([1,2]) square([t,4]);"
         for domain in (None, [4, 6]):
@@ -92,8 +108,14 @@ class IdealAreaTest(unittest.TestCase):
             with self.subTest(body=body):
                 result = self.check(body, AREA, UNKNOWN)
                 self.assertNotIn("witnessBox", result.get("idealCsg", {}))
-        # At t=1 the only possible intersection is on the edge of the probe.
-        self.check(EDGE, dict(PROBE, kind="intersects_box"), UNKNOWN, domain=[1, 1])
+
+    def test_touching_the_probe_is_not_a_positive_area_intersection(self):
+        # At t=1 the cut covers the open probe. At t=2 it misses the open probe.
+        for kind, at_one, at_two in (("contains_box", NO, YES), ("intersects_box", NO, YES),
+                                     ("disjoint_box", YES, NO)):
+            with self.subTest(kind=kind):
+                self.check(EDGE, dict(PROBE, kind=kind), at_one, domain=[1, 1])
+                self.check(EDGE, dict(PROBE, kind=kind), at_two, domain=[2, 2])
 
     def test_an_interior_strip_and_a_clear_strip_on_the_same_interval(self):
         for kind, expected in (("contains_box", NO), ("intersects_box", YES), ("disjoint_box", NO)):
@@ -101,18 +123,14 @@ class IdealAreaTest(unittest.TestCase):
                 result = self.check(EDGE, dict(PROBE, kind=kind), expected, domain=[1.3, 1.7])
                 self.assertEqual(1, result["metrics"]["boxesChecked"])
 
-    def test_moving_boundary_retains_the_undecided_contact(self):
-        for kind, threshold in (("contains_box", 2), ("intersects_box", 1), ("disjoint_box", 1)):
+    def test_moving_cut_distinguishes_both_contacts_and_their_neighbours(self):
+        spans = [[0, nextafter(1., -inf)], [1, 1], [nextafter(1., inf), nextafter(2., -inf)],
+                 [2, 2], [nextafter(2., inf), 3]]
+        for kind, expected in (("contains_box", (NO, NO, NO, YES, YES)),
+                               ("intersects_box", (NO, NO, YES, YES, YES)),
+                               ("disjoint_box", (YES, YES, NO, NO, NO))):
             with self.subTest(kind=kind):
-                result = self.check(EDGE, dict(PROBE, kind=kind), UNKNOWN, domain=[0, 3])
-                cover = result["idealCoverage"]
-                self.assertTrue(any(a <= threshold <= b for a, b in (u["t"] for u in cover["unresolved"])))
-                self.assertEqual({"satisfied", "violated"}, {l["idealCsg"]["relation"] for l in cover["leaves"]})
-                for leaf in cover["leaves"]:
-                    lo, hi = leaf["inputs"]["t"]
-                    self.assertTrue(hi < threshold or lo > threshold)
-                    satisfied = hi < threshold if kind == "disjoint_box" else lo > threshold
-                    self.assertEqual("satisfied" if satisfied else "violated", leaf["idealCsg"]["relation"])
+                self.check_partition(EDGE, dict(PROBE, kind=kind), spans, expected)
 
     def test_dimension_mismatch_and_invalid_boxes(self):
         self.check("cube(2);", AREA, UNKNOWN)

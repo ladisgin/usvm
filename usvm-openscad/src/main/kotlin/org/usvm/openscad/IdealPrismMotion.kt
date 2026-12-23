@@ -4,6 +4,7 @@ import org.usvm.approximation.RealInterval
 import java.math.BigDecimal
 
 private typealias Term = Pair<RoundedMotion, BigDecimal>
+private val halfWidth = BigDecimal("0.5")
 
 // An axis is ([lo, hi] + sum(weight * rounded translation)) / denominator.
 // Keep the denominator positive and clear it in the edge determinant. Even
@@ -53,6 +54,7 @@ internal class IdealPrismFrame private constructor(
             val j = (i + 1) % 3
             val k = (i + 2) % 3
             repeat(Math.floorMod((a.lower / 90.0).toInt(), 4)) {
+                if (j !in local.indices || k !in local.indices) return null
                 val x = local[j]
                 local[j] = local[k]
                 local[k] = x.reversed()
@@ -78,6 +80,38 @@ internal class IdealPrismFrame private constructor(
         }
         add(x, a * y.denominator)
         add(y, b * x.denominator)
+        return sign(lo, hi, terms, open = false)
+    }
+
+    // Compare the entire local coordinate with one face of a square.
+    // Centering is an exact CSG operation on the already rounded size.
+    fun rectangle(
+        sizes: List<Pair<RealInterval, RoundedMotion?>>, centered: Boolean, open: Boolean,
+    ): BoxRelation {
+        if (axes.size != 2 || sizes.size != 2 || open && axes.any { it.lo >= it.hi }) return BoxRelation.UNKNOWN
+        var result = BoxRelation.INSIDE
+        for ((i, axis) in axes.withIndex()) {
+            val (size, motion) = sizes[i]
+            fun side(factor: BigDecimal): Int {
+                if (factor.signum() == 0) return sign(axis.lo, axis.hi, axis.terms, open)
+                val weight = axis.denominator * factor
+                if (size.lower != size.upper && motion != null)
+                    return sign(axis.lo, axis.hi, axis.terms + (motion to weight), open)
+                val a = BigDecimal(size.lower) * weight
+                val b = BigDecimal(size.upper) * weight
+                return sign(axis.lo + minOf(a, b), axis.hi + maxOf(a, b), axis.terms, open)
+            }
+            val lower = side(if (centered) halfWidth else BigDecimal.ZERO)
+            val upper = side(if (centered) -halfWidth else -BigDecimal.ONE)
+            if (lower < 0 || upper > 0) return BoxRelation.OUTSIDE
+            if (lower == 0 || upper == 0) result = BoxRelation.UNKNOWN
+        }
+        return result
+    }
+
+    private fun sign(low: BigDecimal, high: BigDecimal, terms: List<Term>, open: Boolean): Int {
+        var lo = low
+        var hi = high
         if (terms.isNotEmpty()) {
             // combine verifies monotonicity of a shared rounded prefix.
             // Distinct motions cannot be cancelled from affine bounds alone.
@@ -88,13 +122,13 @@ internal class IdealPrismFrame private constructor(
             val minimum = lo + minOf(first, last)
             val maximum = hi + maxOf(first, last)
             if (minimum.signum() <= 0 && maximum.signum() >= 0)
-                hints?.propose { motionHint(input, at, listOf(-lo, -hi)) }
+                hints?.propose { motionHint(input, at, listOf(-low, -high)) }
             lo = minimum
             hi = maximum
         }
         return when {
-            lo.signum() > 0 -> 1
-            hi.signum() < 0 -> -1
+            lo.signum() > 0 || open && lo.signum() == 0 -> 1
+            hi.signum() < 0 || open && hi.signum() == 0 -> -1
             else -> 0
         }
     }

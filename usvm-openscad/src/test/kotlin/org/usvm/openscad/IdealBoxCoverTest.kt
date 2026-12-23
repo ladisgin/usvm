@@ -78,13 +78,18 @@ class IdealBoxCoverTest {
     }
 
     @Test
-    fun noTerminalContactRuleForSectionsOrDegenerateProbes() {
+    fun terminalContactIsForAreaAndVolumeButNeverProfilesOrDegenerateProbes() {
         val face = probe(1.0, 1.0)
         assertNull(check(cube(), face))
         assertNull(check(cube(), face, partial = true))
         val square = cube().copy(operator = "square")
         val area = IntervalGeometryCheck.Probe(GeometryBox(listOf(yz, RealInterval(.5, 1.0))), BoxRelation.INSIDE)
-        assertNull(idealBoxCoverProbe(listOf(square), area, 1024))
+        assertEquals(true, idealBoxCoverProbe(listOf(square), area, 1024))
+        val line = GeometryBox(listOf(yz, RealInterval(1.0, 1.0)))
+        assertNull(idealBoxCoverProbe(listOf(square), area.copy(box = line), 1024))
+        val profile = IdealProfileCovers().union(listOf(square, move(1, square)))
+        assertEquals(false, profile(area.box.axes))
+        assertEquals(true, profile(listOf(RealInterval(.75, 1.25), yz)))
         assertNull(check(cube(), probe(.25, 1.0), budget = 3))
     }
 

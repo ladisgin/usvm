@@ -162,6 +162,7 @@ internal class VolumePrimitive(
     val movingCap: ((VolumeAxes, IdealCapProbe, Boolean) -> BoxRelation)? = null,
     val contact: IdealProbeContact? = null,
     val prism: IdealPrismMotion? = null,
+    val rectangle: ((IdealPrismFrame, Boolean) -> BoxRelation)? = null,
     val classify: (VolumeAxes) -> BoxRelation,
 )
 

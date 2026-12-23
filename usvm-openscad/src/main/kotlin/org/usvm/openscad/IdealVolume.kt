@@ -48,6 +48,7 @@ private class VolumeProof(
     private var mayRefineCap = false
     private var hasPrismCap = false
     private var hasPolygonPrism = false
+    private var hasRectangle = false
     private var refineCap = false
     private val capHints = IdealCapHints()
     private var hasHull = false
@@ -234,6 +235,7 @@ private class VolumeProof(
                 val outer = idealProfileEnvelope(n, box, ::charge)
                 val primitive = if (dimension == 2 && size == 2 && outer != null)
                     idealAreaPrimitive(n, outer, ::charge) else null
+                if (primitive?.rectangle != null) hasRectangle = true
                 Solid(op, size, outer, primitive = primitive)
             }
             else -> rejectVolume("unsupported operator $op")
@@ -259,7 +261,10 @@ private class VolumeProof(
             if (moving != null && z != null) mayRefineZ = true
             val movingCap = s.primitive?.movingCap
             val prism = s.primitive?.prism
+            val rectangle = s.primitive?.rectangle
             val relation = when {
+                rectangle != null && frame != null -> rectangle(frame, openInterior)
+                    .takeUnless { it == BoxRelation.UNKNOWN } ?: classify(p)
                 prism != null && frame != null -> prism.classify(frame, p[2])
                 refineZ && moving != null && z != null -> moving(p, z)
                 movingCap != null && cap != null && cap.motion == null -> movingCap(p, cap, openInterior)
@@ -505,13 +510,16 @@ private class VolumeProof(
             refineShared = true
             retry(root, query)?.let { return it }
         }
-        if (dimension == 3 && remaining > 0 && query.box.axes.all { it.lower < it.upper }) {
-            optionalProof { contact(root, query) }?.let { return it }
-            if (remaining > 0 && (hasPrismCap || hasHull || mayRefineZ && hasMovingShift)) {
-                optionalProof { interior(root, query) }?.let { return it }
+        if (remaining > 0 && query.box.axes.all { it.lower < it.upper }) {
+            if (dimension == 3) {
+                optionalProof { contact(root, query) }?.let { return it }
+                if (remaining > 0 && (hasPrismCap || hasHull || mayRefineZ && hasMovingShift)) {
+                    optionalProof { interior(root, query) }?.let { return it }
+                }
             }
-            if (remaining > 0 && hasPolygonPrism) {
-                optionalProof { prismMotion(root, query) }?.let { return it }
+            val project = if (dimension == 2) hasRectangle else hasPolygonPrism
+            if (remaining > 0 && project) {
+                optionalProof { projectedProbe(root, query) }?.let { return it }
             }
         }
         capHints.split?.let(onSplit)
@@ -519,13 +527,15 @@ private class VolumeProof(
     }
 
     // The strict test at a corner certifies an open neighbourhood and
-    // therefore a positive-volume subset, even if no binary64 strip fits.
-    // Always check the complete CSG. Only the full probe suggests splits.
-    private fun prismMotion(root: Solid, query: IntervalGeometryCheck.Probe): Boolean? {
+    // therefore positive area or volume, even if no binary64 strip fits.
+    // Only the full planar probe may ignore its boundary. Corner tests
+    // require strict signs throughout the CSG and never suggest splits.
+    private fun projectedProbe(root: Solid, query: IntervalGeometryCheck.Probe): Boolean? {
         val p = query.box.axes
         val frame = IdealPrismFrame.original(p, capHints)
-        if (proves(root, p, true, frame = frame)) return query.required == BoxRelation.INSIDE
-        if (proves(root, p, false, frame = frame)) return query.required == BoxRelation.OUTSIDE
+        val planar = dimension == 2
+        if (proves(root, p, true, openInterior = planar, frame = frame)) return query.required == BoxRelation.INSIDE
+        if (proves(root, p, false, openInterior = planar, frame = frame)) return query.required == BoxRelation.OUTSIDE
         val needMaterial = query.partialOverlap || query.required == BoxRelation.OUTSIDE
         val ends = p.map { listOf(RealInterval(it.lower, it.lower), RealInterval(it.upper, it.upper)) }
         for (corner in axisBoxes(ends)) {

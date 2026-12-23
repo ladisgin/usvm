@@ -8,7 +8,6 @@ import java.math.BigDecimal
 private val half = BigDecimal("0.5")
 private data class BoxSpan(val lo: BigDecimal, val hi: BigDecimal) {
     fun clip(b: BoxSpan) = BoxSpan(maxOf(lo, b.lo), minOf(hi, b.hi))
-    fun separated(b: BoxSpan) = hi < b.lo || lo > b.hi
 }
 
 private typealias Cell = List<BoxSpan>
@@ -208,13 +207,11 @@ private class BoxProof(private val dim: Int, maxNodes: Int) {
         val cover = group(roots)
         charge(dim)
         val box = query.box.axes.map { BoxSpan(BigDecimal(it.lower), BigDecimal(it.upper)) }
-        // Only the original positive-volume query ignores its boundary.
-        // Profiles and neighbourhood tests still need a strict margin.
-        val volume = dim == 3
-        if (volume && !box.solid()) return null
+        // Only the original positive-area or positive-volume query ignores
+        // its boundary. A profile inside an extrusion uses profile() above.
+        if (!box.solid()) return null
         if (!query.partialOverlap && query.required == BoxRelation.INSIDE) {
-            val covered = if (volume) subtract(listOf(box), cover.inner).isEmpty() else coversInterior(box, cover.inner)
-            if (covered) return true
+            if (subtract(listOf(box), cover.inner).isEmpty()) return true
             // Only a positive-size remainder outside even the outer union
             // refutes containment. Failure of the inner proof is insufficient.
             return if (subtract(listOf(box), cover.outer).isNotEmpty()) false else null
@@ -225,8 +222,7 @@ private class BoxProof(private val dim: Int, maxNodes: Int) {
         }
         for (part in cover.outer) {
             charge(dim)
-            val possible = if (volume) box.clip(part).solid() else box.indices.none { box[it].separated(part[it]) }
-            if (possible) return null
+            if (box.clip(part).solid()) return null
         }
         return !query.partialOverlap
     }

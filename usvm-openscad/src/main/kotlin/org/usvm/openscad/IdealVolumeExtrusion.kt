@@ -120,7 +120,20 @@ private fun base(n: BoundsNode, charge: () -> Unit, outer: VolumeAxes? = null): 
  * inscribed disk test says nothing about the exterior of the profile. */
 internal fun idealAreaPrimitive(n: BoundsNode, outer: VolumeAxes, charge: () -> Unit): VolumePrimitive? {
     val profile = base(n, charge, outer) ?: return null
-    return VolumePrimitive(outer) { p ->
+    // Only an original planar query may use the open rectangle. The
+    // profile of a sweep still uses the strict predicate in base().
+    val rectangle: ((IdealPrismFrame, Boolean) -> BoxRelation)? = if (n.operator == "square") {
+        val args = geometryArguments(n.labels, n.values, listOf("size", "center"))
+        val size = args.getOrDefault("size", 1)
+        val axes = if (size is List<*>) size else listOf(size, size)
+        val sizes = axes.map { (numeric(it) ?: return null) to (it as? AffineValue)?.motion }
+        val centered = args["center"] == true
+        { frame, open ->
+            charge()
+            frame.rectangle(sizes, centered, open)
+        }
+    } else null
+    return VolumePrimitive(outer, rectangle = rectangle) { p ->
         when {
             separated(outer, p) -> BoxRelation.OUTSIDE
             profile.contains(p) -> BoxRelation.INSIDE

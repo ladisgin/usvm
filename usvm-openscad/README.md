@@ -928,6 +928,16 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   four corner rectangles and up to five further rectangles near the
   midpoints of one or both axes can establish partial overlap. Contact alone
   never proves positive area. A dimension mismatch is inconclusive.
+* For a positive-area probe the final planar pass can compare a moving
+  rectangle's sides with the open interior of the probe. It follows
+  translations, nonzero fixed axis scales, quarter turns and reflections
+  with a normal along one axis. A shared sequence of rounded scalar
+  operations can preserve the correlation between position and size.
+  The search can isolate entire input ranges where either edge coincides
+  with a probe boundary. Each range still needs a proof through the
+  Boolean tree. A strict result at a corner proves a neighbourhood
+  of positive area even if no binary64 coordinate fits in the sliver.
+  Profile checks inside an extrusion keep their strict planar margins.
 * `{"kind":"genus","value":2}` checks a straight, positive-height
   `linear_extrude` of a rectangular plate with rectangular or circular
   cuts. For example, move a centered square cut of side 2 at [x,5] across
@@ -946,13 +956,13 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   A gap one binary64 step wide can refute containment. For example,
   `cube(1); translate([1,0,0]) cube(1);` contains the box from
   `[0.75,0.25,0.25]` to `[1.25,0.75,0.75]`. Moving the second cube to
-  `[1.0000000000000002,0,0]` leaves a gap. For a positive-volume 3D
-  probe the inner cover can fill the entire open interior up to its
-  boundary. Contact with the outer cover alone has zero volume. A
-  moving dimension under fixed translations can suggest cuts at both
+  `[1.0000000000000002,0,0]` leaves a gap. For positive-area and positive-volume
+  probes the inner cover can fill the entire open interior up to its
+  boundary. Contact with the outer cover alone has zero area or volume.
+  A moving dimension under fixed translations can suggest cuts at both
   probe faces. Every resulting interval must pass the full tree check.
-  Planar queries and profile checks still require a neighbourhood of
-  the closed probe. This proof assumes regularized Boolean operations
+  Profile checks still require a neighbourhood of the closed probe.
+  This proof assumes regularized Boolean operations
   before meshing. Unsupported operators, excessive fragmentation and
   inconclusive covers fall back to the general ideal checks.
 * For a 3D probe against an untransformed `cube`, the ideal classifier

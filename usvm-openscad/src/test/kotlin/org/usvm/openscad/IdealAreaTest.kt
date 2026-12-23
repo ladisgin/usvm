@@ -66,6 +66,36 @@ class IdealAreaTest {
     }
 
     @Test
+    fun coincidentDimensionsMustHaveTheSameRoundedSource() {
+        val x = AffineValue.input("x", RealInterval(1.0, 2.0))
+        val y = AffineValue.input("y", x.bounds)
+        val body = square(listOf(x, 1))
+        val fill = """{"kind":"contains_box","min":[-0.5,0.1],"max":[0,0.8]}"""
+        val clear = """{"kind":"disjoint_box","min":[0,0.1],"max":[0.5,0.8]}"""
+        for (contract in listOf(fill, clear)) {
+            assertEquals("satisfied", query(shift(x.negated(), body), contract))
+            assertEquals("undetermined", query(shift(y.negated(), body), contract))
+            assertEquals("undetermined", query(shift(x.negated().bounds, body), contract))
+        }
+    }
+
+    @Test
+    fun reflectionAndNestedTranslationsPreserveTheLastBitAtContact() {
+        val square = square(1)
+        val probe = """{"kind":"contains_box","min":[-1,0.25],"max":[-0.75,0.75]}"""
+        val edge = """{"kind":"intersects_box","min":[-1.5,0.25],"max":[-1,0.75]}"""
+        for (normal in listOf(1, -3)) {
+            fun reflected(delta: Double) = BoundsNode("mirror", listOf("v"), listOf(listOf(normal, 0)),
+                listOf(shift(4096, shift(delta, shift(-4096, square)))))
+            assertEquals("satisfied", query(reflected(0.0), probe))
+            assertEquals("violated", query(reflected(0.0), edge))
+            // Both gaps are lost by summing the translations in binary64.
+            assertEquals("violated", query(reflected(-Math.ulp(1.0)), probe))
+            assertEquals("satisfied", query(reflected(Math.ulp(1.0)), edge))
+        }
+    }
+
+    @Test
     fun expandingAnImportedProfileLosesItsOldExteriorTest() {
         val data = """<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm">
             <path d="M1 1L3 1 3 3 1 3z"/></svg>"""
