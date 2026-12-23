@@ -54,7 +54,7 @@ class IdealBackgroundImportTest(unittest.TestCase):
 
     def test_selected_root_can_escape_a_background_group(self):
         active = self.analyze(IMPORT, UNKNOWN)
-        self.assertNotIn("deferredImports", active)
+        self.assertEqual(active["reason"], active["deferredImports"][0]["reason"])
         for wrapper in ("!translate([1,0,0])", "!", "!union()"):
             body = "cube(2); %translate([0,0,0]) " + wrapper + "\n" + IMPORT
             result = self.analyze(body, UNKNOWN)
@@ -70,12 +70,13 @@ class IdealBackgroundImportTest(unittest.TestCase):
         result = self.analyze(module + "%part(); %part(); cube(1);", YES, flags=flags)
         self.assertGreater(result["metrics"]["reusedModuleCalls"], 0)
         self.assertEqual(1, len(result["deferredImports"]))
-        fail = self.analyze(module + "%part(); part(); cube(1);", UNKNOWN, flags=flags)
-        self.assertEqual(fail["reason"], fail["deferredImports"][0]["reason"])
-        self.assertEqual(2, fail["source"]["line"])
+        # Only the active call contributes a known cube covering BOX.
+        result = self.analyze(module + "%part(); part(); cube(1);", YES, BOX, flags=flags)
+        self.assertEqual(2, result["deferredImports"][0]["source"]["line"])
+        self.analyze(module + "%part(); %part(); cube(1);", NO, BOX, flags=flags)
         fail = self.analyze("%cube(); color([1,1,1,0]) " + IMPORT, UNKNOWN)
         self.assertIn("missing.stl", fail["reason"])
-        self.assertNotIn("deferredImports", fail)
+        self.assertEqual(fail["source"], fail["deferredImports"][0]["source"])
 
     def test_conditions_echo_and_assertions_are_still_evaluated(self):
         body = 'cube(2); %translate([1,0,0]) { ' + IMPORT + ' echo(123); assert(false); }'
@@ -120,6 +121,26 @@ class IdealBackgroundImportTest(unittest.TestCase):
             unknown = self.analyze(opaque, UNKNOWN, continuous=True)
             self.assertEqual("Ideal volume: possibly zero mirror normal", unknown["reason"])
             self.assertEqual(1, unknown["metrics"]["boxesChecked"])
+
+    def test_active_missing_operand_does_not_stop_a_moving_sibling(self):
+        body = IMPORT + "translate([t,0,0]) cube(2);"
+        result = self.analyze(body, YES, continuous=True)
+        self.assertEqual(3, result["metrics"]["boxesChecked"])
+        self.assertEqual(1, len(result["deferredImports"]))
+        for leaf in result["idealCoverage"]["leaves"]:
+            lo, hi = leaf["inputs"]["t"]
+            box = leaf["idealCsg"]["witnessBox"]
+            self.assertTrue(hi < box["min"][0] < box["max"][0] < lo + 2)
+
+    def test_moving_only_an_opaque_operand_does_not_spend_the_split_budget(self):
+        for body in ("translate([t,0,0]) " + IMPORT,
+                     "translate([t,0,0]) union(){" + IMPORT * 2 + "}",
+                     "scale([0,1,1]) union(){ cube(t+1);" + IMPORT + "}",
+                     "difference(){cube(t+1);" + IMPORT + "}"):
+            with self.subTest(body=body):
+                result = self.analyze(body, UNKNOWN, continuous=True)
+                self.assertIn("missing.stl", result["reason"])
+                self.assertEqual(1, result["metrics"]["boxesChecked"])
 
     def test_explicit_zero_mirror_and_mixed_cylinder_arguments(self):
         hidden = "mirror([0,0,0]) cube(2);"

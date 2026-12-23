@@ -17,7 +17,18 @@ import java.util.concurrent.TimeUnit
 
 internal fun unsupportedGeometry(reason: String): Nothing = throw UnsupportedOperationException(reason)
 
-internal data class MissingImport(val reason: String, val source: JsonObject)
+internal fun importSuffix(file: String): String {
+    val leaf = file.substringAfterLast('/')
+    return if (leaf.lastIndexOf('.') > 0) leaf.substringAfterLast('.').lowercase() else ""
+}
+
+internal data class MissingImport(val reason: String, val source: JsonObject, @Transient val file: String? = null) {
+    val dimension: Int? get() = when (file?.let(::importSuffix)) {
+        "stl" -> 3
+        "svg" -> 2
+        else -> null
+    }
+}
 internal class ActiveMissingImport(val asset: MissingImport) : UnsupportedOperationException(asset.reason)
 
 internal fun geometryArguments(labels: List<*>, values: List<*>, positional: List<String>, extra: Set<String> = emptySet()): Map<String, Any?> {
@@ -373,7 +384,10 @@ internal class GeometryExecution(
         return Mesh(points, faces)
     }
 
-    private fun boundsTrees(shapes: List<Shape>, skipUnaryUnions: Boolean = false, visit: () -> Int): List<BoundsNode> {
+    private fun boundsTrees(
+        shapes: List<Shape>, skipUnaryUnions: Boolean = false,
+        onMissing: (MissingImport) -> Unit = { throw ActiveMissingImport(it) }, visit: () -> Int,
+    ): List<BoundsNode> {
         fun tree(shape: Shape, depth: Int, background: Boolean): BoundsNode {
             if (visit() > maxNodes || depth > 128) throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
             var node = nodes[shape.handle]
@@ -387,7 +401,7 @@ internal class GeometryExecution(
             // Check each occurrence after root selection, including shared nodes.
             if (!background && node.operator == "import") {
                 val asset = node.values.getOrNull(node.labels.indexOf("file"))
-                if (asset is MissingImport) throw ActiveMissingImport(asset)
+                if (asset is MissingImport) onMissing(asset)
             }
             val hidden = background || node.operator == "background"
             return BoundsNode(node.operator, node.labels, node.values,
@@ -430,7 +444,8 @@ internal class GeometryExecution(
     ): JsonObject {
         boxChecks++
         var visits = 0
-        val roots = boundsTrees(selectedRoots(value), contract.kind == "nonempty" || contract.kind == "empty") { ++visits }
+        val roots = boundsTrees(selectedRoots(value), contract.kind == "nonempty" || contract.kind == "empty",
+            onMissing = { if (it.dimension == null || contract.genus != null) throw ActiveMissingImport(it) }) { ++visits }
         return idealSpatialObservation(roots, contract, maxNodes,
             if (legacyCgal) assets else emptyMap(), defaultMirror, onSplit)
     }

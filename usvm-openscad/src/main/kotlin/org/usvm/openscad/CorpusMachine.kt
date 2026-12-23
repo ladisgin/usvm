@@ -823,9 +823,28 @@ private class Executor(
                 state.todo.addLast { it.source = old }
                 state.todo.addLast(eval(node[2], terminal, tailFrame))
             }
+            "computed_import" -> {
+                // Evaluate the argument normally, but never use its value to
+                // resolve a file on the host or to index the embedded assets.
+                state.todo.addLast { s ->
+                    val previous = s.source
+                    s.source = node[2]
+                    s.stack.addLast(lift(s, listOf(s.pop())) { args ->
+                        val file = args.single() as? String
+                        if (file.isNullOrBlank() || '\u0000' in file)
+                            unsupportedGeometry("Expected an import filename")
+                        val asset = MissingImport("Computed import asset was not loaded: $file", node[2].asJsonObject, file)
+                        // Unsupported formats are errors even under % or outside !.
+                        if (asset.dimension == null) unsupportedGeometry("Unsupported computed import format")
+                        asset
+                    })
+                    s.source = previous
+                }
+                state.todo.addLast(eval(node[1]))
+            }
             "unsupported", "missing_import" -> {
-                if (tag == "missing_import" && "$#background" in state.env) {
-                    val missing = MissingImport(node[1].text(), node[2].asJsonObject)
+                if (tag == "missing_import" && (node.size() == 4 || "$#background" in state.env)) {
+                    val missing = MissingImport(node[1].text(), node[2].asJsonObject, node.getOrNull(3)?.text())
                     state.stack.addLast(diagrams.constant(missing))
                 } else {
                     if (node.size() > 2) state.source = node[2]

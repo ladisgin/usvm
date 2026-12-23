@@ -314,10 +314,22 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
                 child(2)
             }
             "unsupported" -> { arity(1, 2); name(node[1], path) }
-            "missing_import" -> {
-                require(program.has("idealCsgContract")) { "$path: missing_import requires ideal CSG" }
-                arity(2)
-                name(node[1], path)
+            "missing_import", "computed_import" -> {
+                require(program.has("idealCsgContract")) { "$path: $tag requires ideal CSG" }
+                if (tag == "computed_import") {
+                    arity(2)
+                    child(1)
+                } else {
+                    arity(2, 3)
+                    name(node[1], path)
+                    if (node.size() == 4) {
+                        val file = name(node[3], path)
+                        require('\u0000' !in file && importSuffix(file) in
+                            setOf("stl", "svg", "off", "dxf", "3mf", "nef3", "obj", "amf")) {
+                            "$path: invalid unavailable import filename"
+                        }
+                    }
+                }
                 obj(node[2], "$path.source")
             }
             "cfor" -> {

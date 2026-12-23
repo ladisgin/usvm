@@ -16,6 +16,7 @@ private class Solid(
     val operand: RoundOperand? = primitive?.operand,
     val innerSum: ((VolumeAxes) -> Boolean)? = null,
     val offsetProfile: Boolean = op == "offset" || dim == 2 && parts.any { it.offsetProfile },
+    val missing: MissingImport? = parts.firstNotNullOfOrNull { it.missing },
 )
 
 private fun envelope(parts: List<Solid>): VolumeAxes? {
@@ -51,10 +52,13 @@ private class VolumeProof(
     private var opaqueMirror = false
     private var varyingGeometry = false
 
-    private fun unresolved(): Boolean? {
+    private fun unresolved(root: Solid): Boolean? {
         // Unsupported stops coverage immediately. If a different operand
         // varies, a smaller input box may admit its own independent proof.
-        if (opaqueMirror && !varyingGeometry) rejectVolume("possibly zero mirror normal")
+        if (!varyingGeometry) {
+            root.missing?.let { throw ActiveMissingImport(it) }
+            if (opaqueMirror) rejectVolume("possibly zero mirror normal")
+        }
         return null
     }
 
@@ -86,10 +90,35 @@ private class VolumeProof(
         val parts = children.filter { it.dim != 0 }
         val dim = parts.firstOrNull()?.dim ?: 0
         if (parts.any { it.dim != dim }) rejectVolume("mixed dimensions")
+        // An unavailable operand has neither an enclosure nor a witness.
+        // Preserve the known members of additive groups, including those
+        // under a shared transform. Other operations may change which operand
+        // is first or even present, so hide their entire result.
+        val missing = parts.firstNotNullOfOrNull { it.missing }
+        if (missing != null) {
+            fun opaque(size: Int): Solid {
+                // No subdivision can expose motion inside a hidden operand.
+                varyingGeometry = varyingBefore
+                return Solid(op, size, null, missing = missing)
+            }
+            when (op) {
+                "union", "render", "color", "translate", "scale", "rotate", "multmatrix", "mirror" -> Unit
+                "difference", "intersection", "hull", "minkowski" -> return opaque(dim)
+                "linear_extrude", "rotate_extrude" -> if (dim == 2) return opaque(3) else rejectVolume("expected planar profile")
+                "projection" -> if (dim == 3) return opaque(2) else rejectVolume("expected spatial body")
+                "offset" -> if (dim == 2) return opaque(2) else rejectVolume("expected planar profile")
+                else -> throw ActiveMissingImport(missing)
+            }
+        }
         val box = envelope(parts)
         val svg = parts.singleOrNull()?.svg
         return when (op) {
             "import" -> {
+                val file = n.values.getOrNull(n.labels.indexOf("file"))
+                if (file is MissingImport) {
+                    varyingGeometry = varyingBefore
+                    return Solid(op, file.dimension ?: throw ActiveMissingImport(file), null, missing = file)
+                }
                 if (allowOpaqueDxf && drawings.accepts(n)) return Solid(op, 2, null)
                 val region = imports.read(n)
                 Solid(op, 2, region.bounds, svg = region)
@@ -141,14 +170,17 @@ private class VolumeProof(
                 if (op == "mirror" && dim != 0 && hasZeroMirrorNormal(n)) {
                     opaqueMirror = true
                     varyingGeometry = varyingBefore
-                    return Solid(op, dim, null)
+                    return Solid(op, dim, null, missing = missing)
                 }
                 // A group with no active operands has no axes to invert.
                 val transform = if (defaultMirror && op == "mirror" && n.labels.isEmpty() && n.values.isEmpty())
                     n.copy(labels = listOf("v"), values = listOf(listOf(1, 0, 0))) else n
                 val map = volumeMap(transform, dim)
                 if (map.translationZ?.motion != null) hasMovingShift = true
-                if (map.inverse == null) return Solid("singular", dim, box?.let(map.forward))
+                if (map.inverse == null) {
+                    if (missing != null) varyingGeometry = varyingBefore
+                    return Solid("singular", dim, box?.let(map.forward), missing = missing)
+                }
                 val empty = children.isNotEmpty() && children.all { it.empty }
                 val operand = children.singleOrNull()?.operand?.transform(n, map)
                 Solid(op, dim, box?.let(map.forward), parts, map, empty = empty, operand = operand)
@@ -436,7 +468,7 @@ private class VolumeProof(
             retry(root, query)?.let { return it }
         }
         capHints.split?.let(onSplit)
-        return unresolved()
+        return unresolved(root)
     }
 
     private fun retry(root: Solid, query: IntervalGeometryCheck.Probe): Boolean? =
@@ -503,7 +535,7 @@ private class VolumeProof(
             return false
         }
         if (root.dim != dimension) rejectVolume("no ${dimension}D body")
-        val axes = witness(root) ?: return unresolved()
+        val axes = witness(root) ?: return unresolved(root)
         result.add("witnessBox", JsonObject().apply {
             add("min", JsonArray().apply { axes.forEach { add(it.lower) } })
             add("max", JsonArray().apply { axes.forEach { add(it.upper) } })

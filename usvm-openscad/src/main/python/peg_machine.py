@@ -1379,8 +1379,9 @@ OPERAND_CHECKS["all"] = set.union(*OPERAND_CHECKS.values())
 class SourceMachine:
     ASSET_LIMIT = 16 * 1024 * 1024
 
-    def __init__(self, project, overrides, geometry=False, observe_echo=False, *, continuous=False, preset_keys=(),
-                 track_probes=False, track_signed_slots=False, check_primitive_arguments=False, check_operands=None):
+    def __init__(self, project, overrides, geometry=False, observe_echo=False, *, continuous=False, ideal_csg=False,
+                 preset_keys=(), track_probes=False, track_signed_slots=False,
+                 check_primitive_arguments=False, check_operands=None):
         self.observe_echo = observe_echo
         self.continuous = continuous
         self.unavailable_calls = []
@@ -1390,6 +1391,7 @@ class SourceMachine:
         self.root_overrides = overrides
         self.overrides = {k: v for k, v in overrides.items() if k not in preset_keys}
         self.geometry = geometry
+        self.ideal_csg = ideal_csg
         self.track_probes = track_probes
         self.track_signed_slots = track_signed_slots
         self.check_primitive_arguments = check_primitive_arguments
@@ -2537,17 +2539,27 @@ class SourceCompiler(Compiler):
         # an asset error, and no run-time value can name an arbitrary host file.
         if value[0] == "if":
             return ["if", value[1], *(self.geometry_asset(n, origin, name, v) for v in value[2:])]
+        if self.machine.ideal_csg and n.name.name == "import" and value[0] != "lit":
+            # Evaluate in the caller, including assertions and dynamic bindings.
+            # The resulting name describes an unknown operand, never a host lookup.
+            return ["computed_import", value, self.span.position(n)]
         if value[0] != "lit" or not isinstance(value[1], str):
             return self.fail(n, "Symbolic geometry requires a constant filename on each branch")
         filename = value[1]
+        # Path strips a final slash or '/.'. Keep a malformed file argument
+        # as a lazy source error, not an invalid IR node in an unchosen arm.
+        if self.machine.ideal_csg and name == "import" and filename.rsplit("/", 1)[-1] in ("", "."):
+            return self.fail(n, "Expected an import filename")
         if n.name.name.startswith("import_") and Path(filename).suffix.lower() != "." + n.name.name[7:]:
             return self.fail(n, "File extension does not match legacy import format")
         try:
             return lit(self.machine.snapshot_asset(origin, filename, name))
         except (OSError, ValueError, RuntimeError) as error:
             failure = self.fail(n, f"Cannot load {name} asset: {error}")
-            if name == "import" and isinstance(error, FileNotFoundError):
-                self.machine.missing_imports.append((failure, Path(origin).parent / filename))
+            if self.machine.ideal_csg and name == "import" and isinstance(error, FileNotFoundError):
+                # Legacy format-specific modules retain background-only deferral.
+                resource = filename if n.name.name == "import" else None
+                self.machine.missing_imports.append((failure, Path(origin).parent / filename, resource))
             return failure
 
     def geometry_builtin(self, n, env, name):
@@ -2857,7 +2869,8 @@ def _lower_project(project, source, domains, function, module, contract, geometr
     # Capture command-line inputs in dynamic machine bindings so a formal with
     # the same name cannot shadow an OpenSCAD -D override in another library.
     overrides = {param: "$#input:" + param for param in domains} if name is None else {}
-    machine = SourceMachine(project, overrides, build_csg, observe_echo, continuous=continuous, preset_keys=preset_keys,
+    machine = SourceMachine(project, overrides, build_csg, observe_echo, continuous=continuous,
+                            ideal_csg=ideal_key == "idealCsgContract", preset_keys=preset_keys,
                             track_probes=observation == "track_probes", track_signed_slots=track_signed_slots,
                             check_primitive_arguments=check_primitive_arguments, check_operands=check_operands)
     def postcondition(shapes):
@@ -2909,9 +2922,13 @@ def _lower_project(project, source, domains, function, module, contract, geometr
     # A definition can be called both inside and outside %. Bind the
     # context at the call site, after all reachable definitions are known.
     # The selected CSG root must still be checked for an escaping !.
-    if ideal_key == "idealCsgContract" and machine.missing_imports and machine.background_bindings:
-        for failure, path in machine.missing_imports:
+    if machine.missing_imports:
+        for failure, path, resource in machine.missing_imports:
+            if resource is None and not machine.background_bindings:
+                continue
             failure[0] = "missing_import"
+            if resource is not None:
+                failure.append(resource)
             if project.snapshot is not None:
                 project.snapshot.lookup((path,), None)
         for bindings in machine.background_bindings:
