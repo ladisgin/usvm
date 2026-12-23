@@ -24,6 +24,25 @@ class IdealSpatialTest {
     }
 
     @Test
+    fun obliqueBoundaryNeedsStrictSubBoxesAndACommonParameterRange() {
+        val points = listOf(listOf(0, 0), listOf(2, 0), listOf(0, 2))
+        val box = GeometryBox(listOf(RealInterval(.9, 1.1), RealInterval(.9, 1.1), RealInterval(.2, .3)))
+        fun relation(dx: Any, kind: String, limit: Int = 4096): String {
+            val required = if (kind == "disjoint_box") BoxRelation.OUTSIDE else BoxRelation.INSIDE
+            val probe = IntervalGeometryCheck.Probe(box, required, kind == "intersects_box")
+            val contract = IdealSpatialContract(kind, probe)
+            return idealSpatialObservation(listOf(prism(x = dx, points = points)), contract, limit)["relation"].asString
+        }
+        val smallOverlap = RealInterval(-.19, -.18)
+        assertEquals("satisfied", relation(smallOverlap, "intersects_box"))
+        assertEquals("violated", relation(smallOverlap, "disjoint_box"))
+        assertEquals("violated", relation(RealInterval(.18, .19), "contains_box"))
+        for (kind in listOf("contains_box", "intersects_box", "disjoint_box"))
+            assertEquals("undetermined", relation(RealInterval(-.3, .3), kind))
+        assertFailsWith<DiagramBudgetExceeded> { relation(smallOverlap, "intersects_box", 30) }
+    }
+
+    @Test
     fun centeredPrismsCanUseTheCommonInteriorProof() {
         val centered = prism().children.single().copy(labels = listOf("height", "center"), values = listOf(4, true))
         assertEquals("satisfied", pair(centered, centered))

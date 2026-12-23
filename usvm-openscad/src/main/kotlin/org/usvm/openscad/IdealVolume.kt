@@ -73,7 +73,8 @@ private class VolumeProof(private var remaining: Int) {
             "render", "color" -> Solid("union", dim, box, parts, empty = dim == 3 && parts.all { it.empty })
             "translate", "scale", "rotate", "multmatrix", "mirror" -> {
                 // A group with no active operands has no axes to invert.
-                val map = volumeMap(n, dim) ?: return Solid("singular", dim, null)
+                val map = volumeMap(n, dim)
+                if (map.inverse == null) return Solid("singular", dim, box?.let(map.forward))
                 val empty = children.isNotEmpty() && children.all { it.empty }
                 Solid(op, dim, box?.let(map.forward), parts, map, empty = empty)
             }
@@ -106,7 +107,7 @@ private class VolumeProof(private var remaining: Int) {
         if (s.height != null && (p[2].lower > s.height.upper || p[2].upper < s.height.lower)) return !inside
         s.primitive?.let { return it.classify(p) == if (inside) BoxRelation.INSIDE else BoxRelation.OUTSIDE }
         if (s.parts.isEmpty()) return false
-        val q = s.map?.inverse?.invoke(p) ?: p
+        val q = if (s.map == null) p else requireNotNull(s.map.inverse)(p)
         return when (s.op) {
             "difference" -> if (inside) {
                 proves(s.parts.first(), q, true) && (1 until s.parts.size).all { proves(s.parts[it], q, false) }
@@ -190,8 +191,30 @@ private class VolumeProof(private var remaining: Int) {
         return null
     }
 
+    private fun union(roots: List<BoundsNode>) =
+        compile(BoundsNode("union", emptyList<String>(), emptyList<Any>(), roots))
+
+    fun probe(roots: List<BoundsNode>, query: IntervalGeometryCheck.Probe): Boolean? {
+        val root = union(roots)
+        if (root.dim != 3) rejectVolume("no 3D body")
+        val p = query.box.axes
+        if (proves(root, p, true)) return query.required == BoxRelation.INSIDE
+        if (proves(root, p, false)) return query.required == BoxRelation.OUTSIDE
+
+        // For partial coverage one common positive-volume sub-box suffices:
+        // exterior refutes containment, interior decides both overlap queries.
+        val needMaterial = query.partialOverlap || query.required == BoxRelation.OUTSIDE
+        for (strip in faceStrips(query.box)) {
+            if (proves(root, strip.axes, needMaterial)) return query.partialOverlap
+        }
+        for (corner in cornerBoxes(p)) {
+            if (proves(root, corner, needMaterial)) return query.partialOverlap
+        }
+        return null
+    }
+
     fun check(roots: List<BoundsNode>, result: JsonObject): Boolean? {
-        val root = compile(BoundsNode("union", emptyList<String>(), emptyList<Any>(), roots))
+        val root = union(roots)
         // A file with no top-level invocation supplies no tree. Do not
         // certify it via the synthetic union used to combine selected roots.
         if (roots.isNotEmpty() && root.empty) {
@@ -237,6 +260,27 @@ private class VolumeProof(private var remaining: Int) {
         }
         return null
     }
+}
+
+// An oblique face can cut just a corner without covering any full strip.
+// Rounding must never turn a candidate into an exterior or zero-width box.
+private fun cornerBoxes(p: VolumeAxes): Sequence<VolumeAxes> = sequence {
+    val ends = p.map { axis ->
+        val step = (axis.upper - axis.lower) / 1024
+        val left = axis.lower + step
+        val right = axis.upper - step
+        if (!(axis.lower < left && left < right && right < axis.upper)) return@sequence
+        listOf(RealInterval(axis.lower, left), RealInterval(right, axis.upper))
+    }
+    for (x in ends[0]) for (y in ends[1]) for (z in ends[2]) yield(listOf(x, y, z))
+}
+
+internal fun idealVolumeProbe(
+    roots: List<BoundsNode>, query: IntervalGeometryCheck.Probe, maxNodes: Int,
+): Boolean? = try {
+    VolumeProof(maxNodes).probe(roots, query)
+} catch (_: ArithmeticException) {
+    rejectVolume("cannot enclose transformed coordinates")
 }
 
 /** Certify a common interior box or structural emptiness for every valuation.

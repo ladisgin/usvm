@@ -64,7 +64,7 @@ class IdealEmptyTests(unittest.TestCase):
 
     def test_absent_unsupported_and_interrupted_results_cannot_certify_emptiness(self):
         for source in ("module unused(){cube(1);}", "square(2);", "%cube(1);",
-                       "cube([2,undef,-1]);", "difference(){cube(2); scale([1,0,1]) cube(2);}",
+                       "cube([2,undef,-1]);", "scale([1,0,1]) cube(2);",
                        "difference(){cube(2); cube(2);}"):
             with self.subTest(source=source):
                 result = self.analyze(source, (3, "inconclusive"))
@@ -73,6 +73,15 @@ class IdealEmptyTests(unittest.TestCase):
                                    flags=("--assertion-coverage",))
         self.assertEqual("assertion", interrupted["reason"])
         self.assertNotIn("idealCsg", interrupted)
+
+    def test_collapsed_cutter_cannot_reach_material_away_from_its_plane(self):
+        for axis in range(3):
+            scale = [1, 1, 1]
+            scale[axis] = 0
+            source = f"difference(){{cube(2); scale({scale}) cube(2);}}"
+            obs = self.analyze(source, (1, "ideal_violated"))["idealCsg"]
+            self.assertGreater(obs["witnessBox"]["min"][axis], 0)
+            self.assertNotIn("emptyProof", obs)
 
     def test_empty_sibling_needs_no_inverse_when_the_scale_can_vanish(self):
         source = "x=0; cube(2); scale([x,1,1]) union(){}"

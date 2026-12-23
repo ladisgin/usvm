@@ -53,6 +53,23 @@ class IdealVolumeExtrusionTest {
     }
 
     @Test
+    fun aSeparatingEdgeMustSupportEveryVertexAndEveryProfile() {
+        val triangle = listOf(listOf(0, 0), listOf(2, 0), listOf(0, 2))
+        val diagonal = probe(1.1, 1.1, 1.0)
+        for (points in listOf(triangle, triangle.reversed())) {
+            val profile = node("polygon", "points" to points)
+            assertEquals(BoxRelation.OUTSIDE, prism(profile).classify(diagonal))
+            assertEquals(BoxRelation.UNKNOWN, prism(profile).classify(probe(1.0, 1.0, 1.0)))
+            assertEquals(BoxRelation.UNKNOWN, prism(profile, "twist" to 90).classify(diagonal))
+            val joined = node("union", children = listOf(profile, node("square", "size" to 2)))
+            assertEquals(BoxRelation.INSIDE, prism(joined).classify(diagonal))
+        }
+        val concave = listOf(listOf(0, 0), listOf(3, 0), listOf(1, 1), listOf(0, 3))
+        val nearArm = probe(.2, 2.1, 1.0)
+        assertEquals(BoxRelation.UNKNOWN, prism(node("polygon", "points" to concave)).classify(nearArm))
+    }
+
+    @Test
     fun aKernelPointMustHaveWindingExactlyOne() {
         val fan = listOf(listOf(-2, -2), listOf(2, -2), listOf(2, 2), listOf(0, 1), listOf(-2, 2))
         val star = listOf(listOf(0, 3), listOf(-2, -3), listOf(3, 1), listOf(-3, 1), listOf(2, -3))

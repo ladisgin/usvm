@@ -60,7 +60,7 @@ class IdealVolumeTest {
 
     @Test
     fun anUnknownCutterNeedsAnIndependentExclusion() {
-        val opaque = BoundsNode("scale", listOf("v"), listOf(listOf(1, 1, 0)), listOf(cube()))
+        val opaque = BoundsNode("linear_extrude", listOf("height"), listOf(2), listOf(group("text")))
         uncertain(group("difference", cube(), opaque))
         uncertain(group("difference", cube(), group("union", shift(5, cube()), opaque)))
         val protected = group("difference", opaque, shift(.5, cube()))
@@ -191,7 +191,7 @@ class IdealVolumeTest {
         assertTrue(local.all { it.lower > 0 && it.upper < 2 })
         val singular = reflected.copy(values = listOf(listOf(1, 0, 1)))
         uncertain(singular)
-        uncertain(group("difference", cube(), singular))
+        assertTrue(witness(group("difference", cube(), singular))[1].lower > 0)
         witness(group("union", cube(), singular))
         assertFailsWith<UnsupportedOperationException> {
             observe(reflected.copy(values = listOf(listOf(1, RealInterval(-1.0, 1.0), 1))))

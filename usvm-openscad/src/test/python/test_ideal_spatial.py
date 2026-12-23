@@ -53,6 +53,19 @@ class IdealSpatialTests(unittest.TestCase):
         self.run_model(layer, dict(probe, min=[-1]*3, max=[1]*3), (0, "ideal_satisfied"), domain=(0, 0))
         self.run_model(body, dict(probe, kind="contains_box"), (3, "inconclusive"), domain=(0, 0))
 
+    def test_cut_and_other_members_control_the_result_of_a_moving_prism(self):
+        stock = "difference(){cube(4); translate([.5,.5,0]) cube(2);}"
+        insert = "translate([x,0,0]) linear_extrude(2) polygon([[0,0],[2,0],[0,2]]);"
+        probe = dict(kind="disjoint_box", min=[.9,.9,.5], max=[1.1,1.1,1.5])
+        opts = ("--interval-max-boxes", "1", "--ideal-resolution", "2")
+        body = stock + insert + "scale([1,0,1]) cube(4);"
+        self.run_model(body, probe, (0, "ideal_satisfied"), domain=(-.4,-.3), args=opts)
+        self.run_model(body, probe, (1, "ideal_violated"), domain=(-.19,-.18), args=opts)
+        self.run_model(body, probe, (3, "inconclusive"), domain=(-.4,.4), args=opts)
+        self.run_model(body + "cube(2);", probe, (1, "ideal_violated"), domain=(-.4,-.3), args=opts)
+        on_plane = "translate([0,1,0]) scale([1,0,1]) cube(4);"
+        self.run_model(on_plane, probe, (3, "inconclusive"), args=opts)
+
     def test_interior_web_is_common_to_the_entire_input_interval(self):
         probe = dict(kind="intersects_box", min=[-1]*3, max=[1]*3)
         web = """difference() {

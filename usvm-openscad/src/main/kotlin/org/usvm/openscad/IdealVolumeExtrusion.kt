@@ -13,7 +13,33 @@ private fun numeric(value: Any?): RealInterval? = intervalBoundsOrNull(value) ?:
 private fun separated(a: VolumeAxes, b: VolumeAxes) =
     a.indices.any { a[it].upper < b[it].lower || a[it].lower > b[it].upper }
 
-private class Section(val bounds: VolumeAxes, val contains: (VolumeAxes) -> Boolean)
+private class Section(
+    val bounds: VolumeAxes,
+    val polygon: List<VolumeAxes>? = null,
+    val contains: (VolumeAxes) -> Boolean,
+)
+
+private fun side(a: VolumeAxes, b: VolumeAxes, box: VolumeAxes): Int {
+    val cross = (b[0] - a[0]) * (box[1] - a[1]) - (b[1] - a[1]) * (box[0] - a[0])
+    return when {
+        cross.lower > 0 -> 1
+        cross.upper < 0 -> -1
+        else -> 0
+    }
+}
+
+// Only a supporting edge can separate the entire filled polygon. At a
+// reflex vertex the other vertices can lie on both sides of its line.
+private fun outsideEdge(vertices: List<VolumeAxes>, p: VolumeAxes, charge: () -> Unit): Boolean =
+    vertices.indices.any { i ->
+        charge()
+        val j = (i + 1) % vertices.size
+        val sign = side(vertices[i], vertices[j], p)
+        sign != 0 && vertices.indices.all { k ->
+            charge()
+            k == i || k == j || side(vertices[i], vertices[j], vertices[k]) == -sign
+        }
+    }
 
 // Strict orientation of every edge wrt the entire probe makes the rays
 // from each probe point to consecutive vertices turn in the same direction
@@ -28,12 +54,8 @@ private fun inFan(vertices: List<VolumeAxes>, box: VolumeAxes, charge: () -> Uni
         charge()
         val a = vertices[i]
         val b = vertices[(i + 1) % vertices.size]
-        val cross = (b[0] - a[0]) * (box[1] - a[1]) - (b[1] - a[1]) * (box[0] - a[0])
-        val sign = when {
-            cross.lower > 0 -> 1
-            cross.upper < 0 -> -1
-            else -> return false
-        }
+        val sign = side(a, b, box)
+        if (sign == 0) return false
         if (winding != 0 && winding != sign) return false
         winding = sign
         if (sign > 0 && a[1].lower <= y && b[1].lower > y ||
@@ -85,7 +107,7 @@ private fun base(n: BoundsNode, charge: () -> Unit): Section? {
                 if (point !is List<*> || point.size != 2) return null
                 point.map { v -> numeric(v)?.takeIf { it.lower == it.upper } ?: return null }
             }
-            Section(bounds) { p -> inFan(vertices, p, charge) }
+            Section(bounds, vertices) { p -> inFan(vertices, p, charge) }
         }
         else -> null
     }
@@ -101,10 +123,11 @@ private fun section(n: BoundsNode, charge: () -> Unit): Section? {
         RealInterval(parts.minOf { it.bounds[i].lower }, parts.maxOf { it.bounds[i].upper })
     }
     if (transformed) {
-        val map = volumeMap(n, 2) ?: return null
+        val map = volumeMap(n, 2)
+        val inverse = map.inverse ?: return null
         return Section(map.forward(bounds)) { p ->
             charge()
-            val q = map.inverse(p)
+            val q = inverse(p)
             parts.any { it.contains(q) }
         }
     }
@@ -168,6 +191,10 @@ internal fun idealVolumeExtrusion(n: BoundsNode, outer: VolumeAxes?, charge: () 
             z == BoxRelation.OUTSIDE || sweep.all { charge(); separated(it, xy) } -> BoxRelation.OUTSIDE
             angle == 0.0 && z == BoxRelation.INSIDE &&
                 parts.any { it.contains(xy) } -> BoxRelation.INSIDE
+            angle == 0.0 && parts.all { part ->
+                charge()
+                separated(part.bounds, xy) || part.polygon?.let { outsideEdge(it, xy, charge) } == true
+            } -> BoxRelation.OUTSIDE
             else -> BoxRelation.UNKNOWN
         }
     }

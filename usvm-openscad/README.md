@@ -921,6 +921,14 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   cylinder with nonpositive height is empty. If its height can vanish or
   become very small, strict Z separation from its entire possible extent
   still excludes it. This gives no assurance about native mesh validity.
+* On trees with additional operators the same three box queries use the
+  volume proof below. Every required inclusion or exclusion must hold for
+  the entire parameter interval. If the whole box cannot be classified,
+  the checker tries six face strips and eight small corner boxes. A strictly
+  exterior sub-box refutes containment. A strictly interior one proves
+  intersection and refutes disjointness. A failed search is inconclusive.
+  For straight extrusions of a fixed polygon, an edge separates the probe
+  only if all other vertices lie strictly on the opposite side of its line.
 * For solids built from cubes, spheres, cylinders, cones and supported
   extrusions and hulls, `nonempty` can be
   established by a `witnessBox` with strict positive width on each axis.
@@ -942,7 +950,9 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   evaluated path and says nothing about whether empty output was intended.
 * The proof pulls boxes back through translations, Euler rotations, diagonal
   scales, diagonal affine matrices and reflections with an explicit nonzero
-  normal. A singular scale supplies no evidence. Cones interpolate their
+  normal. With a fixed zero scale factor only the forward enclosure is
+  available. A probe strictly separated from that enclosure is outside.
+  The collapse itself certifies neither volume nor emptiness. Cones interpolate their
   two radii between the cap planes. Inscribed regions account for faceting.
   A definitely empty primitive retains its position in a Boolean operation.
   Undefined dimensions cannot establish that a cutter is empty.

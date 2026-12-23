@@ -5,6 +5,13 @@ import com.google.gson.JsonObject
 
 internal data class IdealSpatialContract(val kind: String, val probe: IntervalGeometryCheck.Probe?, val genus: Int? = null)
 
+// Retain the faceted cylinder classifier, margins and interior strip
+// search on trees supported by the original spatial engine.
+private val spatialOperators = setOf("cube", "cylinder", "translate", "rotate", "difference", "intersection", "union")
+
+private fun needsVolumeProof(node: BoundsNode): Boolean =
+    node.operator !in spatialOperators || node.children.any(::needsVolumeProof)
+
 internal fun readIdealCsgContract(value: JsonElement): IdealSpatialContract {
     val error = "idealCsgContract requires a single 3D box, genus or emptiness check"
     require(value.isJsonObject) { error }
@@ -37,8 +44,6 @@ internal fun idealSpatialObservation(
     var visits = 0
     fun classify(node: BoundsNode, box: GeometryBox): BoxRelation {
         visits++
-        if (node.operator !in setOf("cube", "cylinder", "translate", "rotate", "difference", "intersection", "union"))
-            unsupportedGeometry("Unsupported ideal probe operator: ${node.operator}")
         return classifyGeometry(node.operator, node.labels, node.values, node.children.size, box,
             allowEmptyCylinder = true, ideal = true) { index, local -> classify(node.children[index], local) }
     }
@@ -49,6 +54,8 @@ internal fun idealSpatialObservation(
             result.addProperty("genus", it)
             it == contract.genus
         }
+    } else if (probe != null && roots.any(::needsVolumeProof)) {
+        idealVolumeProbe(roots, probe, maxNodes)
     } else if (probe != null) {
         fun relationAt(box: GeometryBox) = unionRelations(roots.map { classify(it, box) })
         when (val relation = relationAt(probe.box)) {

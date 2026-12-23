@@ -19,12 +19,12 @@ private val half = RealInterval(.5, .5)
 
 internal class VolumeMap(
     val forward: (VolumeAxes) -> VolumeAxes,
-    val inverse: (VolumeAxes) -> VolumeAxes,
+    val inverse: ((VolumeAxes) -> VolumeAxes)?,
 )
 
 /** Enclose both a transformed bounding box and the preimage of a probe.
  * A forward image of an inner box generally is NOT an inner box. */
-internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap? {
+internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap {
     fun vector(v: Any?, z: RealInterval): VolumeAxes {
         if (v !is List<*> || v.size !in 2..3) rejectVolume("expected a vector")
         return if (v.size == 2) v.map(::number) + z else v.map(::number)
@@ -43,8 +43,10 @@ internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap? {
         "scale" -> {
             val v = arg("v")
             val scale = if (v is List<*>) vector(v, one) else List(3) { number(v) }
-            // No inverse. Keep the entire node opaque, including as a cutter.
-            if (scale.take(dim).any { it.lower == 0.0 && it.upper == 0.0 }) return null
+            // A collapsed image can be excluded away from its supporting
+            // plane. Its extent alone proves neither material nor emptiness.
+            if (scale.take(dim).any { it.lower == 0.0 && it.upper == 0.0 })
+                return VolumeMap({ p -> List(dim) { p[it] * scale[it] } }, null)
             diagonal(scale, List(3) { zero })
         }
         "multmatrix" -> {
