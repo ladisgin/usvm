@@ -18,7 +18,28 @@ private fun compose(first: Int, second: Int): Int {
     return if (directions == (LESS or GREATER)) ALL else directions or (first and second and EQUAL)
 }
 
-internal class OrderSplit(val left: Any, val right: Any, val mask: Int) : RuntimeException(null, null, false, false)
+internal class OrderSplit(val left: Any, val right: Any, val mask: Int) : RuntimeException(null, null, false, false) {
+    // The order graph retains strict endpoints in its closed bounds. If
+    // only equality changes the branch, separate that endpoint from the
+    // rest of the input box. Never use a path-narrowed domain for the cut.
+    fun endpointHint(): IntervalSplitHint? = when {
+        left is RealInput && right is Double -> endpointHint(left, right, mask)
+        right is RealInput && left is Double -> endpointHint(right, left, reverse(mask))
+        else -> null
+    }
+
+    private fun endpointHint(input: RealInput, edge: Double, order: Int): IntervalSplitHint? {
+        val domain = input.domain
+        if (!edge.isFinite() || domain.lower >= domain.upper) return null
+        fun accepts(relation: Int) = order and relation != 0
+        val cut = when {
+            edge == domain.lower && accepts(EQUAL) != accepts(GREATER) -> domain.lower
+            edge == domain.upper && accepts(EQUAL) != accepts(LESS) -> Math.nextDown(domain.upper)
+            else -> return null
+        }
+        return IntervalSplitHint(input.name, cut)
+    }
+}
 
 internal class OrderFacts(
     private val orders: Map<Any, Map<Any, Int>> = emptyMap(),
