@@ -17,6 +17,7 @@ internal data class AffineValue(
     // Part of the diagram leaf's identity. Equal ranges can belong to
     // unrelated inputs, or to different computations on one input.
     val origin: ScalarOrigin? = null,
+    val motion: RoundedMotion? = input?.let(::RoundedMotion),
 ) {
     companion object {
         fun input(name: String, bounds: RealInterval): AffineValue {
@@ -44,7 +45,8 @@ internal data class AffineValue(
     }
 
     fun subtractForm(other: AffineValue): AffineValue = copy(coefficients = combine(other, true),
-        offset = offset - other.offset, error = error + other.error, input = null, roundedOnce = false, origin = null)
+        offset = offset - other.offset, error = error + other.error, input = null, roundedOnce = false,
+        origin = null, motion = null)
 
     fun sameRoundedValue(other: AffineValue): Boolean =
         roundedOnce && other.roundedOnce && coefficients == other.coefficients && offset.compareTo(other.offset) == 0
@@ -88,7 +90,7 @@ internal data class AffineValue(
         // including subnormals. Cap symbolic storage and fall back to the interval.
         val roundoff = BigDecimal(Math.ulp(maxOf(abs(interval.lower), abs(interval.upper))))
         val rounded = form.copy(bounds = interval, error = form.error + roundoff, input = null,
-            roundedOnce = form.error.signum() == 0, origin = null)
+            roundedOnce = form.error.signum() == 0, origin = null, motion = null)
         return rounded.bounded(facts)
     }
 
@@ -124,11 +126,11 @@ internal data class AffineValue(
 
     private fun scaled(factor: BigDecimal): AffineValue = copy(
         coefficients = coefficients.mapValues { (_, coefficient) -> coefficient * factor },
-        offset = offset * factor, error = error * factor.abs(), input = null, origin = null,
+        offset = offset * factor, error = error * factor.abs(), input = null, origin = null, motion = null,
     )
 
     fun negated(): AffineValue = scaled(-BigDecimal.ONE).copy(
-        bounds = -bounds, input = null,
+        bounds = -bounds, input = null, motion = motion?.append("*", -1.0),
         origin = if (origin is DiscreteInput) origin.copy(negated = !origin.negated) else null,
     )
 

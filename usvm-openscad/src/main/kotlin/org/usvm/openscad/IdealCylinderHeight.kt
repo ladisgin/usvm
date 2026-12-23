@@ -3,24 +3,54 @@ package org.usvm.openscad
 import org.usvm.approximation.RealInterval
 import java.math.BigDecimal
 
-/** Preserve the original Z coordinates across exact translations only.
- * In particular, cancelled affine coefficients can still carry roundoff. */
+internal class IdealCapHints {
+    var split: IntervalSplitHint? = null
+        private set
+
+    fun propose(make: () -> IntervalSplitHint?) {
+        if (split == null) split = make()
+    }
+}
+
+/** Preserve the original Z coordinates across fixed translations and
+ * at most one known monotone motion. Never infer a constant translation
+ * just from cancelled coefficients, which can still carry roundoff. */
 internal class IdealCapProbe(
     private val reference: RealInterval,
     private val shift: BigDecimal = BigDecimal.ZERO,
-    private val suggest: ((IdealCylinderHeight, RealInterval, BigDecimal) -> Unit)? = null,
+    private val hints: IdealCapHints? = null,
+    val motion: RoundedMotion? = null,
 ) {
-    fun through(delta: AffineValue?): IdealCapProbe? {
+    fun through(delta: AffineValue?, allowMotion: Boolean): IdealCapProbe? {
         if (delta == null) return null
         if (delta === unchangedZ) return this
-        if (delta.bounds.lower != delta.bounds.upper) return null
-        return IdealCapProbe(reference, shift + BigDecimal(delta.bounds.lower), suggest)
+        if (delta.bounds.lower == delta.bounds.upper)
+            return IdealCapProbe(reference, shift + BigDecimal(delta.bounds.lower), hints, motion)
+        if (!allowMotion || motion != null) return null
+        val path = delta.motion ?: return null
+        if (!path.at(path.input.domain.lower).isFinite() || !path.at(path.input.domain.upper).isFinite()) return null
+        return IdealCapProbe(reference, shift, hints, path)
+    }
+
+    // -1 strictly below, +1 strictly above, 0 undecided. Keep the
+    // geometric translation exact even when the gap is less than one ulp.
+    fun side(span: RealInterval): Int {
+        val first = motion?.let { BigDecimal(it.at(it.input.domain.lower)) } ?: BigDecimal.ZERO
+        val last = motion?.let { BigDecimal(it.at(it.input.domain.upper)) } ?: BigDecimal.ZERO
+        if (shift + minOf(first, last) + BigDecimal(span.lower) > BigDecimal(reference.upper)) return 1
+        if (shift + maxOf(first, last) + BigDecimal(span.upper) < BigDecimal(reference.lower)) return -1
+        if (motion != null && span.lower == span.upper) hints?.propose {
+            val offset = shift + BigDecimal(span.lower)
+            val targets = listOf(reference.lower, reference.upper).map { BigDecimal(it) - offset }
+            motionHint(motion.input, motion::at, targets)
+        }
+        return 0
     }
 
     fun classify(height: IdealCylinderHeight, radial: (BoxRelation) -> BoxRelation): BoxRelation {
         val axial = height.relation(reference, shift)
         val result = radial(axial)
-        if (result == BoxRelation.UNKNOWN && axial == BoxRelation.UNKNOWN) suggest?.invoke(height, reference, shift)
+        if (result == BoxRelation.UNKNOWN && axial == BoxRelation.UNKNOWN) hints?.propose { height.hint(reference, shift) }
         return result
     }
 }
@@ -74,19 +104,20 @@ internal class IdealCylinderHeight private constructor(
      * the input domain. Every child must be evaluated independently. */
     fun hint(reference: RealInterval, shift: BigDecimal): IntervalSplitHint? {
         val axis = input ?: return null
-        val cuts = sortedSetOf<Double>()
-        for (edge in setOf(reference.lower, reference.upper)) {
+        val targets = listOf(reference.lower, reference.upper).map { edge ->
             val local = BigDecimal(edge) - shift
-            val target = if (centered) local.abs() * BigDecimal(2) else local
-            if (target < minimum || target > maximum) continue
-            transition(axis.domain) { it < target }?.let(cuts::add)
-            transition(axis.domain) { it > target }?.let(cuts::add)
+            if (centered) local.abs() * BigDecimal(2) else local
         }
-        return if (cuts.isEmpty()) null else IntervalSplitHint(axis.name, cuts.first(), cuts.drop(1))
+        return motionHint(axis, heightAt, targets)
     }
+}
 
-    private fun transition(domain: RealInterval, predicate: (BigDecimal) -> Boolean): Double? {
-        fun test(x: Double) = predicate(BigDecimal(heightAt(x)))
+// One monotone binary64 function, possibly decreasing or constant on a
+// plateau. The two strict predicates bracket an entire contact plateau.
+private fun motionHint(axis: RealInput, at: (Double) -> Double, targets: List<BigDecimal>): IntervalSplitHint? {
+    val domain = axis.domain
+    fun transition(predicate: (BigDecimal) -> Boolean): Double? {
+        fun test(x: Double) = predicate(BigDecimal(at(x)))
         val first = test(domain.lower)
         if (first == test(domain.upper)) return null
         // Ordered signed bits give a bounded search even across zero and
@@ -101,4 +132,10 @@ internal class IdealCylinderHeight private constructor(
         val cut = Double.fromBits(ordered(lower))
         return cut.takeIf { it >= domain.lower && it < domain.upper && test(Math.nextUp(it)) != first }
     }
+    val cuts = sortedSetOf<Double>()
+    for (target in targets.distinct()) {
+        transition { it < target }?.let(cuts::add)
+        transition { it > target }?.let(cuts::add)
+    }
+    return if (cuts.isEmpty()) null else IntervalSplitHint(axis.name, cuts.first(), cuts.drop(1))
 }

@@ -363,7 +363,14 @@ private fun intervalOperation(
             }
             else -> null
         }
-        return if (origin == null) result else result.copy(origin = origin)
+        // Record only actual scalar instructions, not intermediate linear
+        // forms used in geometric enclosures or unrounded dot products.
+        val motion = when {
+            second is Number -> left.motion?.append(op, second.toDouble())
+            first is Number -> right.motion?.append(op, first.toDouble(), constantFirst = true)
+            else -> null
+        }
+        return if (origin == null && motion == null) result else result.copy(origin = origin, motion = motion)
     }
 
     return try {

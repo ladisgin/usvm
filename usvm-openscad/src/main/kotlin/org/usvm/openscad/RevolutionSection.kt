@@ -93,6 +93,8 @@ private fun RealInterval.maxMagnitude() = maxOf(abs(lower), abs(upper))
 private fun slack(reference: AffineValue, delta: Double) = reference.copy(
     bounds = reference.bounds + RealInterval(-delta, delta),
     error = reference.error + BigDecimal(delta), input = null, roundedOnce = false,
+    // The crossing is enclosed relative to a vertex, not equal to it.
+    origin = null, motion = null,
 )
 
 // On an edge strictly crossing x=cut, the crossing height lies between its endpoints.

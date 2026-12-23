@@ -30,6 +30,8 @@ class RevolutionSectionTest {
         val (low, high) = assertNotNull(clippedRevolutionSupports(revolve(face, w, r.negated())))
         assertEquals(r.negated().coefficients, low.coefficients)
         assertEquals(r.coefficients, high.coefficients)
+        assertNull(low.motion)
+        assertNull(high.motion)
         assertTrue(low.error.toDouble() < 0.0001 && high.error.toDouble() < 0.0001)
         for (x in listOf(4.0, 6.5, 9.0)) {
             assertTrue(-x in low.bounds.lower..low.bounds.upper)

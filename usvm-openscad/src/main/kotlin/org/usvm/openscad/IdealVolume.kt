@@ -43,7 +43,10 @@ private class VolumeProof(
     private var refineSum = false
     private var mayRefineCap = false
     private var refineCap = false
-    private var capSplit: IntervalSplitHint? = null
+    private val capHints = IdealCapHints()
+    private var hasHull = false
+    private var hasMovingShift = false
+    private var refineMotion = false
     private var opaqueMirror = false
     private var varyingGeometry = false
 
@@ -107,6 +110,7 @@ private class VolumeProof(
                     }
                     else -> box
                 }
+                if (op == "hull" && dim == 3) hasHull = true
                 val proof = when (op) {
                     "hull" -> idealVolumeHull(n, bound, ::charge)
                     "minkowski" -> if (bound != null && probing)
@@ -142,6 +146,7 @@ private class VolumeProof(
                 val transform = if (defaultMirror && op == "mirror" && n.labels.isEmpty() && n.values.isEmpty())
                     n.copy(labels = listOf("v"), values = listOf(listOf(1, 0, 0))) else n
                 val map = volumeMap(transform, dim)
+                if (map.translationZ?.motion != null) hasMovingShift = true
                 if (map.inverse == null) return Solid("singular", dim, box?.let(map.forward))
                 val empty = children.isNotEmpty() && children.all { it.empty }
                 val operand = children.singleOrNull()?.operand?.transform(n, map)
@@ -197,7 +202,7 @@ private class VolumeProof(
             val movingCap = s.primitive?.movingCap
             val relation = when {
                 refineZ && moving != null && z != null -> moving(p, z)
-                movingCap != null && cap != null -> movingCap(p, cap)
+                movingCap != null && cap != null && cap.motion == null -> movingCap(p, cap)
                 else -> classify(p)
             }
             return relation == if (inside) BoxRelation.INSIDE else BoxRelation.OUTSIDE
@@ -211,7 +216,7 @@ private class VolumeProof(
         val q = if (s.map == null) p else requireNotNull(s.map.inverse)(p)
         val localZ = if (s.map == null || !probing || dimension != 3) z
             else IdealProbeZ.through(z, p[2], s.map.translationZ)
-        val localCap = if (s.map == null) cap else cap?.through(s.map.translationZ)
+        val localCap = if (s.map == null) cap else cap?.through(s.map.translationZ, refineMotion)
         fun child(part: Solid, required: Boolean) = proves(part, q, required, localZ, localCap)
         return when (s.op) {
             "difference" -> if (inside) {
@@ -222,24 +227,50 @@ private class VolumeProof(
                 (1 until s.parts.size).any { child(s.parts[it], true) } || child(s.parts.first(), false)
             }
             "intersection" -> if (inside) s.parts.all { child(it, true) } else s.parts.any { child(it, false) }
-            "hull" -> inside && (s.parts.any { child(it, true) } || hullContains(s, p))
+            "hull" -> {
+                val frame = if (refineMotion) cap else null
+                if (inside) s.parts.any { child(it, true) } || hullContains(s, p, frame)
+                else frame != null && hullOutside(s, frame)
+            }
             // Sum candidates have their own local probes and reference frames.
             "minkowski" -> inside && (sumContains(s, q) || innerSumContains(s, q))
             else -> if (inside) s.parts.any { child(it, true) } else s.parts.all { child(it, false) }
         }
     }
 
+    // Both endpoints bound the entire cylinder in Z. To exclude a hull
+    // they must all lie in the SAME open half-space. A tilted cylinder
+    // or an unsupported operand invalidates this certificate.
+    private fun hullOutside(hull: Solid, frame: IdealCapProbe): Boolean {
+        var side = 0
+        fun endpoint(z: RealInterval, local: IdealCapProbe): Boolean {
+            charge()
+            val current = local.side(z)
+            if (side == 0) side = current
+            return current != 0 && current == side
+        }
+        fun visit(s: Solid, local: IdealCapProbe): Boolean {
+            charge()
+            if (s.empty) return true
+            s.primitive?.axis?.let { return endpoint(it.first, local) && endpoint(it.second, local) }
+            if (s.map == null && s.op != "union" && s.op != "hull") return false
+            val next = if (s.map == null) local else local.through(s.map.translationZ, true) ?: return false
+            return s.parts.all { visit(it, next) }
+        }
+        return visit(hull, frame) && side != 0
+    }
+
     // For any nonzero normal, the point in its sign octant strictly
     // exceeds the support of the probe. Thus no plane separates any
     // point of the probe from the interior of the convex hull.
-    private fun hullContains(hull: Solid, probe: VolumeAxes): Boolean {
+    private fun hullContains(hull: Solid, probe: VolumeAxes, frame: IdealCapProbe?): Boolean {
         if (!probing || dimension != 3) return false
         mayRefineHull = true
-        if (!refineHull) return false
+        if (!refineHull && frame == null) return false
         val maps = mutableListOf<VolumeMap>()
         val zero = RealInterval(0.0, 0.0)
         var covered = 0
-        fun endpoint(z: RealInterval): Boolean {
+        fun endpoint(z: RealInterval, local: IdealCapProbe?): Boolean {
             charge()
             var p = listOf(zero, zero, z)
             for (map in maps.asReversed()) {
@@ -248,7 +279,12 @@ private class VolumeProof(
             }
             var octant = 0
             for (i in probe.indices) {
-                if (p[i].lower > probe[i].upper) octant = octant or (1 shl i)
+                if (i == 2 && local != null) {
+                    when (local.side(z)) {
+                        0 -> return false
+                        1 -> octant = octant or (1 shl i)
+                    }
+                } else if (p[i].lower > probe[i].upper) octant = octant or (1 shl i)
                 else if (p[i].upper >= probe[i].lower) return false
             }
             covered = covered or (1 shl octant)
@@ -257,17 +293,18 @@ private class VolumeProof(
         // Both ends of a nonempty cylinder's axis belong to the closed
         // solid, including the apex of a cone. Only additive groups and
         // invertible maps preserve these witnesses on the way to the hull.
-        fun visit(s: Solid): Boolean {
+        fun visit(s: Solid, local: IdealCapProbe?): Boolean {
             charge()
             if (s.empty) return false
-            s.primitive?.axis?.let { return endpoint(it.first) || endpoint(it.second) }
+            s.primitive?.axis?.let { return endpoint(it.first, local) || endpoint(it.second, local) }
             if (s.map == null && s.op != "union" && s.op != "hull") return false
             if (s.map != null) maps.add(s.map)
-            val complete = s.parts.any { visit(it) }
+            val next = if (s.map == null) local else local?.through(s.map.translationZ, true)
+            val complete = s.parts.any { visit(it, next) }
             if (s.map != null) maps.removeAt(maps.lastIndex)
             return complete
         }
-        return visit(hull)
+        return visit(hull, frame)
     }
 
     // A prism contained in the stock gives a one-way certificate. The
@@ -385,8 +422,13 @@ private class VolumeProof(
         if (mayRefineCap && remaining > 0) {
             refineCap = true
             retry(root, query)?.let { return it }
-            capSplit?.let(onSplit)
         }
+        if (dimension == 3 && hasHull && hasMovingShift && capHints.split == null && remaining > 0) {
+            refineCap = true
+            refineMotion = true
+            retry(root, query)?.let { return it }
+        }
+        capHints.split?.let(onSplit)
         return unresolved()
     }
 
@@ -404,9 +446,7 @@ private class VolumeProof(
 
     private fun search(root: Solid, query: IntervalGeometryCheck.Probe): Boolean? {
         val p = query.box.axes
-        val cap = if (!refineCap) null else IdealCapProbe(p[2]) { height, reference, shift ->
-            if (capSplit == null) capSplit = height.hint(reference, shift)
-        }
+        val cap = if (!refineCap) null else IdealCapProbe(p[2], hints = capHints)
         if (proves(root, p, true, cap = cap)) return query.required == BoxRelation.INSIDE
         if (proves(root, p, false, cap = cap)) return query.required == BoxRelation.OUTSIDE
 
