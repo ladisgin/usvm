@@ -85,7 +85,7 @@ private fun base(n: BoundsNode, charge: () -> Unit, outer: VolumeAxes? = null): 
             }
         }
         "circle" -> {
-            val args = geometryArguments(n.labels, n.values, listOf("r"), fragments + "d")
+            val args = idealCircleArguments(n)
             if (args["d"] == null && args["r"] == null && ("d" in args || "r" in args)) return null
             val radius = if (args["d"] != null) (numeric(args["d"]) ?: return null) * half
                 else numeric(args["r"] ?: 1) ?: return null
@@ -138,6 +138,32 @@ private fun joined(
 private fun section(n: BoundsNode, covers: IdealProfileCovers, charge: () -> Unit): Section? {
     charge()
     if (n.children.isEmpty()) return base(n, charge)
+    if (n.operator == "offset") {
+        val child = n.children.singleOrNull() ?: return null
+        if (child.operator != "square" && child.operator != "offset") return null
+        val source = section(child, covers, charge) ?: return null
+        val bounds = idealProfileEnvelope(n, source.bounds, charge) ?: return null
+        val args = geometryArguments(n.labels, n.values, listOf("r"), fragments + setOf("delta", "chamfer"))
+        // An inward miter on a rectangle moves all four sides in by
+        // -delta. Test the entire enlarged probe against the original
+        // rectangle, even when the erosion may collapse one dimension.
+        val margin = if ("delta" in args) {
+            if (child.operator != "square" || args["chamfer"] == true) return null
+            val delta = numeric(args["delta"]) ?: return null
+            if (delta.upper > 0.0) return null
+            RealInterval(delta.lower, -delta.lower)
+        } else {
+            // Outward rounding retains the core. Its outer envelope above
+            // must still include the added rim, including in a difference.
+            val radius = numeric(args["r"]) ?: return null
+            if (radius.lower < 0.0) return null
+            null
+        }
+        return Section(bounds) { p ->
+            charge()
+            source.contains(if (margin == null) p else p.map { it + margin })
+        }
+    }
     val transformed = n.operator in setOf("translate", "rotate", "scale", "multmatrix")
     if (!transformed && n.operator !in setOf("union", "difference", "hull", "intersection")) return null
     val parts = n.children.map { section(it, covers, charge) ?: return null }

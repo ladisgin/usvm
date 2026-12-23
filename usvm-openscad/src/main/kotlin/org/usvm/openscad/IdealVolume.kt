@@ -14,6 +14,7 @@ private class Solid(
     val svg: IdealSvgRegion? = null,
     val sweep: IdealSvgSweep? = null,
     val operand: RoundOperand? = primitive?.operand,
+    val offsetProfile: Boolean = op == "offset" || dim == 2 && parts.any { it.offsetProfile },
 )
 
 private fun envelope(parts: List<Solid>): VolumeAxes? {
@@ -122,7 +123,8 @@ private class VolumeProof(
                 val height = if (outer == null) idealExtrusionHeight(n) else null
                 if (svg != null)
                     return Solid(op, 3, outer, height = height, sweep = idealSvgSweep(n, svg, expanded = box == null))
-                Solid(op, 3, outer, primitive = idealVolumeExtrusion(n, outer, profileCovers, ::charge), height = height)
+                Solid(op, 3, outer, primitive = idealVolumeExtrusion(n, outer, profileCovers, ::charge),
+                    height = height, offsetProfile = parts.any { it.offsetProfile })
             }
             "square", "polygon", "circle", "polyhedron", "offset", "projection", "rotate_extrude" -> {
                 if (op == "offset" && svg != null) {
@@ -195,7 +197,7 @@ private class VolumeProof(
         }
     }
 
-    private class Seed(val extent: VolumeAxes, val cuts: Int, val imported: Boolean)
+    private class Seed(val extent: VolumeAxes, val cuts: Int, val imported: Boolean, val offsetProfile: Boolean)
 
     // Candidate locations only. Neither a primitive's envelope nor a
     // positive occurrence alone suffices to certify the final object.
@@ -213,7 +215,7 @@ private class VolumeProof(
                     charge()
                     box = map.forward(box)
                 }
-                found.add(Seed(box, cuts, imported))
+                found.add(Seed(box, cuts, imported, s.offsetProfile && !imported))
             }
             if (s.op == "minkowski") return
             if (s.map != null) maps.add(s.map)
@@ -297,7 +299,16 @@ private class VolumeProof(
 
     private fun witness(root: Solid): VolumeAxes? {
         val seeds = seeds(root)
-        betweenFaces(root, seeds)?.let { return it }
+        // An additional extrusion can push a thin web past the eight-seed
+        // face search limit. Preserve the original candidates first. Every
+        // proposed box must still pass the entire tree, including offsets.
+        if (seeds.none { it.offsetProfile }) return betweenFaces(root, seeds) ?: aroundSeeds(root, seeds)
+        val (offsets, others) = seeds.partition { it.offsetProfile }
+        return betweenFaces(root, others) ?: aroundSeeds(root, others)
+            ?: betweenFaces(root, seeds) ?: aroundSeeds(root, offsets)
+    }
+
+    private fun aroundSeeds(root: Solid, seeds: List<Seed>): VolumeAxes? {
         // Nested subtractions often leave narrow supports inside a hollow shell.
         val material = seeds.filter { it.cuts % 2 == 0 }
         val positive = if (dimension == 2) material.sortedByDescending { seed ->

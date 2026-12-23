@@ -632,6 +632,7 @@ def execute(args, *, series=None, specs=None):
         snapshot = SourceSnapshot()
         extra["snapshot"] = snapshot
     program = compiler(source, domains, libraries=roots, geometry=geometry, **extra,
+                       continuous=bool(continuous),
                        preset_keys=domains.keys() - preset.explicit if preset else (),
                        diagnose_use_errors=args.diagnose_use_errors,
                        check_primitive_arguments=args.check_primitive_arguments, check_operands=args.check_operands,

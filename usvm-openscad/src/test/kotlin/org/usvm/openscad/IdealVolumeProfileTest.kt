@@ -30,6 +30,23 @@ class IdealVolumeProfileTest {
     }
 
     @Test
+    fun positionalFlagsDoNotOverrideANumericCircleDiameter() {
+        val expected = bounds(shape("circle", "d" to 5.25, "\$fn" to 36))
+        for (flag in listOf(false, true, null)) {
+            val circle = shape("circle", "d" to 5.25, "\$fn" to 36, null to flag)
+            assertEquals(expected, bounds(circle))
+            val solid = requireNotNull(idealAreaPrimitive(circle, expected) {})
+            assertEquals(BoxRelation.INSIDE, solid.classify(listOf(RealInterval(2.0, 2.1), RealInterval(-.1, .1))))
+        }
+        for (circle in listOf(
+            shape("circle", "d" to 4, null to false, null to false),
+            shape("circle", "d" to 4, "r" to 1, null to false),
+            shape("circle", "d" to 4, null to 1),
+            shape("circle", "d" to null, null to false),
+        )) assertFailsWith<UnsupportedOperationException> { bounds(circle) }
+    }
+
+    @Test
     fun verticesAreChargedAndOuterBoundsDoNotAssumeConvexity() {
         val points = listOf(listOf(2, 0), listOf(4, -1), listOf(3, 0), listOf(4, 0))
         assertEquals(rect, bounds(shape("polygon", "points" to points, "paths" to null)))

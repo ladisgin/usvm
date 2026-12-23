@@ -16,6 +16,20 @@ private fun dimension(v: Any?): RealInterval? {
     return x.takeIf { it.extent() <= profileLimit }
 }
 
+// In OpenSCAD 2021.01 the only positional circle parameter is r, even
+// after named d and fragment settings. With a numeric diameter a Boolean
+// or undefined radius has no effect. Keep rejecting repeated parameters
+// and conflicting numeric radii rather than suppressing their diagnostics.
+internal fun idealCircleArguments(node: BoundsNode): Map<String, Any?> {
+    val index = node.labels.indexOf(null)
+    val diameter = node.labels.indexOf("d")
+    val placeholder = index >= 0 && diameter >= 0 && dimension(node.values[diameter]) != null &&
+        (node.values[index] == null || node.values[index] is Boolean)
+    val labels = if (placeholder) node.labels.map { it ?: "r" } else node.labels
+    val args = geometryArguments(labels, node.values, listOf("r"), fragmentOptions + "d")
+    return if (placeholder) args - "r" else args
+}
+
 private fun pair(v: Any?): ProfileEnvelope? {
     if (v !is List<*>) return List(2) { dimension(v) ?: return null }
     if (v.size != 2) return null
@@ -100,7 +114,7 @@ internal fun idealProfileEnvelope(
         }
         "circle" -> {
             if (!leaf) return null
-            val a = args("r", extra = fragmentOptions + "d")
+            val a = idealCircleArguments(node)
             if (a["r"] != null && a["d"] != null) return null
             if (a["d"] == null && a["r"] == null && ("d" in a || "r" in a)) return null
             val r = if (a["d"] != null) (dimension(a["d"]) ?: return null) * halfSize

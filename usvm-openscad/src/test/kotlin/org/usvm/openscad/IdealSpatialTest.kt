@@ -43,6 +43,22 @@ class IdealSpatialTest {
     }
 
     @Test
+    fun partialCoverageRefutesBothUniversalContractsOnARotatedBox() {
+        val cube = BoundsNode("cube", listOf("size", "center"), listOf(4, true), emptyList())
+        val body = BoundsNode("rotate", listOf("a"), listOf(45), listOf(cube))
+        val box = GeometryBox(listOf(RealInterval(-.1, .1), RealInterval(-.1, .1), RealInterval(1.5, 2.5)))
+        fun relation(kind: String, budget: Int): String {
+            val expected = if (kind == "disjoint_box") BoxRelation.OUTSIDE else BoxRelation.INSIDE
+            val check = IntervalGeometryCheck.Probe(box, expected, kind == "intersects_box")
+            return idealSpatialObservation(listOf(body), IdealSpatialContract(kind, check), budget)["relation"].asString
+        }
+        for (kind in listOf("contains_box", "intersects_box", "disjoint_box")) {
+            assertEquals(if (kind == "intersects_box") "satisfied" else "violated", relation(kind, 20))
+            assertEquals("undetermined", relation(kind, 2))
+        }
+    }
+
+    @Test
     fun centeredPrismsCanUseTheCommonInteriorProof() {
         val centered = prism().children.single().copy(labels = listOf("height", "center"), values = listOf(4, true))
         assertEquals("satisfied", pair(centered, centered))

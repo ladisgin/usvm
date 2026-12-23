@@ -72,8 +72,18 @@ internal fun idealSpatialObservation(
     } else if (probe != null) {
         fun relationAt(box: GeometryBox) = unionRelations(roots.map { classify(it, box) })
         when (val relation = relationAt(probe.box)) {
-            BoxRelation.UNKNOWN -> if (probe.partialOverlap && visits > 0 &&
-                overlapsByStrips(probe.box, maxNodes / visits - 1, { roots }, ::relationAt)) true else null
+            BoxRelation.UNKNOWN -> {
+                // Each strip is checked against the whole CSG and every
+                // input. One common interior strip also refutes disjointness.
+                val remaining = if (visits == 0) 0 else maxOf(0, maxNodes / visits - 1)
+                when {
+                    remaining == 0 -> null
+                    probe.partialOverlap || probe.required == BoxRelation.OUTSIDE ->
+                        if (overlapsByStrips(probe.box, remaining, { roots }, ::relationAt)) probe.partialOverlap else null
+                    faceStrips(probe.box).take(remaining).any { relationAt(it) == BoxRelation.OUTSIDE } -> false
+                    else -> null
+                }
+            }
             else -> relation == probe.required
         }
     } else {

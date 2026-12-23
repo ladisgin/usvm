@@ -44,6 +44,21 @@ class IdealSpatialTests(unittest.TestCase):
         self.run_model(plate.replace("r=2", "r=-2"), BOX, (3, "inconclusive"))
         self.run_model(plate + 'assert(false);', BOX, (3, "inconclusive"))
 
+    def test_rounded_aperture_and_mixed_circle_arguments(self):
+        plate = """difference() {
+          cube([12,12,2],center=true);
+          linear_extrude(4,center=true)
+            offset(r=1,$fn=36) offset(delta=-1) square([8+x,8],center=true);
+          translate([5,0,0]) linear_extrude(4,center=true)
+            circle(d=1.5,$fn=36,false);
+        }"""
+        def probe(x):
+            return dict(kind="disjoint_box", min=[x-.05,-.05,-.2], max=[x+.05,.05,.2])
+        for x in (2.5, 5):
+            self.run_model(plate, probe(x), (0, "ideal_satisfied"), domain=(0, .5))
+        # Beyond even the conservative outer bound (4.25 + 1).
+        self.run_model(plate, probe(-5.5), (1, "ideal_violated"), domain=(0, .5))
+
     def test_intersection_needs_only_one_interior_strip(self):
         body = "translate([x,0,0]) cube(2);"
         probe = dict(kind="intersects_box", min=[-1, .25, .25], max=[1, 1.75, 1.75])

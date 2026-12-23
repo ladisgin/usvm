@@ -289,6 +289,12 @@ counts. Native enumeration and continuous inputs reject this option.
 
 ### Observing echo
 
+With continuous inputs an unobserved `echo(str(...))` evaluates the
+operands in order without requiring one printed representation over the
+whole interval. This also applies to directly nested built-in `str` calls.
+User-defined functions, assertions, module children and strings used by
+the program still undergo their usual evaluation.
+
 ```sh
 "$cli" analyze model.scad --observe-echo --inputs '{"x":[0,1]}'
 ```
@@ -948,7 +954,8 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
 * The general classifier for `contains_box`, `intersects_box` and `disjoint_box`
   on cubes, faceted cylinders, translations, rotations, unions, differences
   and intersections retains conservative spatial margins. A fully covered positive-volume
-  strip inside the probe suffices for `intersects_box`. If the classifier cannot
+  strip inside the probe proves `intersects_box` and refutes `disjoint_box`.
+  A strictly exterior face strip refutes `contains_box`. If the classifier cannot
   prove overlap or separation, the ideal result remains undetermined. A positive-radius
   cylinder with nonpositive height is empty. If its height can vanish or
   become very small, strict Z separation from its entire possible extent
@@ -1032,12 +1039,19 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   this interior proof. Exclusion still accounts for the entire profile,
   including curved parts and masks. A twisted sweep uses separate
   outer bounds for union members. Extruded text can be excluded by height
-  even without glyph extents. Projections and round offsets supply only
-  outer bounds. A hull contains its operands. For a polyhedron made of two
+  even without glyph extents. A circle with a numeric diameter can also
+  carry a single Boolean or undefined positional radius after named
+  arguments. Projections supply only outer bounds. A hull contains its
+  operands. For a polyhedron made of two
   strictly convex horizontal faces, a box between the two planes and
   strictly inside both projected faces is inside the hull.
 * A nonpositive `offset(delta=...)` preserves the original outer
-  envelope. A positive miter can extend beyond that envelope by more
+  envelope. For a straight extrusion of a rectangle, an inward miter
+  leaves a provable core if the probe expanded by the largest inset
+  fits strictly inside the original rectangle. An outward
+  `offset(r=...)` retains that core and may extend beyond it. Its
+  whole outer envelope is used for separation. A positive miter can
+  extend beyond the original envelope by more
   than the specified distance. In that case no general XY bound is used.
 * In the 2021.01 CGAL profile a structurally recognized embedded ASCII
   DXF drawing (layer 0 lines, arcs and circles) can accompany a proof

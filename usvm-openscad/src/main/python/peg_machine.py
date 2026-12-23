@@ -1379,9 +1379,10 @@ OPERAND_CHECKS["all"] = set.union(*OPERAND_CHECKS.values())
 class SourceMachine:
     ASSET_LIMIT = 16 * 1024 * 1024
 
-    def __init__(self, project, overrides, geometry=False, observe_echo=False, *, preset_keys=(), track_probes=False,
-                 track_signed_slots=False, check_primitive_arguments=False, check_operands=None):
+    def __init__(self, project, overrides, geometry=False, observe_echo=False, *, continuous=False, preset_keys=(),
+                 track_probes=False, track_signed_slots=False, check_primitive_arguments=False, check_operands=None):
         self.observe_echo = observe_echo
+        self.continuous = continuous
         self.unavailable_calls = []
         self.project = project
         # Presets replace existing root assignments. Only -D introduces
@@ -2067,10 +2068,18 @@ class SourceCompiler(Compiler):
     def echo(self, node, env, body):
         if self.machine.observe_echo:
             return ["echo", self.span.position(node), self.arguments(node.arguments, env), body]
-        return self.evaluate_args(node.arguments, env, body)
+        return self.evaluate_args(node.arguments, env, body, discard_format=self.machine.continuous)
 
-    def evaluate_args(self, arguments, env, body):
-        bindings = [[self.fresh("argument"), value] for _, value in self.arguments(arguments, env)]
+    def evaluate_args(self, arguments, env, body, *, discard_format=False):
+        def discarded(value):
+            # A resolved built-in str used only to print need not have one
+            # spelling across a real interval. A vector evaluates the same
+            # operands once, in order, including any calls and assertions.
+            if discard_format and value[:2] == ["op", "str"]:
+                return ["vec", *(discarded(arg) for arg in value[2:])]
+            return value
+
+        bindings = [[self.fresh("argument"), discarded(value)] for _, value in self.arguments(arguments, env)]
         return ["let", bindings, body] if bindings else body
 
     def bind(self, assignments, env):
@@ -2780,7 +2789,7 @@ class SourceCompiler(Compiler):
 
 
 def compile_source(source, domains, *, libraries=(), function=None, module=None, contract=None, geometry=None,
-                   observe_echo=False, inspect_faces=False, inspect_complexity=False, suggest_probes=False,
+                   continuous=False, observe_echo=False, inspect_faces=False, inspect_complexity=False, suggest_probes=False,
                    track_probes=False, track_signed_slots=False, radial_probes=False, ideal_z=False, ideal_csg=False,
                    diagnose_use_errors=False, check_primitive_arguments=False, check_operands=None,
                    snapshot=None, preset_keys=()):
@@ -2821,7 +2830,7 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
         try:
             program = _lower_project(project, source, domains, function, module, contract, geometry,
                                      observe_echo, observation, ideal_key, build_csg, preset_keys,
-                                     check_primitive_arguments, check_operands, track_signed_slots)
+                                     check_primitive_arguments, check_operands, track_signed_slots, continuous)
             if project.invalid_strings:
                 _lower_invalid_strings(program)
             if radial_probes:
@@ -2835,13 +2844,13 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
 
 def _lower_project(project, source, domains, function, module, contract, geometry,
                    observe_echo, observation, ideal_key, build_csg, preset_keys,
-                   check_primitive_arguments, check_operands, track_signed_slots):
+                   check_primitive_arguments, check_operands, track_signed_slots, continuous):
     scope = project.scope(project.root)
     name = next((item for item in (function, module, contract) if item is not None), None)
     # Capture command-line inputs in dynamic machine bindings so a formal with
     # the same name cannot shadow an OpenSCAD -D override in another library.
     overrides = {param: "$#input:" + param for param in domains} if name is None else {}
-    machine = SourceMachine(project, overrides, build_csg, observe_echo, preset_keys=preset_keys,
+    machine = SourceMachine(project, overrides, build_csg, observe_echo, continuous=continuous, preset_keys=preset_keys,
                             track_probes=observation == "track_probes", track_signed_slots=track_signed_slots,
                             check_primitive_arguments=check_primitive_arguments, check_operands=check_operands)
     def postcondition(shapes):
