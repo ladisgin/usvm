@@ -127,27 +127,40 @@ internal fun idealAreaPrimitive(n: BoundsNode, outer: VolumeAxes, charge: () -> 
     }
 }
 
-private fun section(n: BoundsNode, charge: () -> Unit): Section? {
+private fun joined(
+    parts: List<Section>, nodes: List<BoundsNode>, covers: IdealProfileCovers,
+): (VolumeAxes) -> Boolean {
+    if (parts.size == 1) return parts.single().contains
+    val across = covers.union(nodes)
+    return { p -> parts.any { it.contains(p) } || across(p) }
+}
+
+private fun section(n: BoundsNode, covers: IdealProfileCovers, charge: () -> Unit): Section? {
     charge()
     if (n.children.isEmpty()) return base(n, charge)
     val transformed = n.operator in setOf("translate", "rotate", "scale", "multmatrix")
     if (!transformed && n.operator !in setOf("union", "difference", "hull", "intersection")) return null
-    val parts = n.children.map { section(it, charge) ?: return null }
+    val parts = n.children.map { section(it, covers, charge) ?: return null }
     val bounds = List(2) { i ->
         RealInterval(parts.minOf { it.bounds[i].lower }, parts.maxOf { it.bounds[i].upper })
     }
     if (transformed) {
         val map = volumeMap(n, 2)
         val inverse = map.inverse ?: return null
+        // Pull back once so an uncertain common translation moves the
+        // seam and both adjacent strips together.
+        val contains = joined(parts, n.children, covers)
         return Section(map.forward(bounds)) { p ->
             charge()
-            val q = inverse(p)
-            parts.any { it.contains(q) }
+            contains(inverse(p))
         }
     }
     if (n.labels.isNotEmpty()) return null
     return when (n.operator) {
-        "union", "hull" -> Section(bounds) { p -> charge(); parts.any { it.contains(p) } }
+        "union", "hull" -> {
+            val contains = joined(parts, n.children, covers)
+            Section(bounds) { p -> charge(); contains(p) }
+        }
         "intersection" -> Section(bounds) { p -> charge(); parts.all { it.contains(p) } }
         "difference" -> Section(parts.first().bounds) { p ->
             charge()
@@ -163,7 +176,9 @@ private fun section(n: BoundsNode, charge: () -> Unit): Section? {
 /** Strict interior for an unscaled straight prism, and strict exterior
  * from the swept envelopes of separate planar operands even with twist.
  * A union distributes over the sweep. A hull or difference must stay whole. */
-internal fun idealVolumeExtrusion(n: BoundsNode, outer: VolumeAxes?, charge: () -> Unit): VolumePrimitive? {
+internal fun idealVolumeExtrusion(
+    n: BoundsNode, outer: VolumeAxes?, covers: IdealProfileCovers = IdealProfileCovers(), charge: () -> Unit,
+): VolumePrimitive? {
     if (n.operator != "linear_extrude" || outer?.size != 3 || n.children.isEmpty()) return null
     val args = geometryArguments(n.labels, n.values, listOf("height"),
         fragments + setOf("center", "convexity", "twist", "slices", "scale"))
@@ -183,10 +198,11 @@ internal fun idealVolumeExtrusion(n: BoundsNode, outer: VolumeAxes?, charge: () 
             charge()
             return child.children.all(::add)
         }
-        parts.add(section(child, charge) ?: return false)
+        parts.add(section(child, covers, charge) ?: return false)
         return true
     }
     if (!n.children.all(::add) || parts.isEmpty()) return null
+    val contains = joined(parts, n.children, covers)
     // Include both twist conventions, all intermediate angles and the
     // straight chords between successive positions of the same component.
     val sweep = if (angle == 0.0) parts.map { it.bounds } else {
@@ -203,8 +219,7 @@ internal fun idealVolumeExtrusion(n: BoundsNode, outer: VolumeAxes?, charge: () 
         val xy = p.take(2)
         when {
             z == BoxRelation.OUTSIDE || sweep.all { charge(); separated(it, xy) } -> BoxRelation.OUTSIDE
-            angle == 0.0 && z == BoxRelation.INSIDE &&
-                parts.any { it.contains(xy) } -> BoxRelation.INSIDE
+            angle == 0.0 && z == BoxRelation.INSIDE && contains(xy) -> BoxRelation.INSIDE
             angle == 0.0 && parts.all { part ->
                 charge()
                 separated(part.bounds, xy) || part.polygon?.let { outsideEdge(it, xy, charge) } == true

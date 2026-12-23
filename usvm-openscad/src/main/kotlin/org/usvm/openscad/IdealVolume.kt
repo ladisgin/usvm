@@ -29,6 +29,7 @@ private class VolumeProof(
     private val dimension: Int,
 ) {
     private val imports = IdealSvgImports(assets, ::charge)
+    private val profileCovers = IdealProfileCovers(remaining)
     private fun charge() {
         if (--remaining < 0) throw DiagramBudgetExceeded("Ideal volume traversal budget exceeded")
     }
@@ -103,7 +104,7 @@ private class VolumeProof(
                 val height = if (outer == null) idealExtrusionHeight(n) else null
                 if (svg != null)
                     return Solid(op, 3, outer, height = height, sweep = idealSvgSweep(n, svg, expanded = box == null))
-                Solid(op, 3, outer, primitive = idealVolumeExtrusion(n, outer, ::charge), height = height)
+                Solid(op, 3, outer, primitive = idealVolumeExtrusion(n, outer, profileCovers, ::charge), height = height)
             }
             "square", "polygon", "circle", "polyhedron", "offset", "projection", "rotate_extrude" -> {
                 if (op == "offset" && svg != null) {

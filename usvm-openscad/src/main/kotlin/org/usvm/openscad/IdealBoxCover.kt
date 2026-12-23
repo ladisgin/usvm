@@ -73,18 +73,25 @@ private class BoxProof(private val dim: Int, maxNodes: Int) {
         return BoxCover(listOf(bounds.map { extent(it.lo) }), listOf(bounds.map { extent(it.hi) }))
     }
 
-    private fun translate(n: BoundsNode, group: BoxCover): BoxCover {
+    private fun offset(n: BoundsNode): Cell {
         val raw = geometryArguments(n.labels, n.values, listOf("v"))["v"] as? List<*> ?: unavailable()
         if (raw.size !in 2..3) unavailable()
-        val offset = raw.map(::number) + number(0)
-        fun move(box: Cell, inward: Boolean): Cell {
-            charge(dim)
-            return box.mapIndexed { i, axis ->
-                val v = offset[i]
-                if (inward) BoxSpan(axis.lo + v.hi, axis.hi + v.lo) else BoxSpan(axis.lo + v.lo, axis.hi + v.hi)
-            }
+        return raw.map(::number) + number(0)
+    }
+
+    private fun move(box: Cell, offset: Cell, inward: Boolean): Cell {
+        charge(dim)
+        return box.mapIndexed { i, axis ->
+            val v = offset[i]
+            if (inward) BoxSpan(axis.lo + v.hi, axis.hi + v.lo) else BoxSpan(axis.lo + v.lo, axis.hi + v.hi)
         }
-        return BoxCover(group.inner.map { move(it, true) }.filter { it.solid() }, group.outer.map { move(it, false) })
+    }
+
+    private fun moveInner(cells: Cells, v: Cell) = cells.map { move(it, v, true) }.filter { it.solid() }
+
+    private fun translate(n: BoundsNode, group: BoxCover): BoxCover {
+        val v = offset(n)
+        return BoxCover(moveInner(group.inner, v), group.outer.map { move(it, v, false) })
     }
 
     private fun subtract(source: Cells, masks: Cells): Cells {
@@ -151,6 +158,30 @@ private class BoxProof(private val dim: Int, maxNodes: Int) {
         return subtract(listOf(expanded), inner).isEmpty()
     }
 
+    // Only descend through additive groups in an already validated
+    // section. In particular, skip a difference or intersection as a
+    // whole. Its first operand alone need not contribute any material.
+    private fun rectangles(nodes: List<BoundsNode>): Cells = nodes.flatMap { n ->
+        charge()
+        val cells = when (n.operator) {
+            "square" -> primitive(n).inner
+            "union" -> rectangles(n.children)
+            "translate" -> moveInner(rectangles(n.children), offset(n))
+            else -> emptyList()
+        }
+        charge(cells.size)
+        cells
+    }
+
+    fun profile(nodes: List<BoundsNode>): (VolumeAxes) -> Boolean {
+        val inner = rectangles(nodes)
+        if (inner.size < 2) return { false }
+        return { axes ->
+            charge(dim)
+            coversInterior(axes.map { BoxSpan(BigDecimal(it.lower), BigDecimal(it.upper)) }, inner)
+        }
+    }
+
     fun check(roots: List<BoundsNode>, query: IntervalGeometryCheck.Probe): Boolean? {
         val cover = group(roots)
         charge(dim)
@@ -170,6 +201,29 @@ private class BoxProof(private val dim: Int, maxNodes: Int) {
             if (box.indices.none { box[it].separated(part[it]) }) return null
         }
         return !query.partialOverlap
+    }
+}
+
+/** Share a bounded optional proof across all sections of one volume
+ * query. Only an interior predicate escapes, never an exterior estimate. */
+internal class IdealProfileCovers(maxNodes: Int = 65536) {
+    private val proof = BoxProof(2, maxNodes)
+
+    fun union(nodes: List<BoundsNode>): (VolumeAxes) -> Boolean {
+        val contains by lazy(LazyThreadSafetyMode.NONE) {
+            try {
+                proof.profile(nodes)
+            } catch (_: NoBoxCover) {
+                null
+            }
+        }
+        return { axes ->
+            try {
+                contains?.invoke(axes) == true
+            } catch (_: NoBoxCover) {
+                false
+            }
+        }
     }
 }
 

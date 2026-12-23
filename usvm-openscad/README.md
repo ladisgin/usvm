@@ -985,7 +985,12 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   Undefined dimensions cannot establish that a cutter is empty.
 * A straight, unscaled extrusion can certify material inside a square,
   faceted disk or single polygon with a verified fan, including supported
-  planar transforms and Boolean combinations. A twisted sweep uses separate
+  planar transforms and Boolean combinations. Inside a union, adjacent
+  translated squares can jointly cover a probe even if the profile also
+  has rounded ends. The checker tests the union in local coordinates
+  before a shared transform. Only guaranteed rectangles count towards
+  this interior proof. Exclusion still accounts for the entire profile,
+  including curved parts and masks. A twisted sweep uses separate
   outer bounds for union members. Extruded text can be excluded by height
   even without glyph extents. Projections and round offsets supply only
   outer bounds. A hull contains its operands. For a polyhedron made of two
