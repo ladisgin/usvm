@@ -20,6 +20,7 @@ private val half = RealInterval(.5, .5)
 internal class VolumeMap(
     val forward: (VolumeAxes) -> VolumeAxes,
     val inverse: ((VolumeAxes) -> VolumeAxes)?,
+    val translationZ: AffineValue? = null,
 )
 
 // The determinant is the product of the pivots. Each pivot must
@@ -53,16 +54,22 @@ internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap {
         if (v !is List<*> || v.size !in 2..3) rejectVolume("expected a vector")
         return if (v.size == 2) v.map(::number) + z else v.map(::number)
     }
-    fun diagonal(scale: VolumeAxes, shift: VolumeAxes): VolumeMap {
+    fun diagonal(scale: VolumeAxes, shift: VolumeAxes, translationZ: AffineValue? = null): VolumeMap {
         if (scale.take(dim).any { it.lower <= 0 && it.upper >= 0 }) rejectVolume("possibly singular transform")
         return VolumeMap(
             { p -> List(dim) { p[it] * scale[it] + shift[it] } },
             { p -> List(dim) { (p[it] - shift[it]) / scale[it] } },
+            translationZ,
         )
     }
     fun arg(key: String) = geometryArguments(node.labels, node.values, listOf(key))[key]
     return when (node.operator) {
-        "translate" -> diagonal(List(3) { one }, vector(arg("v"), zero))
+        "translate" -> {
+            val raw = arg("v")
+            val shift = vector(raw, zero)
+            val dz = if (shift[2] == zero) unchangedZ else AffineValue.of((raw as? List<*>)?.getOrNull(2))
+            diagonal(List(3) { one }, shift, dz)
+        }
         "mirror" -> idealVolumeMirror(node, dim, ::number)
         "scale" -> {
             val v = arg("v")
@@ -123,7 +130,8 @@ internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap {
                     q[k] = x * s + y * c
                 }
                 q.take(dim)
-            }, { p -> inverseEuler(padded(p), angles).take(dim) })
+            }, { p -> inverseEuler(padded(p), angles).take(dim) },
+                if (angles[0] == zero && angles[1] == zero) unchangedZ else null)
         }
         else -> rejectVolume("unsupported transform")
     }
@@ -132,6 +140,7 @@ internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap {
 internal class VolumePrimitive(
     val outer: VolumeAxes,
     val operand: RoundOperand? = null,
+    val movingCube: ((VolumeAxes, IdealProbeZ) -> BoxRelation)? = null,
     val classify: (VolumeAxes) -> BoxRelation,
 )
 
@@ -218,8 +227,17 @@ internal fun volumePrimitive(node: BoundsNode, chargeFacet: (() -> Unit)? = null
         if (sizes.any { it.upper <= 0.0 }) return null
         val spans = sizes.map { span(it, centered) }
         val stock = if (chargeFacet != null) RoundStock(spans.map { it.first }, spans.map { it.second }) else null
-        return VolumePrimitive(spans.map { RealInterval(it.first.lower, it.second.upper) }, stock) { p ->
-            intersectRelations(spans.mapIndexed { i, (lo, hi) -> slab(p[i], lo, hi, 0.0) })
+        val height = axes[2] as? AffineValue
+        fun relation(p: VolumeAxes, z: IdealProbeZ?): BoxRelation = intersectRelations(
+            spans.mapIndexed { i, (lo, hi) ->
+                val local = slab(p[i], lo, hi, 0.0)
+                if (i == 2 && local == BoxRelation.UNKNOWN && z != null && height != null)
+                    z.relation(height, centered) else local
+            }
+        )
+        val moving = if (height == null) null else ::relation
+        return VolumePrimitive(spans.map { RealInterval(it.first.lower, it.second.upper) }, stock, moving) { p ->
+            relation(p, null)
         }
     }
 

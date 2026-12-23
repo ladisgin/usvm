@@ -49,10 +49,18 @@ internal fun idealSpatialObservation(
     assets: Map<String, ByteArray> = emptyMap(), defaultMirror: Boolean = false,
 ): JsonObject {
     var visits = 0
-    fun classify(node: BoundsNode, box: GeometryBox): BoxRelation {
+    var movingCube = false
+    fun classify(node: BoundsNode, box: GeometryBox, translated: Boolean = false): BoxRelation {
         visits++
+        val moving = translated || (node.operator == "translate" &&
+            (node.values.singleOrNull() as? List<*>)?.getOrNull(2) is AffineValue)
+        if (moving && node.operator == "cube") {
+            movingCube = movingCube || node.values.any { value ->
+                value is AffineValue || value is List<*> && value.getOrNull(2) is AffineValue
+            }
+        }
         return classifyGeometry(node.operator, node.labels, node.values, node.children.size, box,
-            allowEmptyCylinder = true, ideal = true) { index, local -> classify(node.children[index], local) }
+            allowEmptyCylinder = true, ideal = true) { index, local -> classify(node.children[index], local, moving) }
     }
     val result = JsonObject()
     val probe = contract.probe
@@ -75,13 +83,25 @@ internal fun idealSpatialObservation(
             BoxRelation.UNKNOWN -> {
                 // Each strip is checked against the whole CSG and every
                 // input. One common interior strip also refutes disjointness.
-                val remaining = if (visits == 0) 0 else maxOf(0, maxNodes / visits - 1)
-                when {
+                val cost = visits
+                val remaining = if (cost == 0) 0 else maxOf(0, maxNodes / cost - 1)
+                val stripResult = when {
                     remaining == 0 -> null
                     probe.partialOverlap || probe.required == BoxRelation.OUTSIDE ->
-                        if (overlapsByStrips(probe.box, remaining, { roots }, ::relationAt)) probe.partialOverlap else null
+                        if (overlapsByStrips(probe.box, remaining, { visits += cost; roots }, ::relationAt))
+                            probe.partialOverlap else null
                     faceStrips(probe.box).take(remaining).any { relationAt(it) == BoxRelation.OUTSIDE } -> false
                     else -> null
+                }
+                // The guarded classifier treats shift and height independently.
+                // Keep its known answers and spend only spare visits on the
+                // affine proof, including narrow positive-volume subsets.
+                if (stripResult != null || !movingCube || maxNodes - visits <= cost) stripResult else try {
+                    idealVolumeProbe(roots, probe, maxNodes - visits, assets, defaultMirror, afterGuarded = true)
+                } catch (_: DiagramBudgetExceeded) {
+                    null
+                } catch (_: UnsupportedOperationException) {
+                    null
                 }
             }
             else -> relation == probe.required

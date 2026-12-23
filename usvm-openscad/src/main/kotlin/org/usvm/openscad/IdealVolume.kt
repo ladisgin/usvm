@@ -34,6 +34,8 @@ private class VolumeProof(
     private val drawings = IdealDxfOperands(assets, ::charge)
     private val profileCovers = IdealProfileCovers(remaining)
     private var hasRoundedBox = false
+    private var mayRefineZ = false
+    private var refineZ = false
     private fun charge() {
         if (--remaining < 0) throw DiagramBudgetExceeded("Ideal volume traversal budget exceeded")
     }
@@ -144,7 +146,7 @@ private class VolumeProof(
 
     // A proof is directional. In particular, the exterior of every operand
     // of a hull does not imply the exterior of the hull itself.
-    private fun proves(s: Solid, p: VolumeAxes, inside: Boolean): Boolean {
+    private fun proves(s: Solid, p: VolumeAxes, inside: Boolean, z: IdealProbeZ? = null): Boolean {
         charge()
         if (s.empty) return !inside
         if (s.outer != null && disjoint(s.outer, p)) return !inside
@@ -153,7 +155,12 @@ private class VolumeProof(
         // Preserve the inexpensive centre certificate before charging for
         // the supporting planes of a rounded corner.
         if (s.op == "minkowski" && classify != null && inside && sumContains(s, p)) return true
-        if (classify != null) return classify(p) == if (inside) BoxRelation.INSIDE else BoxRelation.OUTSIDE
+        if (classify != null) {
+            val moving = s.primitive?.movingCube
+            if (moving != null && z != null) mayRefineZ = true
+            val relation = if (refineZ && moving != null && z != null) moving(p, z) else classify(p)
+            return relation == if (inside) BoxRelation.INSIDE else BoxRelation.OUTSIDE
+        }
         if (s.parts.isEmpty()) {
             // A positive offset preserves a known interior but can
             // cover points previously outside the imported contour.
@@ -161,18 +168,22 @@ private class VolumeProof(
             return s.svg.classify(p) == if (inside) BoxRelation.INSIDE else BoxRelation.OUTSIDE
         }
         val q = if (s.map == null) p else requireNotNull(s.map.inverse)(p)
+        val localZ = if (s.map == null || !probing || dimension != 3) z
+            else IdealProbeZ.through(z, p[2], s.map.translationZ)
+        fun child(part: Solid, required: Boolean) = proves(part, q, required, localZ)
         return when (s.op) {
             "difference" -> if (inside) {
-                proves(s.parts.first(), q, true) && (1 until s.parts.size).all { proves(s.parts[it], q, false) }
+                child(s.parts.first(), true) && (1 until s.parts.size).all { child(s.parts[it], false) }
             } else {
                 // A cut can protect material from an enclosing subtraction
                 // even when its own stock has no useful outer bound.
-                (1 until s.parts.size).any { proves(s.parts[it], q, true) } || proves(s.parts.first(), q, false)
+                (1 until s.parts.size).any { child(s.parts[it], true) } || child(s.parts.first(), false)
             }
-            "intersection" -> if (inside) s.parts.all { proves(it, q, true) } else s.parts.any { proves(it, q, false) }
-            "hull" -> inside && s.parts.any { proves(it, q, true) }
+            "intersection" -> if (inside) s.parts.all { child(it, true) } else s.parts.any { child(it, false) }
+            "hull" -> inside && s.parts.any { child(it, true) }
+            // Sum candidates have their own local probes and reference frames.
             "minkowski" -> inside && sumContains(s, q)
-            else -> if (inside) s.parts.any { proves(it, q, true) } else s.parts.all { proves(it, q, false) }
+            else -> if (inside) s.parts.any { child(it, true) } else s.parts.all { child(it, false) }
         }
     }
 
@@ -249,9 +260,29 @@ private class VolumeProof(
     private fun union(roots: List<BoundsNode>) =
         compile(BoundsNode("union", emptyList<String>(), emptyList<Any>(), roots))
 
-    fun probe(roots: List<BoundsNode>, query: IntervalGeometryCheck.Probe): Boolean? {
+    fun probe(roots: List<BoundsNode>, query: IntervalGeometryCheck.Probe, afterGuarded: Boolean): Boolean? {
         val root = union(roots)
         if (root.dim != dimension) rejectVolume("no ${dimension}D body")
+        // Refining an early operand can disable short-circuiting and use
+        // the visits needed for a later witness. Preserve the original
+        // search first, unless the guarded classifier already ran it.
+        refineZ = afterGuarded
+        val result = search(root, query)
+        if (result != null || refineZ || !mayRefineZ || remaining <= 0) return result
+        refineZ = true
+        return try {
+            search(root, query)
+        } catch (e: DiagramBudgetExceeded) {
+            if (remaining >= 0) throw e
+            null
+        } catch (_: ArithmeticException) {
+            // A newly reached operand may have an unrepresentable inverse.
+            // Preserve the original undecided result so splitting can proceed.
+            null
+        }
+    }
+
+    private fun search(root: Solid, query: IntervalGeometryCheck.Probe): Boolean? {
         val p = query.box.axes
         if (proves(root, p, true)) return query.required == BoxRelation.INSIDE
         if (proves(root, p, false)) return query.required == BoxRelation.OUTSIDE
@@ -384,9 +415,9 @@ private fun probeSubsets(p: VolumeAxes, fineCorners: Boolean = false): Sequence<
 
 internal fun idealVolumeProbe(
     roots: List<BoundsNode>, query: IntervalGeometryCheck.Probe, maxNodes: Int,
-    assets: Map<String, ByteArray>, defaultMirror: Boolean,
+    assets: Map<String, ByteArray>, defaultMirror: Boolean, afterGuarded: Boolean = false,
 ): Boolean? = try {
-    VolumeProof(maxNodes, assets, defaultMirror, query.box.axes.size, probing = true).probe(roots, query)
+    VolumeProof(maxNodes, assets, defaultMirror, query.box.axes.size, probing = true).probe(roots, query, afterGuarded)
 } catch (_: ArithmeticException) {
     rejectVolume("cannot enclose transformed coordinates")
 }

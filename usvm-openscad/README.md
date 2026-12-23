@@ -960,6 +960,15 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   cylinder with nonpositive height is empty. If its height can vanish or
   become very small, strict Z separation from its entire possible extent
   still excludes it. This gives no assurance about native mesh validity.
+* If a cube's height and translation depend on the same input, the ideal
+  volume proof can compare its translated Z faces directly with the probe.
+  For example, `translate([0,0,t/2]) cube([4,4,t],center=true);` has a
+  stationary bottom for positive `t`. The proof combines affine forms with
+  their rounding errors through translations and rotations about Z. It
+  discards this relation at other transforms. Both other axes and the
+  surrounding Boolean operations still have to pass. To preserve the
+  original search order, the affine proof uses only visits left after
+  the ordinary volume search or the guarded checks on simple trees.
 * A short edge on a straight cylinder can trigger the volume proof even
   on these simple trees. For an explicit `r` or `d`, integer `$fn` from
   3 to 256, radius at least 0.001 and height above 1/32, this avoids the
