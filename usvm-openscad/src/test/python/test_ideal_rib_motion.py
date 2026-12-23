@@ -47,13 +47,27 @@ class IdealRibMotionTest(unittest.TestCase):
         rows.extend((tuple(v["a"]), None) for v in cover["unresolved"])
         return status, sorted(rows)
 
-    def test_only_the_relevant_plateau_is_undecided(self):
+    def test_lower_contact_contains_and_upper_contact_has_no_common_volume(self):
         yes, no = "satisfied", "violated"
-        for kind, answers in (("contains_box", [yes, None, no, no, no]),
-                              ("intersects_box", [yes, yes, yes, None, no]),
-                              ("disjoint_box", [no, no, no, None, yes])):
+        for kind, answers in (("contains_box", [yes, yes, no, no, no]),
+                              ("intersects_box", [yes, yes, yes, no, no]),
+                              ("disjoint_box", [no, no, no, yes, yes])):
             with self.subTest(kind=kind):
-                self.assertEqual(("inconclusive", list(zip(SPANS, answers))), self.analyze(CLIPPED, kind))
+                self.assertEqual(("ideal_mixed", list(zip(SPANS, answers))), self.analyze(CLIPPED, kind))
+
+    def test_contact_is_local_to_the_rib_in_a_boolean_expression(self):
+        stock = "cube(3,center=true);"
+        removed = "difference(){ " + stock + RIB + " }"
+        cases = (
+            (removed, HIGH, "contains_box", "satisfied"),
+            (removed, LOW, "disjoint_box", "satisfied"),
+            ("difference(){ " + RIB + stock + " }", LOW, "contains_box", "violated"),
+            ("union(){ " + RIB + stock + " }", HIGH, "disjoint_box", "violated"),
+        )
+        for body, domain, kind, relation in cases:
+            with self.subTest(body=body, domain=domain, kind=kind):
+                self.assertEqual(("ideal_" + relation, [(domain, relation)]),
+                                 self.analyze(body, kind, domain, boxes=1))
 
     def test_wider_probe_skips_both_contacts(self):
         spans = [(0., .39999999999999986), (.3999999999999999, 1.6), (1.6000000000000003, 2.)]
@@ -64,8 +78,8 @@ class IdealRibMotionTest(unittest.TestCase):
                 result = self.analyze(RIB, kind, z=(.2, .8), boxes=4)
                 self.assertEqual(("ideal_mixed", list(zip(spans, answers))), result)
 
-    def test_exhausted_budget_retains_contact_and_unvisited_children(self):
-        rows = list(zip(SPANS, ["satisfied", None, None, None, None]))
+    def test_exhausted_budget_retains_decided_contact_and_unvisited_children(self):
+        rows = list(zip(SPANS, ["satisfied", "satisfied", None, None, None]))
         self.assertEqual(("budget_exhausted", rows), self.analyze(CLIPPED, "contains_box", boxes=3))
 
     def test_transverse_separation_and_other_operands(self):
@@ -87,6 +101,13 @@ class IdealRibMotionTest(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(("inconclusive", [(domain, None)]),
                                  self.analyze(body, "contains_box", domain, boxes=1))
+
+    def test_lower_contact_does_not_prove_coverage_in_xy(self):
+        # t stays at 4.5. The rib covers the probe at a=.5 but shifts four
+        # units to either side at the two ends of the same contact plateau.
+        body = "translate([9007199254740992*(a-.5),0,0]) " + RIB
+        self.assertEqual(("inconclusive", [(LOW, None)]),
+                         self.analyze(body, "contains_box", LOW, boxes=1))
 
     def test_crossings_hidden_by_an_invalid_affine_reduction(self):
         # Each interval is narrower than the resolution. The lower face

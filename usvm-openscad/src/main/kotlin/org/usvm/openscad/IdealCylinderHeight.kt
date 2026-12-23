@@ -32,13 +32,16 @@ internal class IdealCapProbe(
         return IdealCapProbe(reference, shift, hints, path)
     }
 
-    // -1 strictly below, +1 strictly above, 0 undecided. Keep the
-    // geometric translation exact even when the gap is less than one ulp.
-    fun side(span: RealInterval): Int {
+    // -1 below, +1 above, 0 undecided. Only exclusion from the open
+    // probe permits equality. Hull support points must clear it strictly.
+    fun side(span: RealInterval, allowContact: Boolean = false): Int {
         val first = motion?.let { BigDecimal(it.at(it.input.domain.lower)) } ?: BigDecimal.ZERO
         val last = motion?.let { BigDecimal(it.at(it.input.domain.upper)) } ?: BigDecimal.ZERO
-        if (shift + minOf(first, last) + BigDecimal(span.lower) > BigDecimal(reference.upper)) return 1
-        if (shift + maxOf(first, last) + BigDecimal(span.upper) < BigDecimal(reference.lower)) return -1
+        val lower = shift + minOf(first, last) + BigDecimal(span.lower)
+        val upper = shift + maxOf(first, last) + BigDecimal(span.upper)
+        fun below(a: BigDecimal, b: BigDecimal) = if (allowContact) a <= b else a < b
+        if (below(BigDecimal(reference.upper), lower)) return 1
+        if (below(upper, BigDecimal(reference.lower))) return -1
         if (motion != null && span.lower == span.upper) hints?.propose {
             val offset = shift + BigDecimal(span.lower)
             val targets = listOf(reference.lower, reference.upper).map { BigDecimal(it) - offset }

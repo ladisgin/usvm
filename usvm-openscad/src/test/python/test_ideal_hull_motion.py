@@ -1,4 +1,4 @@
-"""Strict probes between four moving cylinder axes, including one exact contact."""
+"""Volume probes between four moving cylinder axes, including one exact contact."""
 import json
 from math import inf, nextafter
 import os
@@ -49,12 +49,27 @@ class IdealHullMotionTest(unittest.TestCase):
 
     def test_lip_cutter_crosses_both_faces(self):
         yes, no = "satisfied", "violated"
-        for kind, relations in (("contains_box", [no, no, None, yes]),
+        for kind, relations in (("contains_box", [no, no, yes, yes]),
                                 ("intersects_box", [no, yes, yes, yes]),
                                 ("disjoint_box", [yes, no, no, no])):
             with self.subTest(kind=kind):
-                expected = "inconclusive" if None in relations else "ideal_mixed"
-                self.assertEqual((expected, list(zip(SPANS, relations))), self.analyze(CUT, kind))
+                self.assertEqual(("ideal_mixed", list(zip(SPANS, relations))), self.analyze(CUT, kind))
+
+    def test_touching_the_top_face_is_not_a_volume_intersection(self):
+        yes, no = "satisfied", "violated"
+        for kind, relations in (("intersects_box", [yes, yes, no, no]),
+                                ("disjoint_box", [no, no, yes, yes])):
+            with self.subTest(kind=kind):
+                self.assertEqual(("ideal_mixed", list(zip(SPANS, relations))), self.analyze(HULL, kind))
+
+    def test_hull_contact_does_not_override_a_second_operand(self):
+        stock = "cube(20,center=true);"
+        domain = (CONTACT, CONTACT)
+        for body, kind in (("difference(){ " + CUT + stock + " }", "contains_box"),
+                           ("union(){ " + HULL + stock + " }", "disjoint_box")):
+            with self.subTest(kind=kind):
+                self.assertEqual(("ideal_violated", [(domain, "violated")]),
+                                 self.analyze(body, kind, domain, boxes=1))
 
     def test_decreasing_motion_between_the_axes(self):
         spans = [(-hi, -lo) for lo, hi in reversed(SPANS)]
@@ -80,6 +95,8 @@ class IdealHullMotionTest(unittest.TestCase):
     def test_budget_keeps_all_unchecked_children(self):
         expected = list(zip(SPANS, ["violated", None, None, None]))
         self.assertEqual(("budget_exhausted", expected), self.analyze(CUT, "intersects_box", boxes=2))
+        expected = list(zip(SPANS, ["violated", "violated", "satisfied", None]))
+        self.assertEqual(("budget_exhausted", expected), self.analyze(CUT, "contains_box", boxes=4))
 
     def test_switching_maximum_keeps_the_constant_lower_bound(self):
         # Near t=1 the moving term would cover the entire probe on its own.

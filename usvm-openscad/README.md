@@ -981,6 +981,17 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   surrounding Boolean operations still have to pass. To preserve the
   original search order, the affine proof uses only visits left after
   the ordinary volume search or the guarded checks on simple trees.
+* A final pass can settle exact Z contact for the open interior of the
+  original positive-volume probe. For a translated cube it checks both
+  faces over the input interval, preserving the shared rounded expression
+  for height and shifts. For a hull of upright cylinders it can prove
+  separation if both ends of every cylinder stay on the same side of
+  the probe, including its boundary plane. For example, a hull entirely
+  above the probe that just touches its top removes no volume from it
+  in a difference. The proof follows all required operands in Boolean
+  order and keeps strict XY tests. It uses only the remaining traversal
+  budget. Face neighbourhoods, support points for hull containment and
+  point witnesses in Minkowski sums still require strict clearance.
 * A short edge on a straight cylinder can trigger the volume proof even
   on these simple trees. For an explicit `r` or `d`, integer `$fn` from
   3 to 256, radius at least 0.001 and height above 1/32, this avoids the

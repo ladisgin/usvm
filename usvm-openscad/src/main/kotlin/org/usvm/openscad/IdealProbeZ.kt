@@ -22,8 +22,8 @@ internal class IdealProbeZ private constructor(
     private val shared: SharedShift? = null,
 ) {
     companion object {
-        fun original(axis: RealInterval, hints: IdealCapHints? = null) =
-            IdealProbeZ(axis, unchangedZ, SharedShift(hints))
+        fun original(axis: RealInterval, hints: IdealCapHints? = null, openInterior: Boolean = false) =
+            IdealProbeZ(axis, unchangedZ, SharedShift(hints, openInterior))
 
         fun through(parent: IdealProbeZ?, axis: RealInterval, delta: AffineValue?): IdealProbeZ? {
             if (delta == null) return null
@@ -49,17 +49,18 @@ internal class IdealProbeZ private constructor(
 /** Geometric translations add exactly. Retain the separately rounded SCAD
  * operands until the cube supplies its height. Losing this history leaves
  * the usual affine enclosure intact. */
-private class SharedShift(
+private data class SharedShift(
     private val hints: IdealCapHints?,
+    private val openInterior: Boolean,
     private val fixed: BigDecimal = BigDecimal.ZERO,
     private val terms: List<Pair<RoundedMotion, BigDecimal>> = emptyList(),
 ) {
     fun through(delta: AffineValue): SharedShift? {
         if (delta.bounds.lower == delta.bounds.upper)
-            return SharedShift(hints, fixed + BigDecimal(delta.bounds.lower), terms)
+            return copy(fixed = fixed + BigDecimal(delta.bounds.lower))
         val motion = delta.motion ?: return null
         if (terms.size >= 16) return null
-        return SharedShift(hints, fixed, terms + (motion to BigDecimal.ONE))
+        return copy(terms = terms + (motion to BigDecimal.ONE))
     }
 
     fun relation(probe: RealInterval, height: RoundedMotion, centered: Boolean): BoxRelation {
@@ -75,8 +76,9 @@ private class SharedShift(
         val b1 = bottom(domain.upper)
         val t0 = top(domain.lower)
         val t1 = top(domain.upper)
-        if (maxOf(b0, b1) < lo && hi < minOf(t0, t1)) return BoxRelation.INSIDE
-        if (hi < minOf(b0, b1) || maxOf(t0, t1) < lo) return BoxRelation.OUTSIDE
+        fun below(a: BigDecimal, b: BigDecimal) = if (openInterior) a <= b else a < b
+        if (below(maxOf(b0, b1), lo) && below(hi, minOf(t0, t1))) return BoxRelation.INSIDE
+        if (below(hi, minOf(b0, b1)) || below(maxOf(t0, t1), lo)) return BoxRelation.OUTSIDE
         hints?.propose {
             val targets = listOf(lo, hi)
             motionHint(height.input, bottom, targets) ?: motionHint(height.input, top, targets)

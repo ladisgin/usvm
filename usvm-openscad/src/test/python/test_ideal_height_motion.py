@@ -52,26 +52,22 @@ class IdealHeightMotionTest(unittest.TestCase):
 
     def test_rotation_about_z_preserves_the_two_contacts(self):
         # The lower face is t/2 + (t/2 - 1) - (t + 2)/2 = t/2 - 2.
-        for kind, c in (("contains_box", .5), ("intersects_box", 1.5), ("disjoint_box", 1.5)):
+        for kind in ("contains_box", "intersects_box", "disjoint_box"):
             with self.subTest(kind=kind):
-                cover = self.analyze(MODEL, kind, [0, 2], .002)
-                pending = sorted(box["x"] for box in cover["unresolved"])
-                # Both ties round to the contact thickness. Every other
-                # representable input now has its own side proved.
-                self.assertEqual([[c - 2**-51, c + 2**-51]], pending)
-                spans = pending.copy()
-                for leaf in cover["leaves"]:
-                    lo, hi = leaf["inputs"]["x"]
-                    spans.append([lo, hi])
-                    # Even nextafter(c, +inf) still rounds to the contact thickness.
-                    before = 4 + hi < 4 + c
-                    self.assertTrue(before or 4 + lo > 4 + c)
-                    holds = not before if kind == "disjoint_box" else before
-                    self.assertEqual("satisfied" if holds else "violated", leaf["idealCsg"]["relation"])
-                spans.sort()
+                cover = self.analyze(MODEL, kind, [0, 2], .002, (1, "ideal_mixed"))
+                spans = sorted(leaf["inputs"]["x"] for leaf in cover["leaves"])
+                self.assertEqual(5, len(spans))
+                # Both ties round to the contact thickness at each face.
+                self.assertEqual([[c - 2**-51, c + 2**-51] for c in (.5, 1.5)], spans[1::2])
                 self.assertEqual((0, 2), (spans[0][0], spans[-1][1]))
                 for left, right in zip(spans, spans[1:]):
                     self.assertEqual(nextafter(left[1], inf), right[0])
+                for leaf in cover["leaves"]:
+                    for x in leaf["inputs"]["x"]:
+                        t = 4 + x
+                        holds = {"contains_box": t <= 4.5, "intersects_box": t < 5.5,
+                                 "disjoint_box": t >= 5.5}[kind]
+                        self.assertEqual("satisfied" if holds else "violated", leaf["idealCsg"]["relation"])
 
     def test_overflow_on_an_optional_branch_still_allows_splitting(self):
         # Each half is covered by one of the first two boxes. Only the

@@ -236,6 +236,7 @@ private class VolumeProof(
     // of a hull does not imply the exterior of the hull itself.
     private fun proves(
         s: Solid, p: VolumeAxes, inside: Boolean, z: IdealProbeZ? = null, cap: IdealCapProbe? = null,
+        openInterior: Boolean = false,
     ): Boolean {
         charge()
         if (s.empty) return !inside
@@ -266,7 +267,7 @@ private class VolumeProof(
         val localZ = if (s.map == null || !probing || dimension != 3) z
             else IdealProbeZ.through(z, p[2], s.map.translationZ)
         val localCap = if (s.map == null) cap else cap?.through(s.map.translationZ, refineMotion)
-        fun child(part: Solid, required: Boolean) = proves(part, q, required, localZ, localCap)
+        fun child(part: Solid, required: Boolean) = proves(part, q, required, localZ, localCap, openInterior)
         return when (s.op) {
             "difference" -> if (inside) {
                 child(s.parts.first(), true) && (1 until s.parts.size).all { child(s.parts[it], false) }
@@ -279,7 +280,7 @@ private class VolumeProof(
             "hull" -> {
                 val frame = if (refineMotion) cap else null
                 if (inside) s.parts.any { child(it, true) } || hullContains(s, p, frame)
-                else frame != null && hullOutside(s, frame)
+                else frame != null && hullOutside(s, frame, openInterior)
             }
             // Sum candidates have their own local probes and reference frames.
             "minkowski" -> inside && (sumContains(s, q) || innerSumContains(s, q))
@@ -288,13 +289,13 @@ private class VolumeProof(
     }
 
     // Both endpoints bound the entire cylinder in Z. To exclude a hull
-    // they must all lie in the SAME open half-space. A tilted cylinder
-    // or an unsupported operand invalidates this certificate.
-    private fun hullOutside(hull: Solid, frame: IdealCapProbe): Boolean {
+    // they must all lie in the SAME half-space. Only when excluding
+    // the open probe may the separating plane touch a cap.
+    private fun hullOutside(hull: Solid, frame: IdealCapProbe, openInterior: Boolean): Boolean {
         var side = 0
         fun endpoint(z: RealInterval, local: IdealCapProbe): Boolean {
             charge()
-            val current = local.side(z)
+            val current = local.side(z, allowContact = openInterior)
             if (side == 0) side = current
             return current != 0 && current == side
         }
@@ -495,9 +496,26 @@ private class VolumeProof(
         }
         if (dimension == 3 && remaining > 0 && query.box.axes.all { it.lower < it.upper }) {
             optionalProof { contact(root, query) }?.let { return it }
+            if (remaining > 0 && (hasHull || mayRefineZ && hasMovingShift)) {
+                optionalProof { interior(root, query) }?.let { return it }
+            }
         }
         capHints.split?.let(onSplit)
         return unresolved(root)
+    }
+
+    // The boundary of the original box has zero volume. Classify its
+    // entire open interior through the Boolean tree. Never use this pass
+    // for face neighbourhoods, sub-boxes or Minkowski point witnesses.
+    private fun interior(root: Solid, query: IntervalGeometryCheck.Probe): Boolean? {
+        refineZ = true
+        refineMotion = true
+        val p = query.box.axes
+        val cap = IdealCapProbe(p[2])
+        val z = IdealProbeZ.original(p[2], openInterior = true)
+        if (proves(root, p, true, z, cap, openInterior = true)) return query.required == BoxRelation.INSIDE
+        if (proves(root, p, false, z, cap, openInterior = true)) return query.required == BoxRelation.OUTSIDE
+        return null
     }
 
     // Inside the probe an intersection reduces to one operand only
