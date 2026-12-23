@@ -1,6 +1,7 @@
 package org.usvm.openscad
 
 import org.usvm.approximation.RealInterval
+import java.math.BigDecimal
 
 private val unitRadius = RealInterval(1.0, 1.0)
 
@@ -25,11 +26,11 @@ internal class RoundStock private constructor(
 
     // Remember only the last translation, with both faces *before* it.
     // A further translation replaces this information and a rotation clears it.
-    private class Shift(val input: RealInput, val low: RealInterval, val high: RealInterval)
+    private class Shift(val input: RealInput, val bounds: RealInterval, val low: RealInterval, val high: RealInterval)
 
     override fun translate(map: VolumeMap, vector: List<*>) =
         RoundStock(map.forward(lo), map.forward(hi), vector.mapIndexed { i, value ->
-            (value as? AffineValue)?.input?.let { Shift(it, lo[i], hi[i]) }
+            (value as? AffineValue)?.input?.let { Shift(it, value.bounds, lo[i], hi[i]) }
         })
 
     override fun rotate(turns: QuarterTurns): RoundStock {
@@ -41,6 +42,37 @@ internal class RoundStock private constructor(
         RealInterval(maxOf(0.0, a.lower, b.lower), maxOf(0.0, a.upper, b.upper))
 
     fun distances(q: VolumeAxes): VolumeAxes = List(3) { i -> distance(lo[i] - q[i], q[i] - hi[i]) }
+
+    // Two lower faces must advance with the radius itself. On the third
+    // axis the probe minus the kernel centre must be strictly in the stock.
+    // Test the whole probe before selecting its nearest or farthest corner.
+    fun diagonal(
+        p: VolumeAxes, centre: VolumeAxes, input: RealInput, radius: RealInterval, cylinderAxis: Int?, nearest: Boolean,
+    ): Pair<BigDecimal, RealInterval>? {
+        var offset: BigDecimal? = null
+        var active = 0
+        var lower = maxOf(input.domain.lower, radius.lower)
+        var upper = minOf(input.domain.upper, radius.upper)
+        for (i in p.indices) {
+            val q = p[i] - centre[i]
+            if (q.lower > lo[i].upper && q.upper < hi[i].lower) continue
+            if (i == cylinderAxis || q.upper >= lo[i].lower) return null
+            val shift = shifts.getOrNull(i) ?: return null
+            if (shift.input != input || shift.low.lower != shift.low.upper || centre[i].lower != centre[i].upper ||
+                q.lower <= shift.low.upper) return null
+            val edge = if (nearest) p[i].upper else p[i].lower
+            val t = BigDecimal(edge) - BigDecimal(centre[i].lower) - BigDecimal(shift.low.lower)
+            if (offset != null && t.compareTo(offset) != 0) return null
+            offset = t
+            // Earlier uses of the same input may predate path narrowing.
+            // Every valuation of this tree must satisfy all three bounds.
+            lower = maxOf(lower, shift.bounds.lower)
+            upper = minOf(upper, shift.bounds.upper)
+            active++
+        }
+        if (active != 2 || offset == null || lower > upper) return null
+        return offset to RealInterval(lower, upper)
+    }
 
     // R is strictly positive. For a direct shift by the very same input,
     // (L + R - q)/R = 1 + (L - q)/R, even when L is itself uncertain.
@@ -72,6 +104,19 @@ internal class RoundKernel(
         turns.apply(axes, inverse = false) { it },
     )
 
+    fun contact(stock: RoundStock, charge: () -> Unit): IdealProbeContact? {
+        val direct = input ?: return null
+        val cylinderAxis = if (halfHeight == null) null else axes.indexOf(2)
+        return IdealProbeContact { query, hints ->
+            val n = section.value.n
+            if (n % 8 != 0) return@IdealProbeContact null
+            val nearest = query.partialOverlap || query.required == BoxRelation.OUTSIDE
+            val (t, common) = stock.diagonal(query.box.axes, centre, direct, radius, cylinderAxis, nearest)
+                ?: return@IdealProbeContact null
+            diagonalContact(t, common, direct, n, halfHeight == null, query.required, hints, charge)
+        }
+    }
+
     // With even n both solids are convex and invariant under reflection
     // in each coordinate plane about their centre. Thus decreasing any
     // absolute coordinate preserves membership. The nearest point in the
@@ -98,5 +143,5 @@ internal fun roundedBox(
     if (operands.size != 2) return null
     val stock = operands.filterIsInstance<RoundStock>().singleOrNull() ?: return null
     val kernel = operands.filterIsInstance<RoundKernel>().singleOrNull() ?: return null
-    return VolumePrimitive(outer) { kernel.classify(stock, it, charge) }
+    return VolumePrimitive(outer, contact = kernel.contact(stock, charge)) { kernel.classify(stock, it, charge) }
 }

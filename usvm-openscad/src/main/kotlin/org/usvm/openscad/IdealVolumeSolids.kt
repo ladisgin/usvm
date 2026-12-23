@@ -144,20 +144,26 @@ internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap {
     }
 }
 
+// A terminal answer for the original positive-volume probe, never
+// a neighbourhood certificate for a face or an intermediate CSG node.
+internal fun interface IdealProbeContact {
+    fun check(query: IntervalGeometryCheck.Probe, hints: IdealCapHints): Boolean?
+}
+
 internal class VolumePrimitive(
     val outer: VolumeAxes,
     val operand: RoundOperand? = null,
     val movingCube: ((VolumeAxes, IdealProbeZ) -> BoxRelation)? = null,
     val axis: Pair<RealInterval, RealInterval>? = null,
     val movingCap: ((VolumeAxes, IdealCapProbe) -> BoxRelation)? = null,
-    val contact: IdealBoxContact? = null,
+    val contact: IdealProbeContact? = null,
     val classify: (VolumeAxes) -> BoxRelation,
 )
 
 // In a regular n-gon the normals bisect consecutive vertex angles, starting
 // at 180/n degrees. Enclose even constant angles and the apothem outwards.
 // Cache only the directions, never a model's radius or its probe.
-internal class RegularSection(n: Int) {
+internal class RegularSection(val n: Int) {
     private val step = RealInterval(180.0, 180.0) / number(n)
     private val scale = step.cosDegrees()
     private val normals = List(n) { i ->

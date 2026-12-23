@@ -1049,6 +1049,19 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   must retain positive volume and fit within the traversal budget.
   If this optional pass runs out of visits the box stays undecided
   and can still be subdivided.
+  When `$fn` is a multiple of eight the checker can also locate an
+  exact diagonal transition between consecutive binary64 radii. Two
+  lower box faces must advance by the same radius input. The probe
+  must lie before both faces, with its third coordinate strictly in
+  the stock after subtracting the kernel centre. For a cylinder this
+  third direction must be axial. The farthest corner controls coverage,
+  the nearest one controls overlap. If the two active displacements
+  there are equal to `r-t` for a fixed `0 < t < r`, their diagonal
+  length is compared to `r` for a cylinder and `r*cos(pi/$fn)` for a
+  sphere using integer arithmetic. This test applies to the original
+  probe against the sum alone or clipped by other operands proven to
+  strictly contain the probe. Each suggested split requires a separate
+  proof of the full tree on both sides.
   The proof relies on reflection symmetry along every axis. Other sums
   keep the existing sufficient inclusion test using interior points.
 * A straight, unscaled extrusion can certify material inside a square,

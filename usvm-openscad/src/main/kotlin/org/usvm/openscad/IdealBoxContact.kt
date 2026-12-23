@@ -8,8 +8,8 @@ internal class IdealBoxContact(
     private val sizes: VolumeAxes,
     private val centered: Boolean,
     private val inputs: List<RealInput?>,
-) {
-    fun check(query: IntervalGeometryCheck.Probe, hints: IdealCapHints): Boolean? {
+) : IdealProbeContact {
+    override fun check(query: IntervalGeometryCheck.Probe, hints: IdealCapHints): Boolean? {
         val overlap = query.partialOverlap || query.required == BoxRelation.OUTSIDE
         val wantMaterial = query.required == BoxRelation.INSIDE
         var certain = true
