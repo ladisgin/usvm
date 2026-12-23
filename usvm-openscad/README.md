@@ -951,6 +951,18 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   remain undecided. This proof assumes regularized Boolean operations
   before meshing. Unsupported operators, excessive fragmentation and
   inconclusive covers fall back to the general ideal checks.
+* For a 3D probe against an untransformed `cube`, the ideal classifier
+  can settle exact face contact on all three axes, including centered
+  cubes. This also works inside an intersection when every other operand
+  strictly contains the whole probe. For example, `cube([4,4,h])` covers
+  the box from `[1,1,2]` to `[2,2,3]` at `h=3`. At `h=2` the shared face
+  has no volume, so `disjoint_box` passes and `intersects_box` fails.
+  A dimension supplied directly by a real input can guide subdivision
+  at the last binary64 value on the left. Both children are checked
+  independently. The rule applies only to the original positive-volume
+  probe and supplies no interior witness on the contact face. On simple
+  trees the earlier vertex guard can still stop analysis if a cube
+  dimension can be at most 1/32 model unit.
 * The general classifier for `contains_box`, `intersects_box` and `disjoint_box`
   on cubes, faceted cylinders, translations, rotations, unions, differences
   and intersections retains conservative spatial margins. A fully covered positive-volume

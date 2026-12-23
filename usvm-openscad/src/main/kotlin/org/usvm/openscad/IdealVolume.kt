@@ -493,13 +493,34 @@ private class VolumeProof(
             refineShared = true
             retry(root, query)?.let { return it }
         }
+        if (dimension == 3 && remaining > 0 && query.box.axes.all { it.lower < it.upper }) {
+            optionalProof { contact(root, query) }?.let { return it }
+        }
         capHints.split?.let(onSplit)
         return unresolved(root)
     }
 
+    // Inside the probe an intersection reduces to one operand only
+    // when all the others strictly contain the entire probe. Never
+    // carry contact through a transform, cut or multi-part union.
+    private fun contact(root: Solid, query: IntervalGeometryCheck.Probe): Boolean? {
+        var body = root
+        while (true) {
+            charge()
+            body = when (body.op) {
+                "union" -> body.parts.singleOrNull() ?: return null
+                "intersection" -> body.parts.singleOrNull { !proves(it, query.box.axes, true) } ?: return null
+                else -> return body.primitive?.contact?.check(query, capHints)
+            }
+        }
+    }
+
     private fun retry(root: Solid, query: IntervalGeometryCheck.Probe): Boolean? =
+        optionalProof { search(root, query) }
+
+    private inline fun optionalProof(check: () -> Boolean?): Boolean? =
         try {
-            search(root, query)
+            check()
         } catch (e: DiagramBudgetExceeded) {
             if (remaining >= 0) throw e
             null

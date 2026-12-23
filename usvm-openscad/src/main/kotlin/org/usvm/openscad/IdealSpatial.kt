@@ -56,8 +56,14 @@ internal fun idealSpatialObservation(
 ): JsonObject {
     var visits = 0
     var movingCap = false
-    fun classify(node: BoundsNode, box: GeometryBox, translated: Boolean = false): BoxRelation {
+    var canClip = false
+    fun classify(
+        node: BoundsNode, box: GeometryBox, translated: Boolean = false, limiting: Boolean = roots.size == 1,
+    ): BoxRelation {
         visits++
+        if (limiting && node.operator == "cube") canClip = true
+        val passLimit = limiting && (node.operator == "intersection" ||
+            node.operator == "union" && node.children.size == 1)
         val moving = translated || (node.operator == "translate" &&
             (node.values.singleOrNull() as? List<*>)?.getOrNull(2) is AffineValue)
         if (!movingCap && moving && node.operator == "cube") {
@@ -67,7 +73,7 @@ internal fun idealSpatialObservation(
         }
         if (!movingCap && node.operator == "cylinder") movingCap = hasMovingCylinderCap(node)
         return classifyGeometry(node.operator, node.labels, node.values, node.children.size, box,
-            allowEmptyCylinder = true, ideal = true) { index, local -> classify(node.children[index], local, moving) }
+            allowEmptyCylinder = true, ideal = true) { index, local -> classify(node.children[index], local, moving, passLimit) }
     }
     val result = JsonObject()
     val probe = contract.probe
@@ -101,10 +107,9 @@ internal fun idealSpatialObservation(
                     faceStrips(probe.box).take(remaining).any { relationAt(it) == BoxRelation.OUTSIDE } -> false
                     else -> null
                 }
-                // The guarded classifier treats shift and height independently.
-                // Keep its known answers and spend only spare visits on the
-                // affine proof, including narrow positive-volume subsets.
-                if (stripResult != null || !movingCap || maxNodes - visits <= cost) stripResult else try {
+                // Spend only spare visits on correlated motion and on
+                // exact contact with a single limiting box.
+                if (stripResult != null || !(movingCap || canClip) || maxNodes - visits <= cost) stripResult else try {
                     idealVolumeProbe(roots, probe, maxNodes - visits, assets, defaultMirror,
                         afterGuarded = true, onDeferred = onDeferred, onSplit = onSplit)
                 } catch (_: DiagramBudgetExceeded) {

@@ -150,6 +150,7 @@ internal class VolumePrimitive(
     val movingCube: ((VolumeAxes, IdealProbeZ) -> BoxRelation)? = null,
     val axis: Pair<RealInterval, RealInterval>? = null,
     val movingCap: ((VolumeAxes, IdealCapProbe) -> BoxRelation)? = null,
+    val contact: IdealBoxContact? = null,
     val classify: (VolumeAxes) -> BoxRelation,
 )
 
@@ -245,9 +246,10 @@ internal fun volumePrimitive(node: BoundsNode, chargeFacet: (() -> Unit)? = null
             }
         )
         val moving = if (height == null) null else ::relation
-        return VolumePrimitive(spans.map { RealInterval(it.first.lower, it.second.upper) }, stock, moving) { p ->
-            relation(p, null)
-        }
+        val contact = if (chargeFacet == null) null else
+            IdealBoxContact(sizes, centered, axes.map { (it as? AffineValue)?.input })
+        val outer = spans.map { RealInterval(it.first.lower, it.second.upper) }
+        return VolumePrimitive(outer, stock, moving, contact = contact) { p -> relation(p, null) }
     }
 
     val sphere = node.operator == "sphere"
