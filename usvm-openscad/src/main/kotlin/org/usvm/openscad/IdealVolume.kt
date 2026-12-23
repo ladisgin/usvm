@@ -36,6 +36,8 @@ private class VolumeProof(
     private var hasRoundedBox = false
     private var mayRefineZ = false
     private var refineZ = false
+    private var mayRefineHull = false
+    private var refineHull = false
     private fun charge() {
         if (--remaining < 0) throw DiagramBudgetExceeded("Ideal volume traversal budget exceeded")
     }
@@ -180,11 +182,52 @@ private class VolumeProof(
                 (1 until s.parts.size).any { child(s.parts[it], true) } || child(s.parts.first(), false)
             }
             "intersection" -> if (inside) s.parts.all { child(it, true) } else s.parts.any { child(it, false) }
-            "hull" -> inside && s.parts.any { child(it, true) }
+            "hull" -> inside && (s.parts.any { child(it, true) } || hullContains(s, p))
             // Sum candidates have their own local probes and reference frames.
             "minkowski" -> inside && sumContains(s, q)
             else -> if (inside) s.parts.any { child(it, true) } else s.parts.all { child(it, false) }
         }
+    }
+
+    // For any nonzero normal, the point in its sign octant strictly
+    // exceeds the support of the probe. Thus no plane separates any
+    // point of the probe from the interior of the convex hull.
+    private fun hullContains(hull: Solid, probe: VolumeAxes): Boolean {
+        if (!probing || dimension != 3) return false
+        mayRefineHull = true
+        if (!refineHull) return false
+        val maps = mutableListOf<VolumeMap>()
+        val zero = RealInterval(0.0, 0.0)
+        var covered = 0
+        fun endpoint(z: RealInterval): Boolean {
+            charge()
+            var p = listOf(zero, zero, z)
+            for (map in maps.asReversed()) {
+                charge()
+                p = map.forward(p)
+            }
+            var octant = 0
+            for (i in probe.indices) {
+                if (p[i].lower > probe[i].upper) octant = octant or (1 shl i)
+                else if (p[i].upper >= probe[i].lower) return false
+            }
+            covered = covered or (1 shl octant)
+            return covered == 0xff
+        }
+        // Both ends of a nonempty cylinder's axis belong to the closed
+        // solid, including the apex of a cone. Only additive groups and
+        // invertible maps preserve these witnesses on the way to the hull.
+        fun visit(s: Solid): Boolean {
+            charge()
+            if (s.empty) return false
+            s.primitive?.axis?.let { return endpoint(it.first) || endpoint(it.second) }
+            if (s.map == null && s.op != "union" && s.op != "hull") return false
+            if (s.map != null) maps.add(s.map)
+            val complete = s.parts.any { visit(it) }
+            if (s.map != null) maps.removeAt(maps.lastIndex)
+            return complete
+        }
+        return visit(hull)
     }
 
     // Pick an interior point in every summand except one. If the entire
@@ -267,10 +310,18 @@ private class VolumeProof(
         // the visits needed for a later witness. Preserve the original
         // search first, unless the guarded classifier already ran it.
         refineZ = afterGuarded
-        val result = search(root, query)
-        if (result != null || refineZ || !mayRefineZ || remaining <= 0) return result
-        refineZ = true
-        return try {
+        search(root, query)?.let { return it }
+        if (!refineZ && mayRefineZ && remaining > 0) {
+            refineZ = true
+            retry(root, query)?.let { return it }
+        }
+        if (!mayRefineHull || remaining <= 0) return null
+        refineHull = true
+        return retry(root, query)
+    }
+
+    private fun retry(root: Solid, query: IntervalGeometryCheck.Probe): Boolean? =
+        try {
             search(root, query)
         } catch (e: DiagramBudgetExceeded) {
             if (remaining >= 0) throw e
@@ -280,7 +331,6 @@ private class VolumeProof(
             // Preserve the original undecided result so splitting can proceed.
             null
         }
-    }
 
     private fun search(root: Solid, query: IntervalGeometryCheck.Probe): Boolean? {
         val p = query.box.axes

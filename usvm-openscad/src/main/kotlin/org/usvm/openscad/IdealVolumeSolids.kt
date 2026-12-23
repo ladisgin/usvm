@@ -141,6 +141,7 @@ internal class VolumePrimitive(
     val outer: VolumeAxes,
     val operand: RoundOperand? = null,
     val movingCube: ((VolumeAxes, IdealProbeZ) -> BoxRelation)? = null,
+    val axis: Pair<RealInterval, RealInterval>? = null,
     val classify: (VolumeAxes) -> BoxRelation,
 )
 
@@ -291,7 +292,7 @@ internal fun volumePrimitive(node: BoundsNode, chargeFacet: (() -> Unit)? = null
         RoundKernel(centre, ends.single(), halfHeight, section, (a["r"] as? AffineValue)?.input)
     } else null
     val bounds = listOf(radial, radial, z?.let { RealInterval(it.first.lower, it.second.upper) } ?: radial)
-    return VolumePrimitive(bounds, kernel) { p ->
+    return VolumePrimitive(bounds, kernel, axis = z) { p ->
         val axial = if (z == null) BoxRelation.INSIDE else slab(p[2], z.first, z.second, 0.0)
         val squared = p.take(if (sphere) 3 else 2).fold(zero) { total, x -> total + x * x }
         if (axial == BoxRelation.OUTSIDE || squared.lower > (outer * outer).upper) BoxRelation.OUTSIDE
