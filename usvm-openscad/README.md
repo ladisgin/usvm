@@ -1105,16 +1105,26 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   The drawing cannot supply a witness or prove emptiness. Since a path
   can be open, this rule is disabled under intersections and in the
   first operand of a difference.
-* The 2021.01 CGAL profile supports planar imports and straight extrusions of an embedded SVG
-  with one closed path, dimensions in millimetres and no viewBox. Use
-  `import("part.svg", center=true)` or omit centering. The bounded XML reader
-  takes ASCII input up to 64 KiB, 32 elements and 512 segments. It accepts
-  moves, straight lines and cubic curves (`M L C Z`, including lowercase),
-  with separated coordinates. DTDs, references, transforms, open paths
-  and unrecognized styles are unsupported. The importer fills closed paths
-  even with `fill="none"`. Bounds on the control points and endpoints enclose
-  possible centering. The proof requires strict separation from the contour
-  and uses signed ray crossings. A nonnegative `offset(delta=...)` preserves
+* The 2021.01 CGAL profile supports planar imports and straight extrusions
+  of one SVG `polygon` or one `path` with closed subpaths, optionally in
+  untransformed groups. Use `import("part.svg", center=true)` or omit centering.
+  Without a `viewBox`, both dimensions must use millimetres. A whitespace-separated
+  `viewBox` starting at zero with the same aspect ratio as the viewport
+  admits matching units of `mm`, `px` (96 per inch) or unitless dimensions
+  (72 per inch). The proof scales coordinates and reverses Y.
+  The bounded XML reader takes ASCII input up to 64 KiB, 32 elements and 512
+  segments across all subpaths. It accepts moves, lines and cubic curves
+  (`M L C Z`, including lowercase). Polygon coordinates need separators.
+  In path data a minus can start a new coordinate and a second decimal
+  point can follow a fractional digit, as in `35.97.2`. Ambiguous forms
+  such as `9+1`, `9..1`, `9e0.1` and `90E-1` leave the import unsupported.
+  DTDs, references, transforms, open paths and unrecognized styles are
+  unsupported. The importer fills closed paths even with `fill="none"`.
+  Bounds on control points and endpoints enclose possible centering.
+  Each enclosing loop toggles fill regardless of orientation. Signed ray
+  crossings can use a cubic's chord only after strict separation from
+  the control hull. Inconclusive separation leaves the probe undecided.
+  A nonnegative `offset(delta=...)` preserves
   known interior points. The original bounds cannot exclude an expanded mask.
 * The 2021.01 profile warns on `mirror()` and reflects across X=0. By default
   a missing normal prevents a volume proof. For this profile only, use

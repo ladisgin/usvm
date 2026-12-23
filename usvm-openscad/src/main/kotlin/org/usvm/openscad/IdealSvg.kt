@@ -12,20 +12,31 @@ private fun span(points: List<VolumeAxes>, i: Int) =
 // A cubic and every chord between samples lie in the convex hull of its
 // controls. If that hull stays to the left of the probe, net crossings
 // of a leftward ray depend only on the two endpoints, even at a turn.
-private class SvgEdge(points: List<VolumeAxes>) {
+private class SvgEdge(private val points: List<VolumeAxes>) {
     val a = points.first()
     val b = points.last()
     val x = span(points, 0)
     val y = span(points, 1)
-    val line = points.size == 2
 
-    fun crossings(px: RealInterval, py: RealInterval): Int? {
+    fun crossings(px: RealInterval, py: RealInterval, charge: () -> Unit): Int? {
         if (y.upper < py.lower || y.lower > py.upper || x.lower > px.upper) return 0
         val left = x.upper < px.lower
-        if (!left && !line) return null
-        val cross = if (left) null else
-            (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0])
-        if (cross != null && cross.lower <= 0 && cross.upper >= 0) return null
+        val cross = if (left) null else {
+            // Only contract a cubic to its chord when its entire control
+            // hull misses the box. A separating axis is the chord normal.
+            val dx = b[0] - a[0]
+            val dy = b[1] - a[1]
+            fun project(x: RealInterval, y: RealInterval) = dx * (y - a[1]) - dy * (x - a[0])
+            val probe = project(px, py)
+            if (probe.lower <= 0 && probe.upper >= 0) return null
+            for (i in 1 until points.lastIndex) {
+                charge()
+                val control = project(points[i][0], points[i][1])
+                if (probe.lower > 0 && control.upper >= probe.lower ||
+                    probe.upper < 0 && control.lower <= probe.upper) return null
+            }
+            probe
+        }
         // Use the same half-open convention at the lower Y of the
         // (possibly enlarged) probe for every segment of the contour.
         fun above(y: RealInterval): Int? = when {
@@ -39,9 +50,10 @@ private class SvgEdge(points: List<VolumeAxes>) {
     }
 }
 
-/** Coordinates of an SVG in millimetres without a viewBox, as imported by 2021.01. */
+/** Scaled SVG contours before meshing, using the 2021.01 Y convention. */
 internal class IdealSvgRegion(path: IdealSvgPath, centered: Boolean, private val charge: () -> Unit) {
     private val edges = path.segments.map { charge(); SvgEdge(it) }
+    private val ends = path.ends
     private val controls = path.segments.flatten()
     // The true minimum is between the least control and the least endpoint.
     // The dual inequality bounds the maximum. This also encloses centering
@@ -57,16 +69,21 @@ internal class IdealSvgRegion(path: IdealSvgPath, centered: Boolean, private val
     fun classify(p: VolumeAxes): BoxRelation {
         val x = p[0] + origin[0]
         val y = origin[1] - p[1]
-        var winding = 0
-        for (edge in edges) {
-            charge()
-            winding += edge.crossings(x, y) ?: return BoxRelation.UNKNOWN
+        // In one path, nested contours toggle fill independently of
+        // their orientation. Retain the guard on multiply wound loops.
+        var inside = false
+        var first = 0
+        for (end in ends) {
+            var winding = 0
+            for (i in first until end) {
+                charge()
+                winding += edges[i].crossings(x, y, charge) ?: return BoxRelation.UNKNOWN
+            }
+            if (winding !in -1..1) return BoxRelation.UNKNOWN
+            if (winding != 0) inside = !inside
+            first = end
         }
-        return when (winding) {
-            1, -1 -> BoxRelation.INSIDE
-            0 -> BoxRelation.OUTSIDE
-            else -> BoxRelation.UNKNOWN
-        }
+        return if (inside) BoxRelation.INSIDE else BoxRelation.OUTSIDE
     }
 }
 

@@ -8,9 +8,11 @@ import javax.xml.stream.XMLStreamConstants
 import javax.xml.stream.XMLStreamException
 import javax.xml.stream.XMLStreamReader
 
-/** One closed contour in SVG user coordinates. A line has two points, a
- * cubic four, including the start and end in both cases. */
-internal class IdealSvgPath(val height: RealInterval, val segments: List<List<VolumeAxes>>)
+/** One shape in millimetres, before reflecting Y. A line has two points,
+ * a cubic four. Each end is an exclusive index in the segment list. */
+internal class IdealSvgPath(
+    val height: RealInterval, val segments: List<List<VolumeAxes>>, val ends: List<Int>,
+)
 
 private const val SVG = "http://www.w3.org/2000/svg"
 private const val SODIPODI = "http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
@@ -25,13 +27,44 @@ private fun number(text: String): RealInterval? {
     return RealInterval(if (rounding > 0) Math.nextDown(x) else x, if (rounding < 0) Math.nextUp(x) else x)
 }
 
-private fun millimetres(text: String?): RealInterval? {
-    if (text == null || !text.endsWith("mm")) return null
-    return number(text.dropLast(2))?.takeIf { it.lower > 0.0 }
+private class SvgViewport(val height: RealInterval, val scale: RealInterval?)
+private val mmPerInch = requireNotNull(number("25.4"))
+
+// In 2021.01 a unitless viewport uses the default import DPI (72).
+// Explicit px uses 96. Without a viewBox retain the original mm profile.
+private fun XMLStreamReader.viewport(): SvgViewport? {
+    val width = getAttributeValue(null, "width") ?: return null
+    val height = getAttributeValue(null, "height") ?: return null
+    val unit = when {
+        width.endsWith("mm") && height.endsWith("mm") -> "mm"
+        width.endsWith("px") && height.endsWith("px") -> "px"
+        else -> ""
+    }
+    val w = width.removeSuffix(unit)
+    val h = height.removeSuffix(unit)
+    val x = number(w) ?: return null
+    val y = number(h) ?: return null
+    if (x.lower <= 0 || y.lower <= 0) return null
+    val box = getAttributeValue(null, "viewBox")
+        ?: return if (unit == "mm") SvgViewport(y, null) else null
+    val fields = box.trim().split(Regex("""\s+"""), limit = 5)
+    if (fields.size != 4) return null
+    val v = fields.map { number(it) ?: return null }
+    if (v[0].lower != 0.0 || v[1].lower != 0.0 || v[2].lower <= 0 || v[3].lower <= 0) return null
+    // Equal aspect ratios leave neither a letterbox shift nor a choice
+    // of alignment. Compare the source decimals before rounding.
+    if ((BigDecimal(w) * BigDecimal(fields[3])).compareTo(BigDecimal(h) * BigDecimal(fields[2])) != 0) return null
+    val mm = when (unit) {
+        "mm" -> y
+        "px" -> y * mmPerInch / RealInterval(96.0, 96.0)
+        else -> y * mmPerInch / RealInterval(72.0, 72.0)
+    }
+    return SvgViewport(mm, mm / v[3])
 }
 
-private fun contour(text: String, height: RealInterval, charge: () -> Unit): IdealSvgPath? {
+private fun contour(text: String, viewport: SvgViewport, polygon: Boolean, charge: () -> Unit): IdealSvgPath? {
     var index = 0
+    var canFollowWithDot = false
     fun space() {
         while (index < text.length && text[index].isWhitespace()) index++
     }
@@ -42,15 +75,30 @@ private fun contour(text: String, height: RealInterval, charge: () -> Unit): Ide
             if (text.getOrNull(index) == ',') {
                 index++
                 space()
-            } else if (index == start) return null
+            } else if (index == start) {
+                // The 2021.01 path reader splits "35.97.2" and "9-1",
+                // but not "9+1", "9..1" or "9e0.1" as two coordinates.
+                if (polygon) return null
+                when (text.getOrNull(index)) {
+                    '-' -> Unit
+                    '.' -> if (!canFollowWithDot) return null
+                    else -> return null
+                }
+            }
         }
-        val token = decimal.matchAt(text, index) ?: return null
-        index += token.value.length
-        return number(token.value)
+        val token = decimal.matchAt(text, index)?.value ?: return null
+        // In a path the native importer treats the minus after uppercase
+        // E as the start of another coordinate.
+        if (!polygon && "E-" in token) return null
+        canFollowWithDot = '.' in token && token.last() != '.' && !token.contains('e', ignoreCase = true)
+        index += token.length
+        return number(token)
     }
 
     val segments = mutableListOf<List<VolumeAxes>>()
+    val ends = mutableListOf<Int>()
     var current: VolumeAxes = emptyList()
+    var start: VolumeAxes? = null
     var command = ' '
     while (segments.size < 512) {
         val before = index
@@ -61,16 +109,31 @@ private fun contour(text: String, height: RealInterval, charge: () -> Unit): Ide
             command = token
             index++
         } else index = before
+        val move = command == 'M' || command == 'm'
         val count = when (command) {
-            'M', 'm' -> if (current.isEmpty()) 1 else return null
-            'L', 'l' -> if (current.isNotEmpty()) 1 else return null
-            'C', 'c' -> if (current.isNotEmpty()) 3 else return null
+            'M', 'm' -> if (start == null) 1 else return null
+            'L', 'l' -> if (start != null) 1 else return null
+            'C', 'c' -> if (start != null) 3 else return null
             'Z', 'z' -> {
-                space()
-                if (index != text.length || segments.size < 2) return null
+                val origin = start ?: return null
+                if (segments.size - (ends.lastOrNull() ?: 0) < 2) return null
                 charge()
-                segments.add(listOf(current, segments.first().first()))
-                return IdealSvgPath(height, segments)
+                segments.add(listOf(current, origin))
+                ends.add(segments.size)
+                space()
+                if (index == text.length) {
+                    val k = viewport.scale
+                    val mapped = if (k == null) segments else segments.map { edge ->
+                        edge.map { point -> point.map { it * k } }
+                    }
+                    return IdealSvgPath(viewport.height, mapped, ends)
+                }
+                // A relative moveto after Z starts at the previous
+                // subpath's origin, without a connecting edge.
+                current = origin
+                start = null
+                command = ' '
+                continue
             }
             else -> return null
         }
@@ -85,7 +148,7 @@ private fun contour(text: String, height: RealInterval, charge: () -> Unit): Ide
             if (point.any { it.lower < -4096 || it.upper > 4096 }) return null
             points.add(point)
         }
-        if (current.isNotEmpty()) segments.add(points)
+        if (move) start = points.last() else segments.add(points)
         current = points.last()
         if (command == 'M') command = 'L'
         if (command == 'm') command = 'l'
@@ -124,10 +187,13 @@ private fun style(tag: String, value: String): Boolean {
 // Closed paths in the 2021.01 importer are filled even with fill="none".
 // Accept inert editor metadata, but no style sheets, references or transforms.
 private fun attribute(tag: String, name: String, value: String): Boolean = when {
-    name == "id" -> true
-    tag == "svg" -> name in setOf("width", "height") || name == "version" && value == "1.1"
-    tag in setOf("path", "stop") && name == "style" -> style(tag, value)
+    name == "id" || name == "data-name" -> true
+    tag == "svg" -> name in setOf("width", "height", "viewBox") || name == "version" && value == "1.1"
+    tag in setOf("path", "polygon", "stop") && name == "style" -> style(tag, value)
+    tag in setOf("path", "polygon") && name == "opacity" ->
+        number(value)?.let { it.lower > 0 && it.upper <= 1 } == true
     tag == "path" -> name == "d" || paint(tag, name, value)
+    tag == "polygon" -> name == "points" || paint(tag, name, value)
     tag == "namedview" -> name in setOf("pagecolor", "bordercolor", "borderopacity", "showgrid")
     tag == "stop" -> name == "offset" && number(value)?.let { it.lower >= 0 && it.upper <= 1 } == true ||
         paint(tag, name, value)
@@ -137,8 +203,9 @@ private fun attribute(tag: String, name: String, value: String): Boolean = when 
 private fun XMLStreamReader.readContour(charge: () -> Unit): IdealSvgPath? {
     if (version != null && version != "1.0" ||
         characterEncodingScheme?.equals("UTF-8", ignoreCase = true) == false) return null
-    var height: RealInterval? = null
+    var frame: SvgViewport? = null
     var path: String? = null
+    var polygon = false
     val stack = mutableListOf<String>()
     var elements = 0
     while (hasNext()) when (next()) {
@@ -161,15 +228,20 @@ private fun XMLStreamReader.readContour(charge: () -> Unit): IdealSvgPath? {
             }
             when (stack.lastOrNull()) {
                 null -> {
-                    if (tag != "svg" || millimetres(getAttributeValue(null, "width")) == null) return null
-                    height = millimetres(getAttributeValue(null, "height")) ?: return null
+                    if (tag != "svg") return null
+                    frame = viewport() ?: return null
                 }
-                "svg" -> when (tag) {
-                    "path" -> {
+                "svg", "g" -> when (tag) {
+                    "path", "polygon" -> {
                         if (path != null) return null
-                        path = getAttributeValue(null, "d") ?: return null
+                        polygon = tag == "polygon"
+                        val raw = getAttributeValue(null, if (polygon) "points" else "d") ?: return null
+                        // Polygon points are coordinate pairs, never path commands.
+                        if (polygon && raw.any { it.isLetter() && it != 'E' && it != 'e' }) return null
+                        path = if (polygon) "M${raw}Z" else raw
                     }
-                    "defs", "namedview" -> Unit
+                    "g" -> Unit
+                    "defs", "namedview" -> if (stack.last() != "svg") return null
                     else -> return null
                 }
                 "defs" -> if (tag != "linearGradient") return null
@@ -183,7 +255,7 @@ private fun XMLStreamReader.readContour(charge: () -> Unit): IdealSvgPath? {
         XMLStreamConstants.END_DOCUMENT -> break
         else -> return null
     }
-    return contour(path ?: return null, height ?: return null, charge)
+    return contour(path ?: return null, frame ?: return null, polygon, charge)
 }
 
 /** Read embedded data only. Restrict encoding before XML decoding and

@@ -2,6 +2,7 @@ package org.usvm.openscad
 
 import com.google.gson.JsonParser
 import org.usvm.approximation.RealInterval
+import java.math.BigDecimal
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -26,6 +27,54 @@ class IdealSvgRegionTest {
         }
         val twice = region("M0 0 L4 0 4 4 0 4 0 0 4 0 4 4 0 4Z")
         assertEquals(BoxRelation.UNKNOWN, twice.classify(probe(0.0, 0.0)))
+    }
+
+    @Test
+    fun nestedSubpathsLeaveAHoleInEitherDirection() {
+        for (inner in listOf("m2 2l4 0 0 4-4 0z", "m2 2l0 4 4 0 0-4z")) {
+            val shape = region("M2 1L10 1 10 9 2 9Z" + inner)
+            assertEquals(BoxRelation.OUTSIDE, shape.classify(probe(0.0, 0.0)))
+            assertEquals(BoxRelation.INSIDE, shape.classify(probe(3.0, 0.0)))
+            assertEquals(BoxRelation.UNKNOWN, shape.classify(probe(-2.0, 0.0)))
+        }
+    }
+
+    @Test
+    fun aCubicMayBeReplacedByItsChordOnlyAwayFromTheControlHull() {
+        for (inner in listOf("m1 1c0 6 2 8 8 8L9 1Z", "M1 1L9 1 9 9C3 9 1 7 1 1Z")) {
+            val shape = region("M0 0L10 0 10 10 0 10Z" + inner)
+            // Both probes overlap the cubic's bounding box, on opposite sides of its control hull.
+            assertEquals(BoxRelation.OUTSIDE, shape.classify(probe(2.0, 2.0)))
+            assertEquals(BoxRelation.INSIDE, shape.classify(probe(-3.5, -3.5)))
+            // At (-1,-1) the curve encloses the probe in the hole, but the chord would miss it.
+            assertEquals(BoxRelation.UNKNOWN, shape.classify(probe(-1.0, -1.0)))
+            assertEquals(BoxRelation.UNKNOWN, shape.classify(probe(.005, .005)))
+        }
+    }
+
+    @Test
+    fun groupedPolygonUsesTheViewportUnitsAndReflectsYAboutTheScaledHeight() {
+        for ((unit, mm, divisor) in listOf(Triple("mm", "1", 1), Triple("", "25.4", 72), Triple("px", "25.4", 96))) {
+            val source = """
+                <svg xmlns="http://www.w3.org/2000/svg" width="20$unit" height="12$unit" viewBox="0 0 10 6">
+                  <g id="layer" data-name="Layer 2">
+                    <polygon points="1 1 3 1 3 3 1 3" fill="#fff200"/>
+                  </g>
+                </svg>
+            """.trimIndent()
+            val shape = IdealSvgRegion(assertNotNull(readIdealSvg(source.toByteArray()) {}), false) {}
+            val k = mm.toDouble() / divisor
+            assertEquals(BoxRelation.INSIDE, shape.classify(probe(4 * k, 8 * k)), unit)
+            assertEquals(BoxRelation.OUTSIDE, shape.classify(probe(4 * k, 4 * k)), unit)
+            val (x, y) = shape.bounds
+            // Cross-multiply to check enclosure of the exact rational extrema, including non-binary scales.
+            for ((axis, low, high) in listOf(Triple(x, 2, 6), Triple(y, 6, 10))) {
+                assertTrue(BigDecimal(axis.lower) * divisor.toBigDecimal() <= BigDecimal(mm) * low.toBigDecimal())
+                assertTrue(BigDecimal(axis.upper) * divisor.toBigDecimal() >= BigDecimal(mm) * high.toBigDecimal())
+                assertEquals(low * k, axis.lower, 1e-10)
+                assertEquals(high * k, axis.upper, 1e-10)
+            }
+        }
     }
 
     @Test
