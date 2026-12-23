@@ -918,8 +918,9 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   Supported interiors include squares, inscribed regions of faceted
   circles, fixed single polygons with a verified fan, and the embedded
   SVG subset described below. Boolean operations and planar transforms
-  use the same inclusion and exclusion rules as solids. Four strips and
-  four corner rectangles can establish partial overlap. Contact alone
+  use the same inclusion and exclusion rules as solids. Four strips,
+  four corner rectangles and up to five further rectangles near the
+  midpoints of one or both axes can establish partial overlap. Contact alone
   never proves positive area. A dimension mismatch is inconclusive.
 * `{"kind":"genus","value":2}` checks a straight, positive-height
   `linear_extrude` of a rectangular plate with rectangular or circular
@@ -952,10 +953,18 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   cylinder with nonpositive height is empty. If its height can vanish or
   become very small, strict Z separation from its entire possible extent
   still excludes it. This gives no assurance about native mesh validity.
+* A short edge on a straight cylinder can trigger the volume proof even
+  on these simple trees. For an explicit `r` or `d`, integer `$fn` from
+  3 to 256, radius at least 0.001 and height above 1/32, this avoids the
+  native minimum edge length check in `ideal-csg`. The volume proof
+  tests the supporting planes of the regular polygon using outward
+  intervals for each normal and the apothem. Each tested plane costs one
+  traversal unit. The `symbolic` engine keeps its native facet guard.
 * On trees with additional operators the same three box queries use the
   volume proof below. Every required inclusion or exclusion must hold for
   the entire parameter interval. If the whole box cannot be classified,
-  the checker tries six face strips and eight small corner boxes. A strictly
+  the checker tries six face strips and eight small corner boxes, then up
+  to 19 more boxes near the midpoints of one or more axes. A strictly
   exterior sub-box refutes containment. A strictly interior one proves
   intersection and refutes disjointness. A failed search is inconclusive.
   For straight extrusions of a fixed polygon, an edge separates the probe

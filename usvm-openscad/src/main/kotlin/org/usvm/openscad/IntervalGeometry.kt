@@ -152,7 +152,7 @@ private fun cylinderDimensions(
     // In compact finite models the whole vertex path stays within 512 units:
     // rotations preserve length and sqrt(3) * 256 < 512. Here 16 float32 ulps
     // fit in 2^-10. Only relax the minimum facet size, not probe clearances.
-    val factor = (if (fn >= 4) 3 else 4) * fn
+    val factor = facetGuardFactor(fn)
     if (!ideal && h.lower <= 4 * vertexSlack || radius.lower <= factor * vertexSlack &&
         (travel == null || travel + maxOf(h.upper, radius.upper) > 256.0 ||
             radius.lower <= factor / 1024 || !clear()))
@@ -163,6 +163,23 @@ private fun cylinderDimensions(
 private fun cylinderArguments(labels: List<*>, values: List<*>) =
     geometryArguments(labels, values, listOf("h", "r1", "r2", "center"),
         setOf("r", "d", "d1", "d2", "\$fn", "\$fa", "\$fs"))
+
+private fun facetGuardFactor(fn: Double) = (if (fn >= 4) 3 else 4) * fn
+
+// An ideal prism does not need the native minimum edge length. Preserve
+// the old treatment of vanishing heights, cones and tiny-radius cylinders.
+internal fun needsIdealFacets(node: BoundsNode): Boolean {
+    val args = cylinderArguments(node.labels, node.values)
+    val fn = (args["\$fn"] as? Number)?.toDouble() ?: return false
+    if (fn !in 3.0..256.0 || fn != Math.rint(fn)) return false
+    val radius = when (args.keys.intersect(setOf("r", "d", "r1", "r2", "d1", "d2"))) {
+        setOf("r") -> real(args["r"])
+        setOf("d") -> real(args["d"]) / two
+        else -> return false
+    }
+    return radius.lower in 0.001..(facetGuardFactor(fn) * vertexSlack) &&
+        real(args.getOrDefault("h", 1)).lower > 4 * vertexSlack
+}
 
 /**
  * Find a fixed positive-volume part of the probe covered for every parameter.

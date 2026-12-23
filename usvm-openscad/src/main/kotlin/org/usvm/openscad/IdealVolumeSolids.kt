@@ -119,9 +119,35 @@ internal class VolumePrimitive(
     val classify: (VolumeAxes) -> BoxRelation,
 )
 
+// In a regular n-gon the normals bisect consecutive vertex angles, starting
+// at 180/n degrees. Enclose even constant angles and the apothem outwards.
+// Cache only the directions, never a model's radius or its probe.
+private class RegularSection(n: Int) {
+    private val step = RealInterval(180.0, 180.0) / number(n)
+    private val scale = step.cosDegrees()
+    private val normals = List(n) { i ->
+        val angle = step * number(2 * i + 1)
+        angle.cosDegrees() to angle.sinDegrees()
+    }
+
+    fun classify(p: VolumeAxes, radius: RealInterval, charge: () -> Unit): BoxRelation {
+        val support = radius * scale
+        var contained = true
+        for ((x, y) in normals) {
+            charge()
+            val projection = p[0] * x + p[1] * y
+            if (projection.lower > support.upper) return BoxRelation.OUTSIDE
+            if (projection.upper >= support.lower) contained = false
+        }
+        return if (contained) BoxRelation.INSIDE else BoxRelation.UNKNOWN
+    }
+}
+
+private val sections = Array(257) { n -> lazy { RegularSection(n) } }
+
 /** Null means a definitely empty 3D primitive. Unsupported arguments must
  * not take this path: an undefined dimension can activate a default. */
-internal fun volumePrimitive(node: BoundsNode): VolumePrimitive? {
+internal fun volumePrimitive(node: BoundsNode, chargeFacet: (() -> Unit)? = null): VolumePrimitive? {
     if (node.children.isNotEmpty()) rejectVolume("unexpected primitive children")
     fun args(vararg names: String, extra: Set<String> = emptySet()) =
         geometryArguments(node.labels, node.values, names.toList(), extra)
@@ -185,6 +211,10 @@ internal fun volumePrimitive(node: BoundsNode): VolumePrimitive? {
     val outer = number(maxRadius)
     val radial = RealInterval(-maxRadius, maxRadius)
     val z = height?.let { span(it, centered) }
+    // Only a fixed, explicit fragment count identifies the supporting planes.
+    // Below the tiny-radius cutoff OpenSCAD may use a triangle regardless of fn.
+    val section = if (chargeFacet != null && !sphere && ends.size == 1 && minRadius >= .001 &&
+        fn != null && fn in 3.0..256.0 && fn == Math.rint(fn)) sections[fn.toInt()] else null
     return VolumePrimitive(listOf(radial, radial, z?.let { RealInterval(it.first.lower, it.second.upper) } ?: radial)) { p ->
         val axial = if (z == null) BoxRelation.INSIDE else slab(p[2], z.first, z.second, 0.0)
         val squared = p.take(if (sphere) 3 else 2).fold(zero) { total, x -> total + x * x }
@@ -199,7 +229,8 @@ internal fun volumePrimitive(node: BoundsNode): VolumePrimitive? {
                 maxOf(inner.lower, (radius * number(factor)).lower)
             }
             if (inscribed > 0.0 && squared.upper < (number(inscribed) * number(inscribed)).lower)
-                BoxRelation.INSIDE else BoxRelation.UNKNOWN
+                BoxRelation.INSIDE
+            else section?.value?.classify(p, ends.single(), requireNotNull(chargeFacet)) ?: BoxRelation.UNKNOWN
         }
     }
 }

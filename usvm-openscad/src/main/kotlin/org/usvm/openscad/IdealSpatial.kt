@@ -7,12 +7,14 @@ internal data class IdealSpatialContract(
     val kind: String, val probe: IntervalGeometryCheck.Probe?, val genus: Int? = null, val dimension: Int = 3,
 )
 
-// Retain the faceted cylinder classifier, margins and interior strip
-// search on trees supported by the original spatial engine.
+// Keep the original strip search wherever the native edge guard permits it.
 private val spatialOperators = setOf("cube", "cylinder", "translate", "rotate", "difference", "intersection", "union")
 
 private fun needsVolumeProof(node: BoundsNode): Boolean =
     node.operator !in spatialOperators || node.children.any(::needsVolumeProof)
+
+private fun hasShortFacets(node: BoundsNode): Boolean =
+    node.operator == "cylinder" && needsIdealFacets(node) || node.children.any(::hasShortFacets)
 
 internal fun readIdealCsgContract(value: JsonElement): IdealSpatialContract {
     val error = "idealCsgContract requires a single 2D or 3D box, genus or emptiness check"
@@ -64,7 +66,8 @@ internal fun idealSpatialObservation(
         null
     } else if (covered != null) {
         covered
-    } else if (probe != null && (contract.dimension == 2 || roots.any(::needsVolumeProof))) {
+    } else if (probe != null && (contract.dimension == 2 || roots.any(::needsVolumeProof) ||
+            roots.any(::hasShortFacets))) {
         idealVolumeProbe(roots, probe, maxNodes, assets, defaultMirror)
     } else if (probe != null) {
         fun relationAt(box: GeometryBox) = unionRelations(roots.map { classify(it, box) })

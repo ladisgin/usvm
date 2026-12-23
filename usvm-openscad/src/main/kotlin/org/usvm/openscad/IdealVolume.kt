@@ -26,7 +26,7 @@ private fun disjoint(a: VolumeAxes, b: VolumeAxes) =
 
 private class VolumeProof(
     private var remaining: Int, assets: Map<String, ByteArray>, private val defaultMirror: Boolean,
-    private val dimension: Int,
+    private val dimension: Int, private val probing: Boolean = false,
 ) {
     private val imports = IdealSvgImports(assets, ::charge)
     private val drawings = IdealDxfOperands(assets, ::charge)
@@ -40,7 +40,8 @@ private class VolumeProof(
         val op = n.operator
         if (op == "background") return Solid(op, 0, null)
         if (op in setOf("cube", "cylinder", "sphere")) {
-            val primitive = volumePrimitive(n) ?: return Solid(op, 3, null, empty = true)
+            val primitive = volumePrimitive(n, if (probing && op == "cylinder") ::charge else null)
+                ?: return Solid(op, 3, null, empty = true)
             return Solid(op, 3, primitive.outer, primitive = primitive)
         }
         // An unverified drawing might contribute no contour. Do not
@@ -246,8 +247,8 @@ private class VolumeProof(
         for (strip in faceStrips(query.box)) {
             if (proves(root, strip.axes, needMaterial)) return query.partialOverlap
         }
-        for (corner in cornerBoxes(p)) {
-            if (proves(root, corner, needMaterial)) return query.partialOverlap
+        for (part in probeSubsets(p)) {
+            if (proves(root, part, needMaterial)) return query.partialOverlap
         }
         return null
     }
@@ -323,24 +324,32 @@ private fun axisBoxes(choices: List<VolumeAxes>): Sequence<VolumeAxes> = sequenc
     }
 }
 
-// An oblique face can cut just a corner without covering any full strip.
-// Rounding must never turn a candidate into an exterior or zero-width box.
-private fun cornerBoxes(p: VolumeAxes): Sequence<VolumeAxes> = sequence {
+// A polygon vertex may penetrate near a face centre but miss every corner.
+// Check positive-volume subsets of the probe, never isolated samples.
+private fun probeSubsets(p: VolumeAxes): Sequence<VolumeAxes> = sequence {
     val ends = p.map { axis ->
         val step = (axis.upper - axis.lower) / 1024
         val left = axis.lower + step
         val right = axis.upper - step
         if (!(axis.lower < left && left < right && right < axis.upper)) return@sequence
-        listOf(RealInterval(axis.lower, left), RealInterval(right, axis.upper))
+        val mid = axis.lower * .5 + axis.upper * .5
+        buildList {
+            add(RealInterval(axis.lower, left))
+            add(RealInterval(right, axis.upper))
+            if (left < mid - step && mid - step < mid + step && mid + step < right)
+                add(RealInterval(mid - step, mid + step))
+        }
     }
-    yieldAll(axisBoxes(ends))
+    // Keep all original corners ahead of the extra work under tight budgets.
+    yieldAll(axisBoxes(ends.map { it.take(2) }))
+    yieldAll(axisBoxes(ends).filter { box -> box.indices.any { i -> box[i] == ends[i].getOrNull(2) } })
 }
 
 internal fun idealVolumeProbe(
     roots: List<BoundsNode>, query: IntervalGeometryCheck.Probe, maxNodes: Int,
     assets: Map<String, ByteArray>, defaultMirror: Boolean,
 ): Boolean? = try {
-    VolumeProof(maxNodes, assets, defaultMirror, query.box.axes.size).probe(roots, query)
+    VolumeProof(maxNodes, assets, defaultMirror, query.box.axes.size, probing = true).probe(roots, query)
 } catch (_: ArithmeticException) {
     rejectVolume("cannot enclose transformed coordinates")
 }
