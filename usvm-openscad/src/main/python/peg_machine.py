@@ -1396,6 +1396,8 @@ class SourceMachine:
         self.checked_ops = OPERAND_CHECKS[check_operands] if check_operands else ()
         self.dxf_assets = {}
         self.dxf_bytes = 0
+        self.missing_imports = []
+        self.background_bindings = []
         for path, origin in project.fonts.items():
             self.snapshot_asset(origin, path, "font")
         self.functions = {}
@@ -2543,7 +2545,10 @@ class SourceCompiler(Compiler):
         try:
             return lit(self.machine.snapshot_asset(origin, filename, name))
         except (OSError, ValueError, RuntimeError) as error:
-            return self.fail(n, f"Cannot load {name} asset: {error}")
+            failure = self.fail(n, f"Cannot load {name} asset: {error}")
+            if name == "import" and isinstance(error, FileNotFoundError):
+                self.machine.missing_imports.append((failure, Path(origin).parent / filename))
+            return failure
 
     def geometry_builtin(self, n, env, name):
         # Primitive children are warned about and skipped by all three CLIs.
@@ -2692,7 +2697,9 @@ class SourceCompiler(Compiler):
             return self.root_group(site, self.module(child, env))
         if self.machine.geometry:
             if kind == "ModularModifierBackground":
-                return self.nonempty_group(self.module(n.child, env), "background")
+                group = self.nonempty_group(self.module(n.child, env), "background")
+                self.machine.background_bindings.append(group[1])
+                return group
             if kind in ("ModularIf", "ModularIfElse"):
                 no = self.group(self.block(n.false_branch, env)) if kind == "ModularIfElse" else lit([])
                 return ["if", self.expr(n.condition, env), self.group(self.block(n.true_branch, env)), no]
@@ -2899,6 +2906,16 @@ def _lower_project(project, source, domains, function, module, contract, geometr
     if machine.track_probes:
         config.append(["$#probeStack", lit([])])
     program = {"inputs": domains, "functions": machine.definitions(), "goal": ["let", config, goal]}
+    # A definition can be called both inside and outside %. Bind the
+    # context at the call site, after all reachable definitions are known.
+    # The selected CSG root must still be checked for an escaping !.
+    if ideal_key == "idealCsgContract" and machine.missing_imports and machine.background_bindings:
+        for failure, path in machine.missing_imports:
+            failure[0] = "missing_import"
+            if project.snapshot is not None:
+                project.snapshot.lookup((path,), None)
+        for bindings in machine.background_bindings:
+            bindings.insert(0, ["$#background", lit(True)])
     # Only after lowering all reachable functions do we know whether argument
     # order can be observed through a default cache or the random stream.
     if not observe_echo and not machine.has_variable_tail_default and not machine.has_random:

@@ -435,6 +435,9 @@ private class Executor(
                         geometry.idealSpatial(tree, spatialContract, program.has("idealDefaultMirror"))
                         else geometry.idealHeight(tree, requireNotNull(idealContract))
                     completed++
+                } catch (e: ActiveMissingImport) {
+                    state.source = e.asset.source
+                    stop(state, e.asset.reason)
                 } catch (e: UnsupportedOperationException) {
                     stop(state, e.message ?: "Unsupported ideal CSG tree")
                 }
@@ -570,7 +573,7 @@ private class Executor(
     }
 
     private fun report(outcome: Outcome) = JsonObject().apply {
-        if (finiteIdeal && program.has("idealDefaultMirror")) geometry.reportIdealWarnings(this)
+        if (finiteIdeal) geometry.reportIdealWarnings(this, program.has("idealDefaultMirror"))
         addProperty("status", outcome.status)
         addProperty("reason", outcome.reason)
         outcome.source?.let { add("source", it) }
@@ -813,9 +816,14 @@ private class Executor(
                 state.todo.addLast { it.source = old }
                 state.todo.addLast(eval(node[2], terminal, tailFrame))
             }
-            "unsupported" -> {
-                if (node.size() > 2) state.source = node[2]
-                stop(state, node[1].text())
+            "unsupported", "missing_import" -> {
+                if (tag == "missing_import" && "$#background" in state.env) {
+                    val missing = MissingImport(node[1].text(), node[2].asJsonObject)
+                    state.stack.addLast(diagrams.constant(missing))
+                } else {
+                    if (node.size() > 2) state.source = node[2]
+                    stop(state, node[1].text())
+                }
             }
             "if" -> {
                 // Only literal numbers are safe to read without interpreting the
@@ -1408,7 +1416,7 @@ private class Executor(
             caller.copySpecialsTo(this)
             for ((key, value) in captures) {
                 if (!key.startsWith('$') || key.startsWith("$#") && key != "$#moduleStack" &&
-                    key != "$#probeStack" && key != "$#echoBindingOrder") {
+                    key != "$#probeStack" && key != "$#echoBindingOrder" && key != "$#background") {
                     put(key, value)
                 }
             }

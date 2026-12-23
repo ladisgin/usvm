@@ -17,6 +17,9 @@ import java.util.concurrent.TimeUnit
 
 internal fun unsupportedGeometry(reason: String): Nothing = throw UnsupportedOperationException(reason)
 
+internal data class MissingImport(val reason: String, val source: JsonObject)
+internal class ActiveMissingImport(val asset: MissingImport) : UnsupportedOperationException(asset.reason)
+
 internal fun geometryArguments(labels: List<*>, values: List<*>, positional: List<String>, extra: Set<String> = emptySet()): Map<String, Any?> {
     val result = mutableMapOf<String, Any?>()
     var named = false
@@ -68,6 +71,7 @@ internal class GeometryExecution(
     private data class SectionProbe(val section: Section, val xy: List<RealInterval>)
 
     private val nodes = mutableListOf<Node>()
+    private val deferredImports = linkedSetOf<MissingImport>()
     private val handles = mutableMapOf<Node, Shape>()
     private val results = mutableMapOf<Query, Boolean>()
     // Terminal point checks can refute a spatial contract on a sub-box.
@@ -174,11 +178,13 @@ internal class GeometryExecution(
                 unsupportedGeometry("Invalid CSG argument name")
             }
         }
+        var missing: MissingImport? = null
         if (name == "import" || name == "surface") {
             val allowed = if (name == "surface") surfaceArguments else importArguments
             val fileIndex = labels.indexOf("file")
+            if (name == "import") missing = values.getOrNull(fileIndex) as? MissingImport
             if (fileIndex < 0 || labels.distinct().size != labels.size || labels.any { it !in allowed } ||
-                (values[fileIndex] as? String) !in assets.keys || shapes(operands[3]).isNotEmpty()) {
+                (missing == null && (values[fileIndex] as? String) !in assets.keys) || shapes(operands[3]).isNotEmpty()) {
                 unsupportedGeometry("Expected an embedded asset and supported named geometry arguments")
             }
         }
@@ -195,7 +201,11 @@ internal class GeometryExecution(
             }
         }
         val argsAreContinuous = values.any(::containsInterval)
-        val call = if (argsAreContinuous) null else if (name == "background") "%union()" else {
+        val call = if (missing != null) {
+            deferredImports.add(missing)
+            if (!argsAreContinuous) for (value in values) if (value !== missing) scadValue(value)
+            null
+        } else if (argsAreContinuous) null else if (name == "background") "%union()" else {
             val args = values.indices.joinToString(",") { index ->
                 val label = labels[index]
                 (if (label == null) "" else "$label=") + scadValue(values[index])
@@ -364,7 +374,7 @@ internal class GeometryExecution(
     }
 
     private fun boundsTrees(shapes: List<Shape>, skipUnaryUnions: Boolean = false, visit: () -> Int): List<BoundsNode> {
-        fun tree(shape: Shape, depth: Int): BoundsNode {
+        fun tree(shape: Shape, depth: Int, background: Boolean): BoundsNode {
             if (visit() > maxNodes || depth > 128) throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
             var node = nodes[shape.handle]
             // BOSL2 helper calls introduce long chains of identity groups. Count
@@ -373,9 +383,17 @@ internal class GeometryExecution(
                 if (visit() > maxNodes) throw DiagramBudgetExceeded("Interval CSG traversal budget exceeded")
                 node = nodes[node.children.single().handle]
             }
-            return BoundsNode(node.operator, node.labels, node.values, node.children.map { tree(it, depth + 1) }, node.probeKey)
+            // The first ! may select an import below a discarded % wrapper.
+            // Check each occurrence after root selection, including shared nodes.
+            if (!background && node.operator == "import") {
+                val asset = node.values.getOrNull(node.labels.indexOf("file"))
+                if (asset is MissingImport) throw ActiveMissingImport(asset)
+            }
+            val hidden = background || node.operator == "background"
+            return BoundsNode(node.operator, node.labels, node.values,
+                node.children.map { tree(it, depth + 1, hidden) }, node.probeKey)
         }
-        return shapes.map { tree(it, 1) }
+        return shapes.map { tree(it, 1, false) }
     }
 
     // Expose one level at a time. Probe traversal budgets every occurrence before
@@ -397,8 +415,9 @@ internal class GeometryExecution(
         sites: ProbeSites = ProbeSites(),
     ): JsonObject = probeSuggestions(ProbeChildren(selectedRoots(value)), maxNodes, keys, paths, radialProbes, offsets, sites)
 
-    fun reportIdealWarnings(result: JsonObject) {
-        if (nodes.any { it.operator == "mirror" && it.labels.isEmpty() }) {
+    fun reportIdealWarnings(result: JsonObject, defaultMirror: Boolean) {
+        if (deferredImports.isNotEmpty()) result.add("deferredImports", Gson().toJsonTree(deferredImports))
+        if (defaultMirror && nodes.any { it.operator == "mirror" && it.labels.isEmpty() }) {
             result.add("idealWarnings", com.google.gson.JsonArray().apply {
                 add("WARNING: Unable to convert mirror(undef) parameter to a vec3 or vec2 of numbers")
             })

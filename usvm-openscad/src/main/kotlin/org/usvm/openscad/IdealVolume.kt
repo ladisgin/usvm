@@ -41,14 +41,29 @@ private class VolumeProof(
     private var refineHull = false
     private var mayRefineSum = false
     private var refineSum = false
+    private var opaqueMirror = false
+    private var varyingGeometry = false
+
+    private fun unresolved(): Boolean? {
+        // Unsupported stops coverage immediately. If a different operand
+        // varies, a smaller input box may admit its own independent proof.
+        if (opaqueMirror && !varyingGeometry) rejectVolume("possibly zero mirror normal")
+        return null
+    }
+
     private fun charge() {
         if (--remaining < 0) throw DiagramBudgetExceeded("Ideal volume traversal budget exceeded")
     }
 
-    private fun compile(n: BoundsNode, allowOpaqueDxf: Boolean = true): Solid {
+    private fun compile(n: BoundsNode, allowOpaqueDxf: Boolean = true, movingParent: Boolean = false): Solid {
         charge()
         val op = n.operator
         if (op == "background") return Solid(op, 0, null)
+        val varyingBefore = varyingGeometry
+        // A variable transform matters only on a path to a visible leaf.
+        // Discard the entire path if an opaque mirror encloses that leaf.
+        val moving = movingParent || !varyingBefore && n.values.any(::containsInterval)
+        if (moving && n.children.isEmpty()) varyingGeometry = true
         if (op in setOf("cube", "cylinder", "sphere")) {
             val primitive = volumePrimitive(n, if (probing) ::charge else null)
                 ?: return Solid(op, 3, null, empty = true)
@@ -58,7 +73,7 @@ private class VolumeProof(
         // assume it can stand in for a required operand, even through
         // a transform, an extrusion or a nested group.
         val children = n.children.mapIndexed { i, child ->
-            compile(child, allowOpaqueDxf && op != "intersection" && !(op == "difference" && i == 0))
+            compile(child, allowOpaqueDxf && op != "intersection" && !(op == "difference" && i == 0), moving)
         }
         val parts = children.filter { it.dim != 0 }
         val dim = parts.firstOrNull()?.dim ?: 0
@@ -111,6 +126,14 @@ private class VolumeProof(
             }
             "render", "color" -> Solid("union", dim, box, parts, empty = dim == 3 && parts.all { it.empty })
             "translate", "scale", "rotate", "multmatrix", "mirror" -> {
+                // A zero normal gives no usable map. Keep the operand in
+                // its Boolean position but hide both its exterior bound
+                // and all interior witnesses, including the axes of a hull.
+                if (op == "mirror" && dim != 0 && hasZeroMirrorNormal(n)) {
+                    opaqueMirror = true
+                    varyingGeometry = varyingBefore
+                    return Solid(op, dim, null)
+                }
                 // A group with no active operands has no axes to invert.
                 val transform = if (defaultMirror && op == "mirror" && n.labels.isEmpty() && n.values.isEmpty())
                     n.copy(labels = listOf("v"), values = listOf(listOf(1, 0, 0))) else n
@@ -340,9 +363,11 @@ private class VolumeProof(
             refineHull = true
             retry(root, query)?.let { return it }
         }
-        if (!mayRefineSum || remaining <= 0) return null
-        refineSum = true
-        return retry(root, query)
+        if (mayRefineSum && remaining > 0) {
+            refineSum = true
+            retry(root, query)?.let { return it }
+        }
+        return unresolved()
     }
 
     private fun retry(root: Solid, query: IntervalGeometryCheck.Probe): Boolean? =
@@ -395,7 +420,7 @@ private class VolumeProof(
             return false
         }
         if (root.dim != dimension) rejectVolume("no ${dimension}D body")
-        val axes = witness(root) ?: return null
+        val axes = witness(root) ?: return unresolved()
         result.add("witnessBox", JsonObject().apply {
             add("min", JsonArray().apply { axes.forEach { add(it.lower) } })
             add("max", JsonArray().apply { axes.forEach { add(it.upper) } })

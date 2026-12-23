@@ -11,7 +11,10 @@ internal data class IdealSpatialContract(
 private val spatialOperators = setOf("cube", "cylinder", "translate", "rotate", "difference", "intersection", "union")
 
 private fun needsVolumeProof(node: BoundsNode): Boolean =
-    node.operator !in spatialOperators || node.children.any(::needsVolumeProof)
+    node.operator !in spatialOperators ||
+        // Only the volume classifier can bind a height after a named radius.
+        node.operator == "cylinder" && node.labels.indexOf(null) > 0 ||
+        node.children.any(::needsVolumeProof)
 
 private fun hasShortFacets(node: BoundsNode): Boolean =
     node.operator == "cylinder" && needsIdealFacets(node) || node.children.any(::hasShortFacets)

@@ -314,6 +314,12 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
                 child(2)
             }
             "unsupported" -> { arity(1, 2); name(node[1], path) }
+            "missing_import" -> {
+                require(program.has("idealCsgContract")) { "$path: missing_import requires ideal CSG" }
+                arity(2)
+                name(node[1], path)
+                obj(node[2], "$path.source")
+            }
             "cfor" -> {
                 arity(3)
                 child(1)

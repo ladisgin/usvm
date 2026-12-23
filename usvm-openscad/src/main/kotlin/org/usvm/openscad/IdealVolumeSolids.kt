@@ -47,6 +47,13 @@ private fun upperTriangular(m: List<VolumeAxes>): VolumeMap {
     })
 }
 
+// Test the components themselves: a tiny nonzero vector can also
+// have a squared norm whose lower bound rounds to zero.
+internal fun hasZeroMirrorNormal(node: BoundsNode): Boolean {
+    val v = geometryArguments(node.labels, node.values, listOf("v"))["v"] as? List<*> ?: return false
+    return v.size in 2..3 && v.all { number(it).let { x -> x.lower == 0.0 && x.upper == 0.0 } }
+}
+
 /** Enclose both a transformed bounding box and the preimage of a probe.
  * A forward image of an inner box generally is NOT an inner box. */
 internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap {
@@ -244,8 +251,16 @@ internal fun volumePrimitive(node: BoundsNode, chargeFacet: (() -> Unit)? = null
 
     val sphere = node.operator == "sphere"
     val fragments = setOf("\$fn", "\$fa", "\$fs")
+    // cylinder(d=..., height): both legacy positional counting and
+    // skipping named slots assign the only positional argument to h.
+    // Keep rejecting ambiguous overrides and multiple mixed positions.
+    val labels = node.labels
     val a = if (sphere) args("r", extra = fragments + "d")
-        else args("h", "r1", "r2", "center", extra = fragments + setOf("r", "d", "d1", "d2"))
+        else geometryArguments(
+            if ("h" !in labels && labels.indexOf(null) > 0 && labels.count { it == null } == 1)
+                labels.map { it ?: "h" } else labels,
+            node.values, listOf("h", "r1", "r2", "center"), fragments + setOf("r", "d", "d1", "d2"),
+        )
     // Library wrappers pass undef for unused radius alternatives.
     val radii = a.filterValues { it != null }.keys.intersect(setOf("r", "d", "r1", "r2", "d1", "d2"))
     val ends = when (radii) {
