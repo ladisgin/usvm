@@ -213,6 +213,41 @@ private class MachineState(
     fun pop(count: Int): List<SymbolicValue> = List(count) { pop() }.asReversed()
 }
 
+/** Local to one execution on a single, fixed input. Binding identities
+ * include the entire module stack, specials, globals and child arguments.
+ * The file store is persistent. A change invalidates all earlier entries. */
+private class ModuleCache {
+    data class Key(val name: String, val depth: Int, val bindings: Map<String, Any>)
+    class Start(val key: Key, val steps: Int, val effects: Long, val files: Any)
+
+    private var files: Any? = null
+    private val entries = mutableMapOf<Key, List<*>>()
+    private var effects = 0L
+    var hits = 0
+        private set
+
+    fun effect() { effects++ }
+
+    fun start(name: String, s: MachineState, steps: Int, diagrams: DecisionDiagrams): Start? {
+        if (s.bindingGuard != null || s.tailDefaults != null || s.randomPosition != null || s.env.size > 256) return null
+        if (files !== s.fileValues) {
+            entries.clear()
+            files = s.fileValues
+        }
+        val key = Key(name, s.depth, s.env.mapValues { diagrams.leafIdentity(it.value) })
+        return Start(key, steps, effects, s.fileValues)
+    }
+
+    fun lookup(start: Start): List<*>? = entries[start.key]?.also { hits++ }
+
+    fun finish(start: Start, s: MachineState, steps: Int, diagrams: DecisionDiagrams, geometry: GeometryExecution) {
+        if (steps - start.steps < 100_000 || entries.size >= 128 || start.effects != effects ||
+            start.files !== s.fileValues || s.tailDefaults != null || s.randomPosition != null) return
+        val result = diagrams.evaluate(s.stack.last(), IntArray(0))
+        entries[start.key] = geometry.reusableShapes(result) ?: return
+    }
+}
+
 /** Reversed immutable prefix of a comprehension, shared when paths fork. */
 private class Item(val previous: Item?, val value: Any?) {
     fun collect(): List<Any?> {
@@ -329,6 +364,8 @@ private class Executor(
     private val idealContract = program["idealZContract"]?.let(::readIdealZContract)
     private val spatialContract = program["idealCsgContract"]?.let(::readIdealCsgContract)
     private val finiteIdeal = spatialContract != null && !program.has("continuousInputs")
+    private val modules = if (finiteIdeal && legacy && reclaimCalls && axes.isEmpty() && echoEvents == null)
+        ModuleCache() else null
     private var idealObservation: JsonObject? = null
     private var candidate: Outcome? = null
     private var needsGeometryReplay = false
@@ -556,6 +593,7 @@ private class Executor(
             addProperty("geometryNodes", geometry.nodeCount)
             addProperty("geometryEvaluations", geometry.evaluations)
             addProperty("geometryCacheHits", geometry.cacheHits)
+            modules?.hits?.takeIf { it > 0 }?.let { addProperty("reusedModuleCalls", it) }
             if (program.has("hybridGeometry")) {
                 addProperty("analyticalDecisions", geometry.analyticalDecisions)
                 addProperty("geometryFallbacks", geometry.geometryFallbacks)
@@ -686,6 +724,7 @@ private class Executor(
     ) {
         try {
             if (name == "rands" || name == "rands_dev" || name == "rands_length" || name == "rands_dev_length") {
+                modules?.effect()
                 // Legacy bindings need not run in source order. Neither the
                 // current draw nor the next stream position can be assumed.
                 if ("$#echoBindingOrder" in state.env)
@@ -712,9 +751,13 @@ private class Executor(
                 val value = when (name) {
                     null -> values
                     "geom_node" -> geometry.node(values, if (intervalBackend != null) state.orderFacts else null)
-                    "textmetrics", "fontmetrics", "dxf_dim", "dxf_cross" -> geometry.measureValue(name, values)
+                    "textmetrics", "fontmetrics", "dxf_dim", "dxf_cross" -> {
+                        modules?.effect()
+                        geometry.measureValue(name, values)
+                    }
                     "geom_root" -> geometry.markRoot(values)
                     "geom_check" -> geometry.check(values, proposeCandidate = terminal).also {
+                        modules?.effect()
                         if (it === OuterBoundsMiss) sawOuterBoundsMiss = true
                     }
                     else -> if (intervalBackend != null && values.any(::containsInterval)) {
@@ -782,12 +825,14 @@ private class Executor(
                 state.todo.addLast(eval(node[1]))
             }
             "echo" -> {
+                modules?.effect()
                 val args = node[2].asJsonArray.map { it.asJsonArray }
                 state.todo.addLast(eval(node[3], tailFrame = tailFrame))
                 state.todo.addLast { recordEcho(it, node[1], args) }
                 for (arg in args.asReversed()) state.todo.addLast(eval(arg[1]))
             }
             "checked_op", "checked_length" -> {
+                modules?.effect()
                 val args = node.asList().drop(2)
                 state.todo.addLast { s ->
                     checkOperands(s, node[1].asJsonObject, s.pop(args.size), tag == "checked_length")
@@ -795,6 +840,7 @@ private class Executor(
                 for (arg in args.asReversed()) state.todo.addLast(eval(arg))
             }
             "primitive_check" -> {
+                modules?.effect()
                 state.todo.addLast { s ->
                     primitiveChecks++
                     val argument = s.pop()
@@ -820,6 +866,7 @@ private class Executor(
                 state.todo.addLast(eval(node[2]))
             }
             "assert" -> {
+                modules?.effect()
                 state.todo.addLast { s ->
                     assertionChecks++
                     coverage?.record(node, s.path, diagrams)
@@ -860,6 +907,7 @@ private class Executor(
                 }
             }
             "closure" -> {
+                modules?.effect()
                 val key = node[1].text()
                 val definition = functions[key]?.asJsonObject
                 val method = definition?.getAsJsonArray("params")?.any {
@@ -884,11 +932,13 @@ private class Executor(
                 for (binding in bindings.asReversed()) state.todo.addLast(eval(binding[1]))
             }
             "legacy_tail" -> {
+                modules?.effect()
                 if (tailFrame?.lookup == node[1].text()) {
                     repeatLegacy(state, node, requireNotNull(tailFrame))
                 } else state.todo.addLast(eval(node[3], terminal, tailFrame))
             }
             "invoke" -> {
+                modules?.effect()
                 val args = node[2].asJsonArray.map { it.asJsonArray }
                 state.todo.addLast { s -> s.todo.addLast(invokeClosure(s.pop(), args, node.getOrNull(3)?.text())) }
                 state.todo.addLast(eval(node[1]))
@@ -1357,6 +1407,7 @@ private class Executor(
             }
         }
         state.source = fn["source"] ?: oldSource
+        var moduleStart: ModuleCache.Start? = null
         if (reuse) {
             // Only lexical/source restoration actions can separate a tail call
             // from its return. Keep the outer return, including its reclaim mark.
@@ -1366,6 +1417,9 @@ private class Executor(
             depthReached = maxOf(depthReached, state.depth)
             val mark = markFrame(state)
             state.todo.addLast {
+                val start = moduleStart
+                if (start != null && incomplete == null && forks == 0)
+                    modules?.finish(start, it, steps, diagrams, geometry)
                 if (mark != null && canRelease(it, mark)) {
                     it.stack.addLast(diagrams.releaseFrame(mark.first, it.pop()))
                 }
@@ -1387,6 +1441,19 @@ private class Executor(
                 val indices = if (arity == null) paramNames.indices else paramNames.indices.reversed()
                 for (i in indices) put(paramNames[i], defaults[i])
                 putAll(bindings)
+            }
+            // Always evaluate defaults and supplied arguments. Only skip a
+            // previously completed, effect-free body with identical bindings.
+            if (modules != null && frame == null && "#children" in paramNames && incomplete == null && forks == 0) {
+                val start = modules.start(name, live, steps, diagrams)
+                if (start != null) {
+                    val shapes = modules.lookup(start)
+                    if (shapes != null) {
+                        live.stack.addLast(diagrams.constant(shapes))
+                        return
+                    }
+                    moduleStart = start
+                }
             }
             live.todo.addLast(eval(fn["body"], tailFrame = frame))
         }

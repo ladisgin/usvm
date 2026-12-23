@@ -11,6 +11,22 @@ import kotlin.test.assertTrue
 
 class DecisionDiagramsTest {
     @Test
+    fun recycledHandlesNeverRecoverAnEarlierBindingIdentity() {
+        val dd = DecisionDiagrams(emptyList(), 16)
+        val old = dd.constant(true)
+        val oldToken = dd.leafIdentity(old)
+        val mark = dd.nodeCount
+        val local = dd.constant(0.0)
+        val token = dd.leafIdentity(local)
+        repeat(7) { dd.constant(it + 1.0) }
+        dd.releaseFrame(mark, old)
+        val next = dd.constant(-0.0)
+        assertEquals(local, next)
+        assertNotEquals(token, dd.leafIdentity(next))
+        assertEquals(oldToken, dd.leafIdentity(dd.constant(true)))
+    }
+
+    @Test
     fun frameReclamationRespectsBothInspectionLimits() {
         for (nodes in listOf(7, 8)) for (elements in listOf(65536, 65537)) {
             val dd = DecisionDiagrams(emptyList(), maxNodes = 16)

@@ -1259,6 +1259,19 @@ keep their increment bindings and do not use this iteration optimization.
 the high-water mark and `reclaimedNodes` counts net releases across frames.
 The latter can exceed the node budget, which limits simultaneous nodes.
 
+For a fixed `--inputs '{}'` query in the 2021.01 `ideal-csg` profile,
+`--reclaim-call-nodes` also allows reuse of expensive module bodies.
+The machine evaluates defaults and arguments at every call. Reuse
+requires the same call depth, complete bindings (including dynamic
+variables, children and parent modules) and unchanged file slots.
+Recycling a diagram handle does not preserve its binding identity.
+Assertions, observed effects, random draws and guarded argument reads
+can prevent reuse. Only successful bodies taking at least 100,000 steps
+and returning up to 128 shapes qualify. Each execution retains at most
+128 entries, each with at most 256 bindings. A nonzero
+`reusedModuleCalls` reports how often an existing result was used.
+The caller still applies each placement separately.
+
 ### Sharing lexical bindings
 
 `analyze --share-bindings` (machine IR `"shareBindings": true`) uses persistent

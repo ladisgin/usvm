@@ -50,6 +50,11 @@ internal class GeometryExecution(
     private data class Root(val site: String, val handle: Int, val continuous: Boolean)
 
     private data class Shape(val handle: Int, val continuous: Boolean, val root: Root? = null)
+
+    // Shapes refer to the append-only CSG store. Arbitrary values (in
+    // particular closures) can instead refer to reclaimed diagram handles.
+    fun reusableShapes(value: Any?): List<*>? =
+        (value as? List<*>)?.takeIf { it.size in 1..128 && it.all { item -> item is Shape } }?.toList()
     private data class Node(
         val operator: String, val labels: List<*>, val values: List<*>, val call: String?, val children: List<Shape>,
         val probeKey: ProbeKey?,

@@ -27,6 +27,11 @@ internal class DecisionDiagrams(
     private data class Branch(val axis: Int, val children: List<Int>) : Node
 
     private val nodes = mutableListOf<Node>()
+    // A numeric handle may be recycled by releaseFrame. A memoized call
+    // can compare identities without retaining leaves or their payloads.
+    private val identities = java.util.WeakHashMap<Leaf, Any>()
+    fun leafIdentity(handle: Int): Any = identities.getOrPut(nodes[handle] as Leaf) { Any() }
+
     private val branches = HashMap<Branch, Int>()
     // Each bucket is a stack of leaf handles in allocation order. Rewinding
     // a frame pops its entries without re-hashing potentially large vectors.
