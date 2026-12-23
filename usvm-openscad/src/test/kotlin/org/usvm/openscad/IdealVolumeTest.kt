@@ -35,6 +35,14 @@ class IdealVolumeTest {
         val result = observe(body)
         assertEquals("undetermined", result["relation"].asString)
         assertTrue(!result.has("witnessBox"))
+        assertTrue(!result.has("emptyProof"))
+    }
+
+    private fun empty(body: BoundsNode, reason: String = "empty_operands") {
+        val result = observe(body)
+        assertEquals("violated", result["relation"].asString)
+        assertEquals(reason, result["emptyProof"].asString)
+        assertTrue(!result.has("witnessBox"))
     }
 
     @Test
@@ -93,15 +101,29 @@ class IdealVolumeTest {
             cylinder("r1" to 1, "r2" to -1), cylinder("h" to 0, "r" to 1),
             BoundsNode("sphere", listOf("r"), listOf(-1), emptyList()),
         )
-        for (empty in emptyBodies) {
-            uncertain(empty)
-            uncertain(group("difference", empty, stock))
-            witness(group("difference", stock, empty))
-            uncertain(group("intersection", empty, stock))
-            uncertain(group("intersection", stock, empty))
-            witness(group("union", empty, stock))
-            witness(group("hull", stock, empty))
+        for (zero in emptyBodies) {
+            empty(zero)
+            empty(group("difference", zero, stock))
+            witness(group("difference", stock, zero))
+            empty(group("intersection", zero, stock))
+            empty(group("intersection", stock, zero))
+            witness(group("union", zero, stock))
+            witness(group("hull", stock, zero))
+            empty(shift(2, group("hull", zero, cube(0))))
+            empty(group("minkowski", zero, cube(0)))
         }
+    }
+
+    @Test
+    fun onlyCompletedSelectedGroupsCanBeStructurallyEmpty() {
+        val absent = group("union")
+        val trace = group("union", absent, shift(1, absent))
+        empty(trace, "empty_groups")
+        witness(group("union", trace, cube()))
+        assertFailsWith<UnsupportedOperationException> { observe(group("background", cube())) }
+        assertFailsWith<UnsupportedOperationException> { observe(group("intersection", absent, cube())) }
+        assertFailsWith<UnsupportedOperationException> { observe(group("difference", absent, cube())) }
+        assertFailsWith<DiagramBudgetExceeded> { observe(trace, 2) }
     }
 
     @Test

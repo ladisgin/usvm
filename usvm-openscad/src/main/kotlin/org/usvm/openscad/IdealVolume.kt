@@ -10,6 +10,7 @@ private class Solid(
     val op: String, val dim: Int, val outer: VolumeAxes?,
     val parts: List<Solid> = emptyList(), val map: VolumeMap? = null, val primitive: VolumePrimitive? = null,
     val height: RealInterval? = null,
+    val empty: Boolean = false,
 )
 
 private fun envelope(parts: List<Solid>): VolumeAxes? {
@@ -31,7 +32,7 @@ private class VolumeProof(private var remaining: Int) {
         val op = n.operator
         if (op == "background") return Solid(op, 0, null)
         if (op in setOf("cube", "cylinder", "sphere")) {
-            val primitive = volumePrimitive(n) ?: return Solid("empty", 3, null)
+            val primitive = volumePrimitive(n) ?: return Solid(op, 3, null, empty = true)
             return Solid(op, 3, primitive.outer, primitive = primitive)
         }
         val children = n.children.map(::compile)
@@ -58,12 +59,23 @@ private class VolumeProof(private var remaining: Int) {
                     else -> box
                 }
                 val hull = if (op == "hull") idealVolumeHull(n, bound, ::charge) else null
-                Solid(op, dim, bound, parts, primitive = hull)
+                // An absent operand (dimension zero) can be skipped by the
+                // language. Only a typed empty body can annihilate a product.
+                val empty = when {
+                    dim == 0 -> op == "union" && children.all { it.empty }
+                    dim != 3 -> false
+                    op == "intersection" -> parts.any { it.empty }
+                    op == "difference" -> parts.first().empty
+                    else -> parts.all { it.empty }
+                }
+                Solid(op, dim, bound, parts, primitive = hull, empty = empty)
             }
-            "render", "color" -> Solid("union", dim, box, parts)
+            "render", "color" -> Solid("union", dim, box, parts, empty = dim == 3 && parts.all { it.empty })
             "translate", "scale", "rotate", "multmatrix", "mirror" -> {
+                // A group with no active operands has no axes to invert.
                 val map = volumeMap(n, dim) ?: return Solid("singular", dim, null)
-                Solid(op, dim, box?.let(map.forward), parts, map)
+                val empty = children.isNotEmpty() && children.all { it.empty }
+                Solid(op, dim, box?.let(map.forward), parts, map, empty = empty)
             }
             "text" -> Solid(op, 2, null)
             "linear_extrude" -> {
@@ -89,7 +101,7 @@ private class VolumeProof(private var remaining: Int) {
     // of a hull does not imply the exterior of the hull itself.
     private fun proves(s: Solid, p: VolumeAxes, inside: Boolean): Boolean {
         charge()
-        if (s.op == "empty") return !inside
+        if (s.empty) return !inside
         if (s.outer != null && disjoint(s.outer, p)) return !inside
         if (s.height != null && (p[2].lower > s.height.upper || p[2].upper < s.height.lower)) return !inside
         s.primitive?.let { return it.classify(p) == if (inside) BoxRelation.INSIDE else BoxRelation.OUTSIDE }
@@ -178,9 +190,24 @@ private class VolumeProof(private var remaining: Int) {
         return null
     }
 
-    fun witness(roots: List<BoundsNode>): VolumeAxes? {
+    fun check(roots: List<BoundsNode>, result: JsonObject): Boolean? {
         val root = compile(BoundsNode("union", emptyList<String>(), emptyList<Any>(), roots))
+        // A file with no top-level invocation supplies no tree. Do not
+        // certify it via the synthetic union used to combine selected roots.
+        if (roots.isNotEmpty() && root.empty) {
+            result.addProperty("emptyProof", if (root.dim == 0) "empty_groups" else "empty_operands")
+            return false
+        }
         if (root.dim != 3) rejectVolume("no 3D body")
+        val axes = witness(root) ?: return null
+        result.add("witnessBox", JsonObject().apply {
+            add("min", JsonArray().apply { axes.forEach { add(it.lower) } })
+            add("max", JsonArray().apply { axes.forEach { add(it.upper) } })
+        })
+        return true
+    }
+
+    private fun witness(root: Solid): VolumeAxes? {
         val seeds = seeds(root)
         betweenFaces(root, seeds)?.let { return it }
         // Nested subtractions often leave narrow supports inside a hollow shell.
@@ -212,17 +239,12 @@ private class VolumeProof(private var remaining: Int) {
     }
 }
 
-/** Certify a fixed positive-volume box for every parameter valuation.
- * Failure is inconclusive, including when a tool removes all material. */
+/** Certify a common interior box or structural emptiness for every valuation.
+ * Failure to find a box alone is always inconclusive. */
 internal fun idealVolume(roots: List<BoundsNode>, maxNodes: Int, result: JsonObject): Boolean? {
-    val axes = try {
-        VolumeProof(maxNodes).witness(roots)
+    return try {
+        VolumeProof(maxNodes).check(roots, result)
     } catch (_: ArithmeticException) {
         rejectVolume("cannot enclose transformed coordinates")
-    } ?: return null
-    result.add("witnessBox", JsonObject().apply {
-        add("min", JsonArray().apply { axes.forEach { add(it.lower) } })
-        add("max", JsonArray().apply { axes.forEach { add(it.upper) } })
-    })
-    return true
+    }
 }

@@ -930,6 +930,16 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   outward interval arithmetic, including every necessary exclusion in
   a difference. One box must work for all inputs of the current interval.
   A search miss never establishes emptiness.
+* For the same contracts, `emptyProof` records an independent sufficient
+  condition for emptiness. `empty_groups` requires a selected tree of empty
+  unions, optionally under supported transforms. An absent tree (for
+  example, a library with only declarations), 2D output and a lone
+  background object are inconclusive. `empty_operands` starts from a
+  provably empty 3D primitive. A difference with empty stock is empty,
+  as is an intersection with any empty member. A union, convex hull or
+  Minkowski sum requires all participating operands to be empty.
+  A proof satisfies `empty` and violates `nonempty`. It concerns only the
+  evaluated path and says nothing about whether empty output was intended.
 * The proof pulls boxes back through translations, Euler rotations, diagonal
   scales, diagonal affine matrices and reflections with an explicit nonzero
   normal. A singular scale supplies no evidence. Cones interpolate their
