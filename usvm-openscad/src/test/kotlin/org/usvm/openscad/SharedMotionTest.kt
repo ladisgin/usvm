@@ -63,6 +63,20 @@ class SharedMotionTest {
     }
 
     @Test
+    fun exactSignChangesAcrossZeroDoNotExcuseLaterRounding() {
+        val x = axis(-1.0, 1.0)
+        for (op in listOf("*", "/")) for (k in listOf(-1.0, 1.0)) {
+            val signed = x.step(op, k)
+            val sum = assertNotNull(RoundedMotion.combine(listOf(x to one, signed to one)))
+            for (v in listOf(-1.0, -Double.MIN_VALUE, -0.0, 0.0, Double.MIN_VALUE, 1.0)) {
+                assertEquals(0, sum(v).compareTo(BigDecimal(v) + BigDecimal(signed.at(v))))
+            }
+            assertNull(RoundedMotion.combine(listOf(x to one, signed.step("+", 1.0) to one)))
+            assertNull(RoundedMotion.combine(listOf(x to one, signed.step("/", 2.0) to one)))
+        }
+    }
+
+    @Test
     fun crossingZeroRequiresSubnormalSpacingEvenWithNormalEndpoints() {
         val x = axis(-1.0, 1.0)
         assertNull(RoundedMotion.combine(listOf(x to one, x.step("/", 2.0) to one)))

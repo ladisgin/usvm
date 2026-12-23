@@ -1001,6 +1001,17 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   order and keeps strict XY tests. It uses only the remaining traversal
   budget. Face neighbourhoods, support points for hull containment and
   point witnesses in Minkowski sums still require strict clearance.
+* A straight, unscaled extrusion of one fixed strictly convex polygon
+  has an extra test for moving oblique faces. The proof follows fixed
+  nonzero axis scales, signed quarter turns and translations back to
+  the profile. Exact edge determinants retain the denominators of the
+  inverse scales. Moving translations keep the binary64 instructions
+  from the source. A shared monotone expression can suggest splits
+  on either side of a crossing. Each subinterval still needs a proof
+  through the complete CSG tree, including the axial extent. A strict
+  result at a probe corner certifies a positive-volume neighbourhood
+  even where no binary64 strip fits. Contact alone supplies no such
+  witness. Unverified shapes and motions retain the interval checks.
 * A short edge on a straight cylinder can trigger the volume proof even
   on these simple trees. For an explicit `r` or `d`, integer `$fn` from
   3 to 256, radius at least 0.001 and height above 1/32, this avoids the

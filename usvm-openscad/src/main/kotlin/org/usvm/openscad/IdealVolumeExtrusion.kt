@@ -307,5 +307,8 @@ internal fun idealVolumeExtrusion(
             probe.classify(it, open) { z -> relation(p, z) }
         }
     }
-    return VolumePrimitive(outer, movingCap = cap) { p -> relation(p, slab(p[2], low, high, 0.0)) }
+    val prism = if (angle == 0.0) parts.singleOrNull()?.polygon?.let {
+        IdealPrismMotion(it, low, high, charge)
+    } else null
+    return VolumePrimitive(outer, movingCap = cap, prism = prism) { p -> relation(p, slab(p[2], low, high, 0.0)) }
 }

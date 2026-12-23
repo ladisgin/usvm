@@ -61,6 +61,10 @@ internal data class RoundedMotion private constructor(
                         }
                         else -> return null
                     }
+                    // Preserving or flipping the sign is exact for every finite
+                    // binary64, even when a range crosses zero. Later operations
+                    // must still pass the lattice test with the updated m and c.
+                    if ((step.op == "*" || step.op == "/") && abs(step.k) == 1.0) continue
                     // Each intermediate value is an integer multiple of 2^p.
                     // Multipliers up to and including 2^53 fit exactly. Check
                     // the unrounded endpoints to catch ties at a binade edge.

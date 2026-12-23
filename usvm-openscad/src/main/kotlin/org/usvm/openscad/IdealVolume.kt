@@ -47,6 +47,7 @@ private class VolumeProof(
     private var refineSum = false
     private var mayRefineCap = false
     private var hasPrismCap = false
+    private var hasPolygonPrism = false
     private var refineCap = false
     private val capHints = IdealCapHints()
     private var hasHull = false
@@ -214,12 +215,13 @@ private class VolumeProof(
                 val height = if (outer == null) idealExtrusionHeight(n) else null
                 if (svg != null)
                     return Solid(op, 3, outer, height = height, sweep = idealSvgSweep(n, svg, expanded = box == null))
-                val prism = idealVolumeExtrusion(n, outer, profileCovers, ::charge)
-                if (prism?.movingCap != null && dimension == 3) {
+                val primitive = idealVolumeExtrusion(n, outer, profileCovers, ::charge)
+                if (primitive?.prism != null) hasPolygonPrism = true
+                if (primitive?.movingCap != null && dimension == 3) {
                     hasPrismCap = true
                     mayRefineCap = true
                 }
-                Solid(op, 3, outer, primitive = prism,
+                Solid(op, 3, outer, primitive = primitive,
                     height = height, offsetProfile = parts.any { it.offsetProfile })
             }
             "square", "polygon", "circle", "polyhedron", "offset", "projection", "rotate_extrude" -> {
@@ -242,7 +244,7 @@ private class VolumeProof(
     // of a hull does not imply the exterior of the hull itself.
     private fun proves(
         s: Solid, p: VolumeAxes, inside: Boolean, z: IdealProbeZ? = null, cap: IdealCapProbe? = null,
-        openInterior: Boolean = false,
+        openInterior: Boolean = false, frame: IdealPrismFrame? = null,
     ): Boolean {
         charge()
         if (s.empty) return !inside
@@ -256,7 +258,9 @@ private class VolumeProof(
             val moving = s.primitive?.movingCube
             if (moving != null && z != null) mayRefineZ = true
             val movingCap = s.primitive?.movingCap
+            val prism = s.primitive?.prism
             val relation = when {
+                prism != null && frame != null -> prism.classify(frame, p[2])
                 refineZ && moving != null && z != null -> moving(p, z)
                 movingCap != null && cap != null && cap.motion == null -> movingCap(p, cap, openInterior)
                 else -> classify(p)
@@ -273,7 +277,8 @@ private class VolumeProof(
         val localZ = if (s.map == null || !probing || dimension != 3) z
             else IdealProbeZ.through(z, p[2], s.map.translationZ)
         val localCap = if (s.map == null) cap else cap?.through(s.map.translationZ, refineMotion)
-        fun child(part: Solid, required: Boolean) = proves(part, q, required, localZ, localCap, openInterior)
+        val localFrame = if (frame == null || s.map == null) frame else s.map.prismInverse?.invoke(frame)
+        fun child(part: Solid, required: Boolean) = proves(part, q, required, localZ, localCap, openInterior, localFrame)
         return when (s.op) {
             "difference" -> if (inside) {
                 child(s.parts.first(), true) && (1 until s.parts.size).all { child(s.parts[it], false) }
@@ -505,9 +510,29 @@ private class VolumeProof(
             if (remaining > 0 && (hasPrismCap || hasHull || mayRefineZ && hasMovingShift)) {
                 optionalProof { interior(root, query) }?.let { return it }
             }
+            if (remaining > 0 && hasPolygonPrism) {
+                optionalProof { prismMotion(root, query) }?.let { return it }
+            }
         }
         capHints.split?.let(onSplit)
         return unresolved(root)
+    }
+
+    // The strict test at a corner certifies an open neighbourhood and
+    // therefore a positive-volume subset, even if no binary64 strip fits.
+    // Always check the complete CSG. Only the full probe suggests splits.
+    private fun prismMotion(root: Solid, query: IntervalGeometryCheck.Probe): Boolean? {
+        val p = query.box.axes
+        val frame = IdealPrismFrame.original(p, capHints)
+        if (proves(root, p, true, frame = frame)) return query.required == BoxRelation.INSIDE
+        if (proves(root, p, false, frame = frame)) return query.required == BoxRelation.OUTSIDE
+        val needMaterial = query.partialOverlap || query.required == BoxRelation.OUTSIDE
+        val ends = p.map { listOf(RealInterval(it.lower, it.lower), RealInterval(it.upper, it.upper)) }
+        for (corner in axisBoxes(ends)) {
+            if (proves(root, corner, needMaterial, frame = IdealPrismFrame.original(corner)))
+                return query.partialOverlap
+        }
+        return null
     }
 
     // The boundary of the original box has zero volume. Classify its

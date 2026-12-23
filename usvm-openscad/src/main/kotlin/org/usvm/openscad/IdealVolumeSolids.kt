@@ -21,6 +21,7 @@ internal class VolumeMap(
     val forward: (VolumeAxes) -> VolumeAxes,
     val inverse: ((VolumeAxes) -> VolumeAxes)?,
     val translationZ: AffineValue? = null,
+    val prismInverse: ((IdealPrismFrame) -> IdealPrismFrame?)? = null,
 )
 
 // The determinant is the product of the pivots. Each pivot must
@@ -61,12 +62,14 @@ internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap {
         if (v !is List<*> || v.size !in 2..3) rejectVolume("expected a vector")
         return if (v.size == 2) v.map(::number) + z else v.map(::number)
     }
-    fun diagonal(scale: VolumeAxes, shift: VolumeAxes, translationZ: AffineValue? = null): VolumeMap {
+    fun diagonal(
+        scale: VolumeAxes, shift: VolumeAxes, translationZ: AffineValue? = null, rawShift: List<*>? = null,
+    ): VolumeMap {
         if (scale.take(dim).any { it.lower <= 0 && it.upper >= 0 }) rejectVolume("possibly singular transform")
         return VolumeMap(
             { p -> List(dim) { p[it] * scale[it] + shift[it] } },
             { p -> List(dim) { (p[it] - shift[it]) / scale[it] } },
-            translationZ,
+            translationZ, { it.inverse(scale, shift, rawShift) },
         )
     }
     fun arg(key: String) = geometryArguments(node.labels, node.values, listOf(key))[key]
@@ -75,7 +78,7 @@ internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap {
             val raw = arg("v")
             val shift = vector(raw, zero)
             val dz = if (shift[2] == zero) unchangedZ else AffineValue.of((raw as? List<*>)?.getOrNull(2))
-            diagonal(List(3) { one }, shift, dz)
+            diagonal(List(3) { one }, shift, dz, raw as? List<*>)
         }
         "mirror" -> idealVolumeMirror(node, dim, ::number)
         "scale" -> {
@@ -138,7 +141,8 @@ internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap {
                 }
                 q.take(dim)
             }, { p -> inverseEuler(padded(p), angles).take(dim) },
-                if (angles[0] == zero && angles[1] == zero) unchangedZ else null)
+                if (angles[0] == zero && angles[1] == zero) unchangedZ else null,
+                prismInverse = { it.unrotate(angles) })
         }
         else -> rejectVolume("unsupported transform")
     }
@@ -157,6 +161,7 @@ internal class VolumePrimitive(
     val axis: Pair<RealInterval, RealInterval>? = null,
     val movingCap: ((VolumeAxes, IdealCapProbe, Boolean) -> BoxRelation)? = null,
     val contact: IdealProbeContact? = null,
+    val prism: IdealPrismMotion? = null,
     val classify: (VolumeAxes) -> BoxRelation,
 )
 
