@@ -921,7 +921,8 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   cylinder with nonpositive height is empty. If its height can vanish or
   become very small, strict Z separation from its entire possible extent
   still excludes it. This gives no assurance about native mesh validity.
-* For solids built from cubes, spheres and cylinders, `nonempty` can be
+* For solids built from cubes, spheres, cylinders, cones and supported
+  extrusions and hulls, `nonempty` can be
   established by a `witnessBox` with strict positive width on each axis.
   The same box refutes `empty`. The search tries cells between envelope
   faces on small trees and locations derived from positive primitive
@@ -930,14 +931,26 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   a difference. One box must work for all inputs of the current interval.
   A search miss never establishes emptiness.
 * The proof pulls boxes back through translations, Euler rotations, diagonal
-  scales and diagonal affine matrices. It uses conservative inscribed
-  and circumscribed regions for faceted solids. A hull contains its
-  operands. Its enclosing box can prove separation. Profile sweeps,
-  projections, round offsets and polyhedra can supply outer bounds only.
-  A Minkowski sum remains opaque. A nested difference can still exclude
-  it where another cut provably removes the entire probe. The proof assumes
-  well-defined ideal sets and does not validate meshes or native diagnostics.
-  Tree visits, profile vertices and probe work are bounded by `--max-nodes`.
+  scales, diagonal affine matrices and reflections with an explicit nonzero
+  normal. A singular scale supplies no evidence. Cones interpolate their
+  two radii between the cap planes. Inscribed regions account for faceting.
+  A definitely empty primitive retains its position in a Boolean operation.
+  Undefined dimensions cannot establish that a cutter is empty.
+* A straight, unscaled extrusion can certify material inside a square,
+  faceted disk or single polygon with a verified fan, including supported
+  planar transforms and Boolean combinations. A twisted sweep uses separate
+  outer bounds for union members. Extruded text can be excluded by height
+  even without glyph extents. Projections and round offsets supply only
+  outer bounds. A hull contains its operands. For a polyhedron made of two
+  strictly convex horizontal faces, a box between the two planes and
+  strictly inside both projected faces is inside the hull.
+* For sums of two to eight solids the checker fixes a verified point in
+  every summand except one and checks the translated box in that summand.
+  The outer bound allows dropped empty terms. A nested difference can
+  exclude a cutter wherever a further cut provably removes the entire probe.
+  These rules assume well-defined ideal sets. Mesh validity and native
+  diagnostics are separate checks. Tree visits, profile vertices and probe
+  work are bounded by `--max-nodes`.
 * `{"kind":"empty","dimension":3}` and `nonempty` also check the intersection of
   two unions of straight polygonal prisms. Each prism has the form
   `translate([x,y,z]) rotate(a) linear_extrude(height=h) polygon(points)`.

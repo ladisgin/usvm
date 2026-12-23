@@ -57,10 +57,10 @@ internal fun idealSpatialObservation(
             else -> relation == probe.required
         }
     } else {
-        fun hasSolid(node: BoundsNode): Boolean =
-            node.operator in setOf("cube", "sphere", "cylinder") || node.children.any(::hasSolid)
-        val present = if (roots.any(::hasSolid)) idealVolume(roots, maxNodes, result)
-            else idealPrismIntersection(roots, maxNodes, result)
+        // Preserve the pairwise separation proof for intersections of
+        // polygonal prisms. Other trees can have an interior without being a pair.
+        val present = if (isPrismPair(roots)) idealPrismIntersection(roots, maxNodes, result)
+            else idealVolume(roots, maxNodes, result)
         present?.let { it == (contract.kind == "nonempty") }
     }
     result.addProperty("semantics", "ideal_csg_without_native_meshing")

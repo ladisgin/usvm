@@ -109,6 +109,8 @@ private data class FanPrism(
     }
 }
 
+private val fragments = setOf("\$fn", "\$fa", "\$fs")
+
 private fun prism(source: BoundsNode): FanPrism {
     var node = source
     fun descend(): BoundsNode = node.children.singleOrNull() ?: reject("expected one child")
@@ -125,7 +127,6 @@ private fun prism(source: BoundsNode): FanPrism {
         a
     } else null
     if (node.operator != "linear_extrude") reject("expected straight extrusion")
-    val fragments = setOf("\$fn", "\$fa", "\$fs")
     val args = geometryArguments(node.labels, node.values, listOf("height"), fragments)
     if (fragments.any { it in args && (args[it] as? Number)?.toDouble()?.let { d -> d.isFinite() && d >= 0 } != true })
         reject("invalid fragment settings")
@@ -151,6 +152,26 @@ private fun prism(source: BoundsNode): FanPrism {
 
 private fun group(node: BoundsNode): List<BoundsNode> =
     if (node.operator == "union" && node.labels.isEmpty()) node.children.flatMap(::group) else listOf(node)
+
+internal fun isPrismPair(roots: List<BoundsNode>): Boolean {
+    val root = roots.flatMap(::group).singleOrNull() ?: return false
+    if (root.operator != "intersection" || root.children.size != 2) return false
+    return root.children.all { side ->
+        group(side).all { part ->
+            var node = part
+            if (node.operator == "translate") node = node.children.singleOrNull() ?: return false
+            if (node.operator == "rotate") {
+                if (node.values.size != 1 || node.values[0] is List<*>) return false
+                node = node.children.singleOrNull() ?: return false
+            }
+            if (node.operator != "linear_extrude" ||
+                node.labels.none { it == null || it == "height" } ||
+                node.labels.any { it != null && it != "height" && (it !is String || it !in fragments) }) return false
+            val polygon = node.children.singleOrNull() ?: return false
+            polygon.operator == "polygon" && polygon.labels.size == 1
+        }
+    }
+}
 
 private fun separated(a: RealInterval, b: RealInterval) = a.upper < b.lower || a.lower > b.upper
 

@@ -66,6 +66,14 @@ class IdealVolumeTests(unittest.TestCase):
         analysis = self.analyze("translate([20,0,0]) !cube(3);", (0, "ideal_satisfied"))
         self.check_box(analysis["idealCsg"], (3, 3, 3))
 
+    def test_absent_extrusion_profile_preserves_independent_material(self):
+        for profile in ("{}", "if(false) square(3);"):
+            body = "linear_extrude(height=1) " + profile
+            with self.subTest(profile=profile):
+                analysis = self.analyze("cube(2); " + body, (0, "ideal_satisfied"))
+                self.check_box(analysis["idealCsg"], (2, 2, 2))
+                self.analyze("difference(){cube(2);" + body + "}", (3, "inconclusive"))
+
     def test_no_box_for_total_removal_contact_or_unselected_material(self):
         for body in (CUT, "intersection(){cube(4); translate([4,0,0]) cube(4);}",
                      "cube(8); !difference(){cube(4); cube(4);}"):
@@ -98,6 +106,25 @@ class IdealVolumeTests(unittest.TestCase):
                         {"query": dict(NONEMPTY, dimension=2)}, {"query": {"kind": "genus", "value": 0}}):
             with self.subTest(options=options):
                 self.analyze(CUT, (2, "error"), **options)
+
+    def test_direct_ir_preserves_the_possible_triangular_cone(self):
+        def node(op, args, *children):
+            body = ["op", "flatten1", ["vec", *children]] if children else ["lit", []]
+            return ["op", "geom_node", ["lit", op], ["lit", list(args)],
+                    ["vec", *[["lit", x] for x in args.values()]], body]
+
+        # A cone with three sides never reaches x < -1. The box there
+        # intersects the cone if the child explicitly selects eight sides.
+        probe = node("translate", {"v": [-1.25, 0, .1]}, node("cube", {"size": .1}))
+        requests = []
+        for settings in ({}, {"$fn": 3}, {"$fn": 8}):
+            cone = node("cylinder", {"h": 4, "r1": 2, "r2": 0, **settings})
+            root = node("intersection", {}, node("render", {"$fn": 3}, cone), probe)
+            requests.append(json.dumps(dict(inputs={}, idealCsgContract=NONEMPTY, goal=root)))
+        proc = subprocess.run([os.environ["USVM_OPENSCAD_TEST_CLI"], "machine-series"],
+                              input="\n".join(requests) + "\n", capture_output=True, text=True, timeout=60, check=True)
+        self.assertEqual(["inconclusive", "inconclusive", "ideal_satisfied"],
+                         [json.loads(line)["status"] for line in proc.stdout.splitlines()])
 
     def test_direct_ir_checks_the_same_singleton_restrictions(self):
         program = {"inputs": {}, "idealCsgContract": NONEMPTY, "goal": ["lit", []]}

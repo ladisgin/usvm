@@ -11,6 +11,8 @@ class IdealVolumeTest {
     private fun group(op: String, vararg items: BoundsNode) =
         BoundsNode(op, emptyList<String>(), emptyList<Any>(), items.toList())
     private fun cube(side: Any = 2) = BoundsNode("cube", listOf("size"), listOf(side), emptyList())
+    private fun cylinder(vararg args: Pair<String, Any?>) =
+        BoundsNode("cylinder", args.map { it.first }, args.map { it.second }, emptyList())
     private fun shift(x: Any, body: BoundsNode) =
         BoundsNode("translate", listOf("v"), listOf(listOf(x, 0, 0)), listOf(body))
 
@@ -50,7 +52,7 @@ class IdealVolumeTest {
 
     @Test
     fun anUnknownCutterNeedsAnIndependentExclusion() {
-        val opaque = group("minkowski", cube(), cube())
+        val opaque = BoundsNode("scale", listOf("v"), listOf(listOf(1, 1, 0)), listOf(cube()))
         uncertain(group("difference", cube(), opaque))
         uncertain(group("difference", cube(), group("union", shift(5, cube()), opaque)))
         val protected = group("difference", opaque, shift(.5, cube()))
@@ -62,6 +64,101 @@ class IdealVolumeTest {
     }
 
     @Test
+    fun namedConeEndsFollowTheHeightAndNotTheArgumentOrder() {
+        val bottom = cylinder("r2" to 0, "r1" to 1, "h" to 2, "center" to true, "\$fn" to 8)
+        val top = cylinder("d2" to 2, "d1" to 0, "h" to 2, "center" to true, "\$fn" to 8)
+        val low = listOf(RealInterval(.5, .55), RealInterval(0.0, .05), RealInterval(-.8, -.7))
+        val high = low.take(2) + RealInterval(.7, .8)
+        for ((body, wide, narrow) in listOf(Triple(bottom, low, high), Triple(top, high, low))) {
+            witness(body)
+            val cone = requireNotNull(volumePrimitive(body))
+            assertTrue(cone.outer[0].upper in 1.0..1.00000001)
+            assertEquals(BoxRelation.INSIDE, cone.classify(wide))
+            assertTrue(cone.classify(narrow) != BoxRelation.INSIDE)
+            val atCap = List(2) { RealInterval(-.01, .01) } + RealInterval(-1.0, -.99)
+            assertTrue(cone.classify(atCap) != BoxRelation.INSIDE)
+            uncertain(group("difference", body, body))
+        }
+        val moving = cylinder("h" to RealInterval(2.0, 2.2), "r1" to RealInterval(0.0, .1), "r2" to 1)
+        val box = witness(moving)
+        assertTrue(box[2].lower > 0 && box[2].upper < 2)
+    }
+
+    @Test
+    fun emptySolidsRetainTheirPositionsInBooleanOperations() {
+        val stock = shift(5, cube())
+        val emptyBodies = listOf(
+            cube(listOf(2, 0, 2)), cube(RealInterval(-2.0, -.1)),
+            cylinder("r1" to 0, "r2" to 0), cylinder("r1" to -1, "r2" to 1),
+            cylinder("r1" to 1, "r2" to -1), cylinder("h" to 0, "r" to 1),
+            BoundsNode("sphere", listOf("r"), listOf(-1), emptyList()),
+        )
+        for (empty in emptyBodies) {
+            uncertain(empty)
+            uncertain(group("difference", empty, stock))
+            witness(group("difference", stock, empty))
+            uncertain(group("intersection", empty, stock))
+            uncertain(group("intersection", stock, empty))
+            witness(group("union", empty, stock))
+            witness(group("hull", stock, empty))
+        }
+    }
+
+    @Test
+    fun undefinedOrPossiblyDegenerateDimensionsAreNotEmptyCutters() {
+        val possible = RealInterval(-.1, .1)
+        for (mask in listOf(
+            cube(listOf(2, null, -1)), cube(listOf(0, 2, null)), cube(possible),
+            cylinder("h" to 0, "r" to null), cylinder("r1" to 0, "r2" to null),
+            cylinder("r1" to 0, "r2" to 1, "d" to 2), cylinder("r1" to possible, "r2" to 1),
+            cylinder("h" to possible, "r" to 1), cylinder("r" to RealInterval(0.0, 1.0)),
+        )) {
+            assertFailsWith<UnsupportedOperationException> { observe(group("difference", cube(), mask)) }
+        }
+    }
+
+    @Test
+    fun aMinkowskiProofUsesTheTranslatedProbeAndChecksEverySummand() {
+        val sum = group("minkowski", cube(), cube(), cube())
+        assertTrue(witness(sum).all { it.lower > 0 && it.upper < 6 })
+        uncertain(group("difference", cube(), sum))
+        uncertain(group("intersection", shift(6, cube()), sum))
+        witness(group("difference", shift(7, cube()), sum))
+        assertFailsWith<DiagramBudgetExceeded> { observe(sum, 9) }
+
+        // A cancelled member still has an outer bound far from zero. If
+        // skipped, the other member can cover the entire stock.
+        val cancelled = shift(10, group("difference", cube(), cube()))
+        for (empty in listOf(cube(0), cancelled)) {
+            val maybeSkipped = group("minkowski", cube(), empty)
+            uncertain(group("difference", cube(), maybeSkipped))
+        }
+        uncertain(group("minkowski", cancelled, cancelled))
+        uncertain(group("minkowski", *Array(9) { cube() }))
+    }
+
+    @Test
+    fun backgroundCannotSupplyMaterialOrCutTheForeground() {
+        val background = group("background", cube())
+        val box = witness(group("union", background, shift(5, cube())))
+        assertTrue(box[0].lower > 5)
+        witness(group("difference", cube(), background))
+        assertFailsWith<UnsupportedOperationException> { observe(group("difference", background, cube())) }
+        assertFailsWith<UnsupportedOperationException> { observe(group("intersection", cube(), background)) }
+    }
+
+    @Test
+    fun textExtrusionCanBeExcludedByHeightAlone() {
+        val text = BoundsNode("text", listOf("text"), listOf("X"), emptyList())
+        fun letters(height: Any) = BoundsNode("linear_extrude", listOf("height"), listOf(height), listOf(text))
+        val mask = letters(RealInterval(.5, 1.0))
+        uncertain(mask)
+        assertTrue(witness(group("difference", cube(), mask))[2].lower > 1.0)
+        uncertain(group("difference", cube(), shift(100, letters(2))))
+        uncertain(group("difference", cube(), letters(RealInterval(1.0, 2.0))))
+    }
+
+    @Test
     fun intervalRotationAndReflectionAreCheckedInTheLocalFrame() {
         val angle = RealInterval(88.0, 92.0)
         val rotation = BoundsNode("rotate", listOf("a", "v"), listOf(angle, null), listOf(cube()))
@@ -70,8 +167,12 @@ class IdealVolumeTest {
         val local = inverseEuler(listOf(box[0] / RealInterval(-2.0, -2.0), box[1], box[2]),
             listOf(RealInterval(0.0, 0.0), RealInterval(0.0, 0.0), angle))
         assertTrue(local.all { it.lower > 0 && it.upper < 2 })
+        val singular = reflected.copy(values = listOf(listOf(1, 0, 1)))
+        uncertain(singular)
+        uncertain(group("difference", cube(), singular))
+        witness(group("union", cube(), singular))
         assertFailsWith<UnsupportedOperationException> {
-            observe(reflected.copy(values = listOf(listOf(1, 0, 1))))
+            observe(reflected.copy(values = listOf(listOf(1, RealInterval(-1.0, 1.0), 1))))
         }
         assertFailsWith<UnsupportedOperationException> { observe(group("union", cube(), group("circle"))) }
     }

@@ -9,6 +9,7 @@ import org.usvm.approximation.RealInterval
 private class Solid(
     val op: String, val dim: Int, val outer: VolumeAxes?,
     val parts: List<Solid> = emptyList(), val map: VolumeMap? = null, val primitive: VolumePrimitive? = null,
+    val height: RealInterval? = null,
 )
 
 private fun envelope(parts: List<Solid>): VolumeAxes? {
@@ -28,8 +29,9 @@ private class VolumeProof(private var remaining: Int) {
     private fun compile(n: BoundsNode): Solid {
         charge()
         val op = n.operator
+        if (op == "background") return Solid(op, 0, null)
         if (op in setOf("cube", "cylinder", "sphere")) {
-            val primitive = volumePrimitive(n)
+            val primitive = volumePrimitive(n) ?: return Solid("empty", 3, null)
             return Solid(op, 3, primitive.outer, primitive = primitive)
         }
         val children = n.children.map(::compile)
@@ -43,22 +45,40 @@ private class VolumeProof(private var remaining: Int) {
                 if (op == "intersection" && parts.size != children.size ||
                     op == "difference" && children.firstOrNull()?.dim == 0)
                     rejectVolume("absent Boolean operand")
-                // A difference stays within its stock. An unbounded
-                // Minkowski operand cannot be dropped from a union or cut.
+                // An empty operand may be skipped by OpenSCAD in a sum.
+                // Include zero as a possible summand for the outer bound.
                 val bound = when (op) {
                     "difference" -> parts.firstOrNull()?.outer
-                    "minkowski" -> null
+                    "minkowski" -> if (box == null) null else List(dim) { i ->
+                        parts.fold(RealInterval(0.0, 0.0)) { sum, part ->
+                            val a = requireNotNull(part.outer)[i]
+                            sum + RealInterval(minOf(0.0, a.lower), maxOf(0.0, a.upper))
+                        }
+                    }
                     else -> box
                 }
-                Solid(op, dim, bound, parts)
+                val hull = if (op == "hull") idealVolumeHull(n, bound, ::charge) else null
+                Solid(op, dim, bound, parts, primitive = hull)
             }
             "render", "color" -> Solid("union", dim, box, parts)
-            "translate", "scale", "rotate", "multmatrix" -> {
-                val map = volumeMap(n, dim)
+            "translate", "scale", "rotate", "multmatrix", "mirror" -> {
+                val map = volumeMap(n, dim) ?: return Solid("singular", dim, null)
                 Solid(op, dim, box?.let(map.forward), parts, map)
             }
-            "square", "polygon", "circle", "polyhedron", "offset", "projection", "linear_extrude", "rotate_extrude" -> {
-                val size = if (op in setOf("polyhedron", "linear_extrude", "rotate_extrude")) 3 else 2
+            "text" -> Solid(op, 2, null)
+            "linear_extrude" -> {
+                // With no active profile we can still prove material in a
+                // sibling. Keep this operand opaque, including as a cutter.
+                if (dim == 0) return Solid(op, 3, null)
+                if (dim != 2) rejectVolume("expected planar extrusion profile")
+                val outer = idealProfileEnvelope(n, box, ::charge)
+                // A font may have unknown XY extents. The height of a
+                // vertical extrusion still bounds every possible glyph.
+                val height = if (outer == null) idealExtrusionHeight(n) else null
+                Solid(op, 3, outer, primitive = idealVolumeExtrusion(n, outer, ::charge), height = height)
+            }
+            "square", "polygon", "circle", "polyhedron", "offset", "projection", "rotate_extrude" -> {
+                val size = if (op in setOf("polyhedron", "rotate_extrude")) 3 else 2
                 Solid(op, size, idealProfileEnvelope(n, box, ::charge))
             }
             else -> rejectVolume("unsupported operator $op")
@@ -69,7 +89,9 @@ private class VolumeProof(private var remaining: Int) {
     // of a hull does not imply the exterior of the hull itself.
     private fun proves(s: Solid, p: VolumeAxes, inside: Boolean): Boolean {
         charge()
+        if (s.op == "empty") return !inside
         if (s.outer != null && disjoint(s.outer, p)) return !inside
+        if (s.height != null && (p[2].lower > s.height.upper || p[2].upper < s.height.lower)) return !inside
         s.primitive?.let { return it.classify(p) == if (inside) BoxRelation.INSIDE else BoxRelation.OUTSIDE }
         if (s.parts.isEmpty()) return false
         val q = s.map?.inverse?.invoke(p) ?: p
@@ -83,8 +105,29 @@ private class VolumeProof(private var remaining: Int) {
             }
             "intersection" -> if (inside) s.parts.all { proves(it, q, true) } else s.parts.any { proves(it, q, false) }
             "hull" -> inside && s.parts.any { proves(it, q, true) }
-            "minkowski" -> false
+            "minkowski" -> inside && sumContains(s, q)
             else -> if (inside) s.parts.any { proves(it, q, true) } else s.parts.all { proves(it, q, false) }
+        }
+    }
+
+    // Pick an interior point in every summand except one. If the entire
+    // translated probe lies in the remaining summand, it lies in the sum.
+    // No outer box or failed centre test can stand in for membership.
+    private fun sumContains(s: Solid, p: VolumeAxes): Boolean {
+        if (s.outer == null || s.parts.size !in 2..8) return false
+        val centers = s.parts.map { child ->
+            requireNotNull(child.outer).map { span ->
+                val mid = span.lower * .5 + span.upper * .5
+                RealInterval(mid, mid)
+            }
+        }
+        return s.parts.indices.any { free ->
+            var local = p
+            for (i in s.parts.indices) if (i != free) {
+                if (!proves(s.parts[i], centers[i], true)) return@any false
+                local = local.zip(centers[i]) { axis, shift -> axis - shift }
+            }
+            proves(s.parts[free], local, true)
         }
     }
 
@@ -97,8 +140,8 @@ private class VolumeProof(private var remaining: Int) {
         val maps = mutableListOf<VolumeMap>()
         fun visit(s: Solid, cuts: Int) {
             charge()
-            if (s.primitive != null) {
-                var box = s.primitive.outer
+            if (s.outer != null && (s.primitive != null || s.op == "minkowski")) {
+                var box: VolumeAxes = s.outer
                 for (map in maps.asReversed()) {
                     charge()
                     box = map.forward(box)
@@ -137,7 +180,7 @@ private class VolumeProof(private var remaining: Int) {
 
     fun witness(roots: List<BoundsNode>): VolumeAxes? {
         val root = compile(BoundsNode("union", emptyList<String>(), emptyList<Any>(), roots))
-        if (root.dim != 3) return null
+        if (root.dim != 3) rejectVolume("no 3D body")
         val seeds = seeds(root)
         betweenFaces(root, seeds)?.let { return it }
         // Nested subtractions often leave narrow supports inside a hollow shell.

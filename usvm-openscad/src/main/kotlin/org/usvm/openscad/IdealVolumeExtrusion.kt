@@ -1,0 +1,174 @@
+package org.usvm.openscad
+
+import org.usvm.approximation.RealInterval
+import kotlin.math.abs
+
+private val zero = RealInterval(0.0, 0.0)
+private val half = RealInterval(0.5, 0.5)
+private val fragments = setOf("\$fn", "\$fa", "\$fs", "\$fe")
+
+private fun numeric(value: Any?): RealInterval? = intervalBoundsOrNull(value) ?:
+    (value as? Number)?.toDouble()?.takeIf { it.isFinite() }?.let { RealInterval(it, it) }
+
+private fun separated(a: VolumeAxes, b: VolumeAxes) =
+    a.indices.any { a[it].upper < b[it].lower || a[it].lower > b[it].upper }
+
+private class Section(val bounds: VolumeAxes, val contains: (VolumeAxes) -> Boolean)
+
+// Strict orientation of every edge wrt the entire probe makes the rays
+// from each probe point to consecutive vertices turn in the same direction
+// by less than pi. One turn (not e.g. a pentagram's two) gives a simple
+// polygon fan covering the probe. Count crossings of the positive X ray
+// from a single corner; the orientation bounds hold on the entire box.
+private fun inFan(vertices: List<VolumeAxes>, box: VolumeAxes, charge: () -> Unit): Boolean {
+    var winding = 0
+    var crossings = 0
+    val y = box[1].lower
+    for (i in vertices.indices) {
+        charge()
+        val a = vertices[i]
+        val b = vertices[(i + 1) % vertices.size]
+        val cross = (b[0] - a[0]) * (box[1] - a[1]) - (b[1] - a[1]) * (box[0] - a[0])
+        val sign = when {
+            cross.lower > 0 -> 1
+            cross.upper < 0 -> -1
+            else -> return false
+        }
+        if (winding != 0 && winding != sign) return false
+        winding = sign
+        if (sign > 0 && a[1].lower <= y && b[1].lower > y ||
+            sign < 0 && b[1].lower <= y && a[1].lower > y) crossings++
+    }
+    return crossings == 1
+}
+
+private fun base(n: BoundsNode, charge: () -> Unit): Section? {
+    if (n.operator !in setOf("circle", "square", "polygon")) return null
+    val bounds = idealProfileEnvelope(n, null, charge)?.takeIf { it.size == 2 } ?: return null
+    return when (n.operator) {
+        "square" -> {
+            val args = geometryArguments(n.labels, n.values, listOf("size", "center"))
+            val size = args.getOrDefault("size", 1) ?: return null
+            val axes = if (size is List<*>) size else listOf(size, size)
+            val sizes = axes.map { numeric(it) ?: return null }
+            val center = args["center"] == true
+            Section(bounds) { box ->
+                charge()
+                sizes.indices.all { i ->
+                    val h = sizes[i]
+                    val radius = h * half
+                    val relation = if (center) slab(box[i], -radius, radius, 0.0) else slab(box[i], zero, h, 0.0)
+                    relation == BoxRelation.INSIDE
+                }
+            }
+        }
+        "circle" -> {
+            val args = geometryArguments(n.labels, n.values, listOf("r"), fragments + "d")
+            if (args["d"] == null && args["r"] == null && ("d" in args || "r" in args)) return null
+            val radius = if (args["d"] != null) (numeric(args["d"]) ?: return null) * half
+                else numeric(args["r"] ?: 1) ?: return null
+            val fn = (args["\$fn"] as? Number)?.toDouble() ?: 0.0
+            // Every regular polygon with n >= 3 contains the disk of
+            // radius r/2. For n >= 8, cos(pi/n) > 0.9.
+            val factor = if (radius.lower >= .001 && fn in 8.0..1e6) RealInterval(.9, .9) else half
+            val limit = radius * factor
+            Section(bounds) { (x, y) ->
+                charge()
+                (x * x + y * y).upper < (limit * limit).lower
+            }
+        }
+        "polygon" -> {
+            val args = geometryArguments(n.labels, n.values, listOf("points", "paths", "convexity"))
+            val points = args["points"] as? List<*> ?: return null
+            if (args["paths"] != null || points.size !in 3..128) return null
+            val vertices = points.map { point ->
+                if (point !is List<*> || point.size != 2) return null
+                point.map { v -> numeric(v)?.takeIf { it.lower == it.upper } ?: return null }
+            }
+            Section(bounds) { p -> inFan(vertices, p, charge) }
+        }
+        else -> null
+    }
+}
+
+private fun section(n: BoundsNode, charge: () -> Unit): Section? {
+    charge()
+    if (n.children.isEmpty()) return base(n, charge)
+    val transformed = n.operator in setOf("translate", "rotate", "scale", "multmatrix")
+    if (!transformed && n.operator !in setOf("union", "difference", "hull", "intersection")) return null
+    val parts = n.children.map { section(it, charge) ?: return null }
+    val bounds = List(2) { i ->
+        RealInterval(parts.minOf { it.bounds[i].lower }, parts.maxOf { it.bounds[i].upper })
+    }
+    if (transformed) {
+        val map = volumeMap(n, 2) ?: return null
+        return Section(map.forward(bounds)) { p ->
+            charge()
+            val q = map.inverse(p)
+            parts.any { it.contains(q) }
+        }
+    }
+    if (n.labels.isNotEmpty()) return null
+    return when (n.operator) {
+        "union", "hull" -> Section(bounds) { p -> charge(); parts.any { it.contains(p) } }
+        "intersection" -> Section(bounds) { p -> charge(); parts.all { it.contains(p) } }
+        "difference" -> Section(parts.first().bounds) { p ->
+            charge()
+            parts.first().contains(p) && (1 until parts.size).all { i ->
+                charge()
+                separated(parts[i].bounds, p)
+            }
+        }
+        else -> null
+    }
+}
+
+/** Strict interior for an unscaled straight prism, and strict exterior
+ * from the swept envelopes of separate planar operands even with twist.
+ * A union distributes over the sweep. A hull or difference must stay whole. */
+internal fun idealVolumeExtrusion(n: BoundsNode, outer: VolumeAxes?, charge: () -> Unit): VolumePrimitive? {
+    if (n.operator != "linear_extrude" || outer?.size != 3 || n.children.isEmpty()) return null
+    val args = geometryArguments(n.labels, n.values, listOf("height"),
+        fragments + setOf("center", "convexity", "twist", "slices", "scale"))
+    val scale = args["scale"] ?: 1
+    val factors = if (scale is List<*>) scale else listOf(scale, scale)
+    if (factors.size != 2 || factors.any { (it as? Number)?.toDouble() != 1.0 }) return null
+    val h = numeric(args.getOrDefault("height", 100)) ?: return null
+    if (h.lower <= 0) return null
+    val centered = (args["center"] ?: false) as? Boolean ?: return null
+    val low = if (centered) -(h * half) else zero
+    val high = if (centered) h * half else h
+    val twist = numeric(args["twist"] ?: 0) ?: return null
+    val angle = maxOf(abs(twist.lower), abs(twist.upper))
+    val parts = mutableListOf<Section>()
+    fun add(child: BoundsNode): Boolean {
+        if (child.operator == "union" && child.labels.isEmpty()) {
+            charge()
+            return child.children.all(::add)
+        }
+        parts.add(section(child, charge) ?: return false)
+        return true
+    }
+    if (!n.children.all(::add) || parts.isEmpty()) return null
+    // Include both twist conventions, all intermediate angles and the
+    // straight chords between successive positions of the same component.
+    val sweep = if (angle == 0.0) parts.map { it.bounds } else {
+        val range = RealInterval(-angle, angle)
+        val c = range.cosDegrees()
+        val s = range.sinDegrees()
+        parts.map { part ->
+            val (x, y) = part.bounds
+            listOf(x * c - y * s, y * c + x * s)
+        }
+    }
+    return VolumePrimitive(outer) { p ->
+        val z = slab(p[2], low, high, 0.0)
+        val xy = p.take(2)
+        when {
+            z == BoxRelation.OUTSIDE || sweep.all { charge(); separated(it, xy) } -> BoxRelation.OUTSIDE
+            angle == 0.0 && z == BoxRelation.INSIDE &&
+                parts.any { it.contains(xy) } -> BoxRelation.INSIDE
+            else -> BoxRelation.UNKNOWN
+        }
+    }
+}

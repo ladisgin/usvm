@@ -46,12 +46,22 @@ private fun pointEnvelope(raw: Any?, dim: Int, charge: () -> Unit): ProfileEnvel
     return List(dim) { RealInterval(lower[it], upper[it]) }
 }
 
-private fun extrusion(profile: ProfileEnvelope, args: Map<String, Any?>): ProfileEnvelope? {
-    val height = dimension(args["height"] ?: 100) ?: return null
+private fun extrusionHeight(args: Map<String, Any?>): RealInterval? {
+    val height = dimension(args.getOrDefault("height", 100)) ?: return null
     val center = (args["center"] ?: false) as? Boolean ?: return null
+    return if (height.lower <= 0) null else span(height, center)
+}
+
+private fun linearArgs(node: BoundsNode) = geometryArguments(node.labels, node.values, listOf("height"),
+    fragmentOptions + setOf("center", "convexity", "twist", "slices", "scale"))
+
+internal fun idealExtrusionHeight(node: BoundsNode) = extrusionHeight(linearArgs(node))
+
+private fun extrusion(profile: ProfileEnvelope, args: Map<String, Any?>): ProfileEnvelope? {
+    val height = extrusionHeight(args) ?: return null
     val scale = pair(args["scale"] ?: 1) ?: return null
     val twist = dimension(args["twist"] ?: 0) ?: return null
-    if (height.lower <= 0 || scale.any { it.lower < 0 }) return null
+    if (scale.any { it.lower < 0 }) return null
     val xy = if (twist.extent() == 0.0) {
         // Include the entire path from unit scale to the top, including a zero cap.
         profile.zip(scale) { axis, factor ->
@@ -64,7 +74,7 @@ private fun extrusion(profile: ProfileEnvelope, args: Map<String, Any?>): Profil
         val r = (x * x + y * y).sqrt() * RealInterval(0.0, maxOf(1.0, scale.maxOf { it.upper }))
         List(2) { RealInterval(-r.upper, r.upper) }
     }
-    return xy + span(height, center)
+    return xy + height
 }
 
 /** Outer bounds only, in the local coordinates of the ideal CSG before meshing.
@@ -84,7 +94,7 @@ internal fun idealProfileEnvelope(
             if (!leaf) return null
             val a = args("size", "center")
             val center = (a["center"] ?: false) as? Boolean ?: return null
-            val size = pair(a["size"] ?: 1) ?: return null
+            val size = pair(a.getOrDefault("size", 1)) ?: return null
             if (size.any { it.lower <= 0 }) return null
             size.map { span(it, center) }
         }
@@ -92,6 +102,7 @@ internal fun idealProfileEnvelope(
             if (!leaf) return null
             val a = args("r", extra = fragmentOptions + "d")
             if (a["r"] != null && a["d"] != null) return null
+            if (a["d"] == null && a["r"] == null && ("d" in a || "r" in a)) return null
             val r = if (a["d"] != null) (dimension(a["d"]) ?: return null) * halfSize
                     else dimension(a["r"] ?: 1) ?: return null
             if (r.lower <= 0) return null
@@ -119,8 +130,7 @@ internal fun idealProfileEnvelope(
         }
         "linear_extrude" -> {
             if (child == null || child.size != 2) return null
-            val a = args("height", extra = fragmentOptions + setOf("center", "convexity", "twist", "slices", "scale"))
-            extrusion(child, a) ?: return null
+            extrusion(child, linearArgs(node)) ?: return null
         }
         "rotate_extrude" -> {
             if (child == null || child.size != 2) return null

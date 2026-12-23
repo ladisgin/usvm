@@ -24,6 +24,13 @@ class IdealSpatialTest {
     }
 
     @Test
+    fun centeredPrismsCanUseTheCommonInteriorProof() {
+        val centered = prism().children.single().copy(labels = listOf("height", "center"), values = listOf(4, true))
+        assertEquals("satisfied", pair(centered, centered))
+        assertEquals("undetermined", pair(centered, prism(z = 2)))
+    }
+
+    @Test
     fun horizontalAndVerticalSeparationAreStrict() {
         val first = prism()
         assertEquals("satisfied", pair(first, prism(1, 1, RealInterval(-.1, .7))))

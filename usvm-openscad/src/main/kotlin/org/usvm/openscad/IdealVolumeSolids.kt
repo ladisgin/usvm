@@ -24,7 +24,7 @@ internal class VolumeMap(
 
 /** Enclose both a transformed bounding box and the preimage of a probe.
  * A forward image of an inner box generally is NOT an inner box. */
-internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap {
+internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap? {
     fun vector(v: Any?, z: RealInterval): VolumeAxes {
         if (v !is List<*> || v.size !in 2..3) rejectVolume("expected a vector")
         return if (v.size == 2) v.map(::number) + z else v.map(::number)
@@ -39,9 +39,13 @@ internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap {
     fun arg(key: String) = geometryArguments(node.labels, node.values, listOf(key))[key]
     return when (node.operator) {
         "translate" -> diagonal(List(3) { one }, vector(arg("v"), zero))
+        "mirror" -> idealVolumeMirror(node, dim, ::number)
         "scale" -> {
             val v = arg("v")
-            diagonal(if (v is List<*>) vector(v, one) else List(3) { number(v) }, List(3) { zero })
+            val scale = if (v is List<*>) vector(v, one) else List(3) { number(v) }
+            // No inverse. Keep the entire node opaque, including as a cutter.
+            if (scale.take(dim).any { it.lower == 0.0 && it.upper == 0.0 }) return null
+            diagonal(scale, List(3) { zero })
         }
         "multmatrix" -> {
             val rows = arg("m") as? List<*> ?: rejectVolume("expected matrix")
@@ -86,7 +90,9 @@ internal class VolumePrimitive(
     val classify: (VolumeAxes) -> BoxRelation,
 )
 
-internal fun volumePrimitive(node: BoundsNode): VolumePrimitive {
+/** Null means a definitely empty 3D primitive. Unsupported arguments must
+ * not take this path: an undefined dimension can activate a default. */
+internal fun volumePrimitive(node: BoundsNode): VolumePrimitive? {
     if (node.children.isNotEmpty()) rejectVolume("unexpected primitive children")
     fun args(vararg names: String, extra: Set<String> = emptySet()) =
         geometryArguments(node.labels, node.values, names.toList(), extra)
@@ -101,7 +107,10 @@ internal fun volumePrimitive(node: BoundsNode): VolumePrimitive {
         val size = a.getOrDefault("size", 1)
         val axes = if (size is List<*>) size else List(3) { size }
         if (axes.size != 3) rejectVolume("expected three dimensions")
-        val spans = axes.map { span(number(it), a.centered()) }
+        val sizes = axes.map(::number)
+        val centered = a.centered()
+        if (sizes.any { it.upper <= 0.0 }) return null
+        val spans = sizes.map { span(it, centered) }
         return VolumePrimitive(spans.map { RealInterval(it.first.lower, it.second.upper) }) { p ->
             intersectRelations(spans.mapIndexed { i, (lo, hi) -> slab(p[i], lo, hi, 0.0) })
         }
@@ -116,37 +125,52 @@ internal fun volumePrimitive(node: BoundsNode): VolumePrimitive {
     val ends = when (radii) {
         emptySet<String>() -> if (a.keys.any { it in setOf("r", "d", "r1", "r2", "d1", "d2") })
             rejectVolume("undefined radii") else listOf(one)
-        setOf("r"), setOf("d"), setOf("r1", "r2"), setOf("d1", "d2") ->
-            radii.map { if (it.startsWith("d")) number(a[it]) * half else number(a[it]) }
+        setOf("r") -> listOf(number(a["r"]))
+        setOf("d") -> listOf(number(a["d"]) * half)
+        setOf("r1", "r2") -> listOf(number(a["r1"]), number(a["r2"]))
+        setOf("d1", "d2") -> listOf(number(a["d1"]) * half, number(a["d2"]) * half)
         else -> rejectVolume("ambiguous or incomplete radii")
     }
     val minRadius = ends.minOf { it.lower }
     val maxRadius = ends.maxOf { it.upper }
-    if (minRadius <= 0) rejectVolume("possibly nonpositive radius")
     for (key in fragments) if (key in a) {
         val setting = (a[key] as? Number)?.toDouble() ?: rejectVolume("variable fragment count")
         if (!setting.isFinite() || setting < 0 || setting > 1e6) rejectVolume("invalid fragment settings")
     }
-    val fn = (a["\$fn"] as? Number)?.toDouble() ?: 0.0
+    // Raw IR may leave a parent's fragment count implicit on the child.
+    // Only an explicit zero selects automatic resolution unambiguously.
+    val fn = (a["\$fn"] as? Number)?.toDouble()
+    val height = if (sphere) null else number(a.getOrDefault("h", 1))
+    val centered = a.centered()
+    if (ends.any { it.upper < 0.0 } || maxRadius <= 0.0 || height != null && height.upper <= 0.0) return null
+    if (minRadius < 0.0 || ends.none { it.lower > 0.0 }) rejectVolume("possibly degenerate radius")
     // An n-gon encloses the disk r*cos(pi/n). Automatic resolution uses
     // at least 5 sides above the tiny-radius cutoff. On a sphere the two
     // rings nearest the equator already enclose a conservative central ball.
     val factor = when {
         sphere -> 0.25
-        minRadius >= 0.001 && (fn == 0.0 || fn >= 5.0) -> 0.8
+        fn != null && (fn == 0.0 || fn >= 5.0) && ends.any { it.lower >= 0.001 } -> 0.8
         else -> 0.5
     }
     val inner = number(minRadius) * number(factor)
     val outer = number(maxRadius)
     val radial = RealInterval(-maxRadius, maxRadius)
-    val z = if (sphere) null else span(number(a.getOrDefault("h", 1)), a.centered())
+    val z = height?.let { span(it, centered) }
     return VolumePrimitive(listOf(radial, radial, z?.let { RealInterval(it.first.lower, it.second.upper) } ?: radial)) { p ->
         val axial = if (z == null) BoxRelation.INSIDE else slab(p[2], z.first, z.second, 0.0)
         val squared = p.take(if (sphere) 3 else 2).fold(zero) { total, x -> total + x * x }
-        when {
-            axial == BoxRelation.OUTSIDE || squared.lower > (outer * outer).upper -> BoxRelation.OUTSIDE
-            axial == BoxRelation.INSIDE && squared.upper < (inner * inner).lower -> BoxRelation.INSIDE
-            else -> BoxRelation.UNKNOWN
+        if (axial == BoxRelation.OUTSIDE || squared.lower > (outer * outer).upper) BoxRelation.OUTSIDE
+        else if (axial != BoxRelation.INSIDE) BoxRelation.UNKNOWN
+        else {
+            // A cone may have zero radius at either end. Only interpolate
+            // inside both cap planes, in bottom-to-top order even for named arguments.
+            val inscribed = if (ends.size != 2) inner.lower else {
+                val t = (p[2] - requireNotNull(z).first) / requireNotNull(height)
+                val radius = (one - t) * ends[0] + t * ends[1]
+                maxOf(inner.lower, (radius * number(factor)).lower)
+            }
+            if (inscribed > 0.0 && squared.upper < (number(inscribed) * number(inscribed)).lower)
+                BoxRelation.INSIDE else BoxRelation.UNKNOWN
         }
     }
 }
