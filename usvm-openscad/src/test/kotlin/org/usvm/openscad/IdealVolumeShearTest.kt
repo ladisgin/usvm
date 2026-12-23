@@ -59,9 +59,10 @@ class IdealVolumeShearTest {
         val rows = shear(.5)
         val lower = rows.take(2) + listOf(listOf(1, 0, 1, 0))
         val projective = rows + listOf(listOf(0, 0, 1, 1))
-        for (bad in listOf(shear(.5, zz = 0), shear(.5, zz = RealInterval(-.1, .1)), lower, projective)) {
+        for (bad in listOf(shear(.5, zz = 0), shear(.5, zz = RealInterval(-.1, .1)), projective)) {
             assertFailsWith<UnsupportedOperationException> { volumeMap(matrix(bad), 3) }
         }
         assertFailsWith<UnsupportedOperationException> { volumeMap(matrix(rows), 2) }
+        assertFailsWith<UnsupportedOperationException> { volumeMap(matrix(lower), 2) }
     }
 }

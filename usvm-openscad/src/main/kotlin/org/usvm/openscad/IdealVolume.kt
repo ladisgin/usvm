@@ -13,6 +13,7 @@ private class Solid(
     val empty: Boolean = false,
     val svg: IdealSvgRegion? = null,
     val sweep: IdealSvgSweep? = null,
+    val operand: RoundOperand? = primitive?.operand,
 )
 
 private fun envelope(parts: List<Solid>): VolumeAxes? {
@@ -40,7 +41,7 @@ private class VolumeProof(
         val op = n.operator
         if (op == "background") return Solid(op, 0, null)
         if (op in setOf("cube", "cylinder", "sphere")) {
-            val primitive = volumePrimitive(n, if (probing && op == "cylinder") ::charge else null)
+            val primitive = volumePrimitive(n, if (probing) ::charge else null)
                 ?: return Solid(op, 3, null, empty = true)
             return Solid(op, 3, primitive.outer, primitive = primitive)
         }
@@ -78,7 +79,12 @@ private class VolumeProof(
                     }
                     else -> box
                 }
-                val hull = if (op == "hull") idealVolumeHull(n, bound, ::charge) else null
+                val proof = when (op) {
+                    "hull" -> idealVolumeHull(n, bound, ::charge)
+                    "minkowski" -> if (bound != null && probing)
+                        roundedBox(children.map { it.operand }, bound, ::charge) else null
+                    else -> null
+                }
                 // An absent operand (dimension zero) can be skipped by the
                 // language. Only a typed empty body can annihilate a product.
                 val empty = when {
@@ -88,7 +94,8 @@ private class VolumeProof(
                     op == "difference" -> parts.first().empty
                     else -> parts.all { it.empty }
                 }
-                Solid(op, dim, bound, parts, primitive = hull, empty = empty, svg = if (op == "union") svg else null)
+                Solid(op, dim, bound, parts, primitive = proof, empty = empty, svg = if (op == "union") svg else null,
+                    operand = if (op == "union") children.singleOrNull()?.operand else null)
             }
             "render", "color" -> Solid("union", dim, box, parts, empty = dim == 3 && parts.all { it.empty })
             "translate", "scale", "rotate", "multmatrix", "mirror" -> {
@@ -98,7 +105,8 @@ private class VolumeProof(
                 val map = volumeMap(transform, dim)
                 if (map.inverse == null) return Solid("singular", dim, box?.let(map.forward))
                 val empty = children.isNotEmpty() && children.all { it.empty }
-                Solid(op, dim, box?.let(map.forward), parts, map, empty = empty)
+                val operand = children.singleOrNull()?.operand?.transform(n, map)
+                Solid(op, dim, box?.let(map.forward), parts, map, empty = empty, operand = operand)
             }
             "text" -> Solid(op, 2, null)
             "linear_extrude" -> {
@@ -138,6 +146,9 @@ private class VolumeProof(
         if (s.outer != null && disjoint(s.outer, p)) return !inside
         if (s.height != null && (p[2].lower > s.height.upper || p[2].upper < s.height.lower)) return !inside
         val classify = s.primitive?.classify ?: s.sweep?.classify
+        // Preserve the inexpensive centre certificate before charging for
+        // the supporting planes of a rounded corner.
+        if (s.op == "minkowski" && classify != null && inside && sumContains(s, p)) return true
         if (classify != null) return classify(p) == if (inside) BoxRelation.INSIDE else BoxRelation.OUTSIDE
         if (s.parts.isEmpty()) {
             // A positive offset preserves a known interior but can

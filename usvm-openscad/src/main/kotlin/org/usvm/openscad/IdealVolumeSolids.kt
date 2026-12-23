@@ -85,14 +85,29 @@ internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap {
                 diagonal(List(3) { m[it][it] }, List(3) { m[it][3] })
             else if (affine && dim == 3 && m[1][0] == zero && m[2][0] == zero && m[2][1] == zero)
                 upperTriangular(m)
-            else if (dim == 3) rejectVolume("expected upper triangular affine transform")
+            else if (affine && dim == 3) idealVolumeAffine(m)
+            else if (dim == 3) rejectVolume("expected affine transform")
             else rejectVolume("expected diagonal affine transform")
         }
         "rotate" -> {
             val args = geometryArguments(node.labels, node.values, listOf("a", "v"))
-            if (args["v"] != null) rejectVolume("expected Euler rotation")
             val a = args["a"]
-            val angles = if (a is List<*>) vector(a, zero) else listOf(zero, zero, number(a))
+            val v = args["v"]
+            val angles = when {
+                v != null -> {
+                    if (dim != 3 || v !is List<*> || v.size != 3) rejectVolume("expected a 3D rotation axis")
+                    val axis = v.map(::number)
+                    val i = axis.indices.singleOrNull { axis[it].lower != 0.0 || axis[it].upper != 0.0 }
+                        ?: rejectVolume("expected a coordinate axis")
+                    val d = axis[i]
+                    if (d.lower != d.upper || d.lower * d.lower < java.lang.Double.MIN_NORMAL)
+                        rejectVolume("expected a fixed nonzero rotation axis")
+                    val angle = if (d.lower < 0) -number(a) else number(a)
+                    List(3) { if (it == i) angle else zero }
+                }
+                a is List<*> -> vector(a, zero)
+                else -> listOf(zero, zero, number(a))
+            }
             if (dim == 2 && angles.take(2).any { it != zero }) rejectVolume("expected planar rotation")
             fun padded(p: VolumeAxes) = if (dim == 2) p + zero else p
             VolumeMap({ p ->
@@ -116,18 +131,26 @@ internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap {
 
 internal class VolumePrimitive(
     val outer: VolumeAxes,
+    val operand: RoundOperand? = null,
     val classify: (VolumeAxes) -> BoxRelation,
 )
 
 // In a regular n-gon the normals bisect consecutive vertex angles, starting
 // at 180/n degrees. Enclose even constant angles and the apothem outwards.
 // Cache only the directions, never a model's radius or its probe.
-private class RegularSection(n: Int) {
+internal class RegularSection(n: Int) {
     private val step = RealInterval(180.0, 180.0) / number(n)
     private val scale = step.cosDegrees()
     private val normals = List(n) { i ->
         val angle = step * number(2 * i + 1)
         angle.cosDegrees() to angle.sinDegrees()
+    }
+    // For even n a sphere has n/2 latitude rings at half-step offsets.
+    private val latitudes by lazy {
+        List(n / 2 - 1) { i ->
+            val angle = step * number(2 * (i + 1))
+            angle.sinDegrees() to scale * angle.cosDegrees()
+        }
     }
 
     fun classify(p: VolumeAxes, radius: RealInterval, charge: () -> Unit): BoxRelation {
@@ -136,6 +159,34 @@ private class RegularSection(n: Int) {
         for ((x, y) in normals) {
             charge()
             val projection = p[0] * x + p[1] * y
+            if (projection.lower > support.upper) return BoxRelation.OUTSIDE
+            if (projection.upper >= support.lower) contained = false
+        }
+        return if (contained) BoxRelation.INSIDE else BoxRelation.UNKNOWN
+    }
+
+    /** Nonnegative distances in the sphere's own frame. Ring i lies at
+     * colatitude (2i+1)pi/n. Adjacent rings share a supporting plane per
+     * longitude with coefficients sin(theta), cos(pi/n)*cos(theta).
+     * The greatest XY projection is common to all latitudes. */
+    fun sphere(p: VolumeAxes, radius: RealInterval, charge: () -> Unit): BoxRelation {
+        val cap = radius * scale
+        charge()
+        if (p[2].lower > cap.upper) return BoxRelation.OUTSIDE
+        var contained = p[2].upper < cap.lower
+        var low = 0.0
+        var high = 0.0
+        for ((x, y) in normals) {
+            charge()
+            val projection = p[0] * x + p[1] * y
+            low = maxOf(low, projection.lower)
+            high = maxOf(high, projection.upper)
+        }
+        val radial = RealInterval(low, high)
+        val support = cap * scale
+        for ((xy, z) in latitudes) {
+            charge()
+            val projection = radial * xy + p[2] * z
             if (projection.lower > support.upper) return BoxRelation.OUTSIDE
             if (projection.upper >= support.lower) contained = false
         }
@@ -166,7 +217,8 @@ internal fun volumePrimitive(node: BoundsNode, chargeFacet: (() -> Unit)? = null
         val centered = a.centered()
         if (sizes.any { it.upper <= 0.0 }) return null
         val spans = sizes.map { span(it, centered) }
-        return VolumePrimitive(spans.map { RealInterval(it.first.lower, it.second.upper) }) { p ->
+        val stock = if (chargeFacet != null) RoundStock(spans.map { it.first }, spans.map { it.second }) else null
+        return VolumePrimitive(spans.map { RealInterval(it.first.lower, it.second.upper) }, stock) { p ->
             intersectRelations(spans.mapIndexed { i, (lo, hi) -> slab(p[i], lo, hi, 0.0) })
         }
     }
@@ -213,9 +265,15 @@ internal fun volumePrimitive(node: BoundsNode, chargeFacet: (() -> Unit)? = null
     val z = height?.let { span(it, centered) }
     // Only a fixed, explicit fragment count identifies the supporting planes.
     // Below the tiny-radius cutoff OpenSCAD may use a triangle regardless of fn.
-    val section = if (chargeFacet != null && !sphere && ends.size == 1 && minRadius >= .001 &&
+    val section = if (chargeFacet != null && ends.size == 1 && minRadius >= .001 &&
         fn != null && fn in 3.0..256.0 && fn == Math.rint(fn)) sections[fn.toInt()] else null
-    return VolumePrimitive(listOf(radial, radial, z?.let { RealInterval(it.first.lower, it.second.upper) } ?: radial)) { p ->
+    val kernel = if (section != null && requireNotNull(fn).toInt() % 2 == 0) {
+        val halfHeight = height?.times(half)
+        val centre = listOf(zero, zero, if (centered) zero else halfHeight ?: zero)
+        RoundKernel(centre, ends.single(), halfHeight, section)
+    } else null
+    val bounds = listOf(radial, radial, z?.let { RealInterval(it.first.lower, it.second.upper) } ?: radial)
+    return VolumePrimitive(bounds, kernel) { p ->
         val axial = if (z == null) BoxRelation.INSIDE else slab(p[2], z.first, z.second, 0.0)
         val squared = p.take(if (sphere) 3 else 2).fold(zero) { total, x -> total + x * x }
         if (axial == BoxRelation.OUTSIDE || squared.lower > (outer * outer).upper) BoxRelation.OUTSIDE
@@ -230,7 +288,8 @@ internal fun volumePrimitive(node: BoundsNode, chargeFacet: (() -> Unit)? = null
             }
             if (inscribed > 0.0 && squared.upper < (number(inscribed) * number(inscribed)).lower)
                 BoxRelation.INSIDE
-            else section?.value?.classify(p, ends.single(), requireNotNull(chargeFacet)) ?: BoxRelation.UNKNOWN
+            else if (sphere || section == null) BoxRelation.UNKNOWN
+            else section.value.classify(p, ends.single(), requireNotNull(chargeFacet))
         }
     }
 }

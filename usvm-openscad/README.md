@@ -990,14 +990,28 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   evaluated path and says nothing about whether empty output was intended.
 * The proof pulls boxes back through translations, Euler rotations, diagonal
   scales, diagonal affine matrices and reflections with an explicit nonzero
-  normal. In 3D it also solves upper triangular affine transforms by back
-  substitution, including shears where Y depends on Z. Each diagonal
-  interval must exclude zero. With a fixed zero scale factor only the forward enclosure is
+  normal. In 3D a scalar angle may also specify a fixed, nonzero axis
+  parallel to a coordinate axis. Its direction determines the sign of
+  the angle. Upper triangular affine transforms use back substitution,
+  with each diagonal interval excluding zero. Other 3D affine matrices
+  use an outward enclosure of the inverse after removing the translation.
+  The determinant interval must exclude zero. With a fixed zero scale factor only the forward enclosure is
   available. A probe strictly separated from that enclosure is outside.
   The collapse itself certifies neither volume nor emptiness. Cones interpolate their
   two radii between the cap planes. Inscribed regions account for faceting.
   A definitely empty primitive retains its position in a Boolean operation.
   Undefined dimensions cannot establish that a cutter is empty.
+* For box probes, a Minkowski sum of a box and a straight cylinder or
+  sphere can certify both material and free space in a rounded corner.
+  Both operands must have positive dimensions. The rounding solid needs
+  a fixed even `$fn` in [4,256] and a radius of at least 0.001 throughout
+  the input interval. Each operand may be translated or rotated by Euler
+  quarter turns. The checker projects the probe onto the box along each
+  axis and tests the remaining displacement against the actual facet
+  planes. A sphere uses latitude rings offset by half a step. Its rounding
+  can differ from that of a cylinder even at identical radius and `$fn`.
+  The proof relies on reflection symmetry along every axis. Other sums
+  keep the existing sufficient inclusion test using interior points.
 * A straight, unscaled extrusion can certify material inside a square,
   faceted disk or single polygon with a verified fan, including supported
   planar transforms and Boolean combinations. Inside a union, adjacent
