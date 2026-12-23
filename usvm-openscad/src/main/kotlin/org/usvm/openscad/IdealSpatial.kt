@@ -51,6 +51,7 @@ internal fun readIdealCsgContract(value: JsonElement): IdealSpatialContract {
 internal fun idealSpatialObservation(
     roots: List<BoundsNode>, contract: IdealSpatialContract, maxNodes: Int,
     assets: Map<String, ByteArray> = emptyMap(), defaultMirror: Boolean = false,
+    approvedFont: () -> String? = { null },
     onDeferred: (MissingImport) -> Unit = {},
     onSplit: (IntervalSplitHint) -> Unit = {},
 ): JsonObject {
@@ -94,7 +95,7 @@ internal fun idealSpatialObservation(
     } else if (probe != null && (contract.dimension == 2 || roots.any(::needsVolumeProof) ||
             roots.any(::hasShortFacets))) {
         idealVolumeProbe(roots, probe, maxNodes, assets, defaultMirror,
-            result = result, onDeferred = onDeferred, onSplit = { preferredSplit = it })
+            result = result, approvedFont = approvedFont, onDeferred = onDeferred, onSplit = { preferredSplit = it })
     } else if (probe != null) {
         fun relationAt(box: GeometryBox) = unionRelations(roots.map { classify(it, box) })
         when (val relation = relationAt(probe.box)) {
@@ -129,7 +130,7 @@ internal fun idealSpatialObservation(
         // Preserve the pairwise separation proof for intersections of
         // polygonal prisms. Other trees can have an interior without being a pair.
         val present = if (contract.dimension == 3 && isPrismPair(roots)) idealPrismIntersection(roots, maxNodes, result)
-            else idealVolume(roots, maxNodes, result, assets, defaultMirror, contract.dimension, onDeferred)
+            else idealVolume(roots, maxNodes, result, assets, defaultMirror, contract.dimension, approvedFont, onDeferred)
         present?.let { it == (contract.kind == "nonempty") }
     }
     if (passed == null) (preferredSplit ?: boxHints.split)?.let(onSplit)

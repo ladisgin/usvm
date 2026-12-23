@@ -215,11 +215,11 @@ private fun section(n: BoundsNode, covers: IdealProfileCovers, charge: () -> Uni
     }
 }
 
-private data class Sweep(
+internal data class Sweep(
     val low: RealInterval, val high: RealInterval, val angle: Double, val height: Any?, val centered: Boolean,
 )
 
-private fun unscaledSweep(n: BoundsNode): Sweep? {
+internal fun unscaledSweep(n: BoundsNode): Sweep? {
     val args = geometryArguments(n.labels, n.values, listOf("height"),
         fragments + setOf("center", "convexity", "twist", "slices", "scale"))
     val scale = args["scale"] ?: 1

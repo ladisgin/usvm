@@ -77,6 +77,12 @@ internal class GeometryExecution(
     private val manifold = System.getenv("USVM_OPENSCAD_BACKEND") == "Manifold"
     private val legacyCgal = !manifold && (System.getenv("USVM_OPENSCAD_STANDARD") ?: "2021.01") == "2021.01"
     private val legacyHybrid = hybrid && legacyCgal
+    // One check per analysis, including interval refinement. A project
+    // registering faces changes the Fontconfig set used for matching.
+    private val approvedFont by lazy(LazyThreadSafetyMode.NONE) {
+        if (legacyCgal && assets.keys.none { it.endsWith(".ttf") || it.endsWith(".otf") })
+            matchIdealFont() else null
+    }
     private data class Query(val contract: String, val roots: List<Shape>, val profileId: String?)
     private data class Section(val options: String, val children: List<Shape>)
     private data class SectionProbe(val section: Section, val xy: List<RealInterval>)
@@ -447,7 +453,8 @@ internal class GeometryExecution(
         val roots = boundsTrees(selectedRoots(value), contract.kind == "nonempty" || contract.kind == "empty",
             onMissing = { if (it.dimension == null || contract.genus != null) throw ActiveMissingImport(it) }) { ++visits }
         return idealSpatialObservation(roots, contract, maxNodes,
-            if (legacyCgal) assets else emptyMap(), defaultMirror, { deferredImports.add(it) }, onSplit)
+            if (legacyCgal) assets else emptyMap(), defaultMirror, approvedFont = { approvedFont },
+            onDeferred = { deferredImports.add(it) }, onSplit = onSplit)
     }
 
     fun idealHeight(value: Any?, contract: IntervalGeometryCheck.AxisBounds): JsonObject {

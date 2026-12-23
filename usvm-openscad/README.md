@@ -1129,6 +1129,27 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   operands. For a polyhedron made of two
   strictly convex horizontal faces, a box between the two planes and
   strictly inside both projected faces is inside the hull.
+* For `text` and its straight unscaled extrusion, the source frontend
+  can prove material in a rectangular glyph of the default face. This
+  requires the measured Darwin arm64 Nix build of OpenSCAD 2021.01 with
+  CGAL. A separate Fontconfig check verifies the executable, libraries,
+  configuration and selected Liberation Sans Regular face at index zero.
+  It receives no model and performs no rendering. Registered project
+  fonts, explicit font names, overrides or an unverified installation
+  leave the glyphs opaque. The height exclusion still applies.
+  The supported run has 1 to 256 printable ASCII characters, including a
+  Latin letter, left-to-right English layout, unit spacing and size in
+  [0.1, 256]. All three horizontal and four vertical alignments are
+  supported. The machine uses advances, pair kerning and grid-fitted
+  vertical extents of the whole run. It admits isolated rectangles in
+  `I`, `l`, `-`, `.`, `_` and `|` only after checking the other glyphs'
+  control boxes. A rectangle must contain the probe for every size
+  before the surrounding Boolean tree can use it. It gives no exterior
+  bound for the string. The observation records `fontSha256` when a
+  glyph supplies an inclusion proof. To reproduce the bundled metrics,
+  run `python3 tools/measure_font.py --font FILE --freetype LIB --harfbuzz LIB
+  --output src/main/resources/org/usvm/openscad/liberation-sans.json --verify`
+  from the module directory with the TTF and dylibs from the measured build.
 * A nonpositive `offset(delta=...)` preserves the original outer
   envelope. For a straight extrusion of a rectangle, an inward miter
   leaves a provable core if the probe expanded by the largest inset

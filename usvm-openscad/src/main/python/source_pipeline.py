@@ -265,6 +265,7 @@ def make_parser():
 
 def machine_environment(timeout):
     return os.environ | {"USVM_OPENSCAD_GEOMETRY_KERNEL": str(Path(__file__).with_name("geometry_kernel.py").resolve()),
+                         "USVM_OPENSCAD_FONT_MATCHER": str(Path(__file__).with_name("ideal_font.py").resolve()),
                          "USVM_OPENSCAD_PYTHON": sys.executable, "USVM_OPENSCAD_MATH_PYTHON": sys.executable,
                          "USVM_OPENSCAD_GEOMETRY_TIMEOUT": str(math.ceil(timeout))}
 
