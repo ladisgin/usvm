@@ -47,7 +47,7 @@ private val two = RealInterval(2.0, 2.0)
  * conversion and snapping on the OpenSCAD 2021.01 CGAL grid. Carry this slack through every translation. */
 private const val coordinateLimit = 4096.0
 private const val vertexSlack = 1.0 / 128.0
-private const val minGuardedCylinderHeight = 4 * vertexSlack
+internal const val minGuardedCylinderHeight = 4 * vertexSlack
 private fun magnitude(x: RealInterval) = max(abs(x.lower), abs(x.upper))
 private fun unsupported(detail: String): Nothing = unsupportedGeometry("Continuous geometry: $detail")
 private fun real(value: Any?): RealInterval {
@@ -179,7 +179,7 @@ internal fun hasMovingCylinderCap(node: BoundsNode, automaticOnly: Boolean = fal
 
 // An ideal prism does not need the native minimum edge length. Preserve
 // the old treatment of vanishing heights, cones and tiny-radius cylinders.
-internal fun needsIdealFacets(node: BoundsNode): Boolean {
+internal fun needsIdealFacets(node: BoundsNode, vertexTest: Boolean = false): Boolean {
     val args = cylinderArguments(node.labels, node.values)
     val fn = (args["\$fn"] as? Number)?.toDouble() ?: return false
     if (fn !in 3.0..256.0 || fn != Math.rint(fn)) return false
@@ -188,7 +188,8 @@ internal fun needsIdealFacets(node: BoundsNode): Boolean {
         setOf("d") -> real(args["d"]) / two
         else -> return false
     }
-    return radius.lower in 0.001..(facetGuardFactor(fn) * vertexSlack) &&
+    val eligible = if (vertexTest) fn.toInt() % 4 == 0 else radius.lower <= facetGuardFactor(fn) * vertexSlack
+    return eligible && radius.lower >= 0.001 &&
         real(args.getOrDefault("h", 1)).lower > minGuardedCylinderHeight
 }
 

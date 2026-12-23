@@ -120,10 +120,12 @@ internal class IdealCylinderHeight private constructor(
 
 // One monotone binary64 function, possibly decreasing or constant on a
 // plateau. The two strict predicates bracket an entire contact plateau.
-internal fun motionHint(axis: RealInput, at: (Double) -> BigDecimal, targets: List<BigDecimal>): IntervalSplitHint? {
+internal fun motionHint(axis: RealInput, at: (Double) -> BigDecimal, targets: List<BigDecimal>): IntervalSplitHint? =
+    monotoneSignHint(axis, targets.distinct().map { target -> { x -> at(x).compareTo(target) } })
+
+internal fun monotoneSignHint(axis: RealInput, signs: List<(Double) -> Int>): IntervalSplitHint? {
     val domain = axis.domain
-    fun transition(predicate: (BigDecimal) -> Boolean): Double? {
-        fun test(x: Double) = predicate(at(x))
+    fun transition(test: (Double) -> Boolean): Double? {
         val first = test(domain.lower)
         if (first == test(domain.upper)) return null
         // Ordered signed bits give a bounded search even across zero and
@@ -139,9 +141,9 @@ internal fun motionHint(axis: RealInput, at: (Double) -> BigDecimal, targets: Li
         return cut.takeIf { it >= domain.lower && it < domain.upper && test(Math.nextUp(it)) != first }
     }
     val cuts = sortedSetOf<Double>()
-    for (target in targets.distinct()) {
-        transition { it < target }?.let(cuts::add)
-        transition { it > target }?.let(cuts::add)
+    for (sign in signs) {
+        transition { sign(it) < 0 }?.let(cuts::add)
+        transition { sign(it) > 0 }?.let(cuts::add)
     }
     return if (cuts.isEmpty()) null else IntervalSplitHint(axis.name, cuts.first(), cuts.drop(1))
 }

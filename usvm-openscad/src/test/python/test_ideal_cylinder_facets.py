@@ -48,7 +48,7 @@ class IdealCylinderFacetsTest(unittest.TestCase):
         self.check(body, inside, domain, "ideal_satisfied")
         self.check(body, outside, domain, "ideal_satisfied")
         contact = probe("intersects_box", [.03125]*2, [.033]*2)
-        self.check(body, contact, [.0625]*2, "inconclusive")
+        self.check(body, contact, [.0625]*2, "ideal_violated")
         self.check(body, inside, [-.01, .1], "inconclusive")
 
     def test_triangle_phase_and_many_short_edges(self):

@@ -162,6 +162,7 @@ internal class VolumePrimitive(
     val movingCap: ((VolumeAxes, IdealCapProbe, Boolean) -> BoxRelation)? = null,
     val contact: IdealProbeContact? = null,
     val prism: IdealPrismMotion? = null,
+    val facet: IdealFacetMotion? = null,
     val rectangle: ((IdealPrismFrame, Boolean) -> BoxRelation)? = null,
     val classify: (VolumeAxes) -> BoxRelation,
 )
@@ -345,7 +346,13 @@ internal fun volumePrimitive(node: BoundsNode, chargeFacet: (() -> Unit)? = null
     val moving = cap?.let {
         { p: VolumeAxes, probe: IdealCapProbe, _: Boolean -> probe.classify(it) { axial -> relation(p, axial) } }
     }
-    return VolumePrimitive(bounds, kernel, axis = z, movingCap = moving) { p ->
+    val facet = if (section != null && height != null && height.lower > minGuardedCylinderHeight &&
+        requireNotNull(fn).toInt() % 4 == 0 && (radii == setOf("r") || radii == setOf("d"))) {
+        val raw = a[radii.single()]
+        IdealFacetMotion(fn.toInt(), number(raw), "d" in radii, (raw as? AffineValue)?.motion,
+            requireNotNull(z).first, z.second, requireNotNull(chargeFacet))
+    } else null
+    return VolumePrimitive(bounds, kernel, axis = z, movingCap = moving, facet = facet) { p ->
         relation(p, if (z == null) BoxRelation.INSIDE else slab(p[2], z.first, z.second, 0.0))
     }
 }

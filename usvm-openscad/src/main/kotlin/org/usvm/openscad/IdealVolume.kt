@@ -48,6 +48,7 @@ private class VolumeProof(
     private var mayRefineCap = false
     private var hasPrismCap = false
     private var hasPolygonPrism = false
+    private var hasFacet = false
     private var hasRectangle = false
     private var refineCap = false
     private val capHints = IdealCapHints()
@@ -85,6 +86,7 @@ private class VolumeProof(
             val primitive = volumePrimitive(n, if (probing) ::charge else null)
                 ?: return Solid(op, 3, null, empty = true)
             if (primitive.movingCap != null && dimension == 3) mayRefineCap = true
+            if (primitive.facet != null && dimension == 3) hasFacet = true
             return Solid(op, 3, primitive.outer, primitive = primitive)
         }
         // An unverified drawing might contribute no contour. Do not
@@ -261,11 +263,14 @@ private class VolumeProof(
             if (moving != null && z != null) mayRefineZ = true
             val movingCap = s.primitive?.movingCap
             val prism = s.primitive?.prism
+            val facet = s.primitive?.facet
             val rectangle = s.primitive?.rectangle
             val relation = when {
                 rectangle != null && frame != null -> rectangle(frame, openInterior)
                     .takeUnless { it == BoxRelation.UNKNOWN } ?: classify(p)
                 prism != null && frame != null -> prism.classify(frame, p[2])
+                facet != null && frame != null -> facet.classify(frame, p[2], openInterior)
+                    .takeUnless { it == BoxRelation.UNKNOWN } ?: classify(p)
                 refineZ && moving != null && z != null -> moving(p, z)
                 movingCap != null && cap != null && cap.motion == null -> movingCap(p, cap, openInterior)
                 else -> classify(p)
@@ -517,7 +522,7 @@ private class VolumeProof(
                     optionalProof { interior(root, query) }?.let { return it }
                 }
             }
-            val project = if (dimension == 2) hasRectangle else hasPolygonPrism
+            val project = if (dimension == 2) hasRectangle else hasPolygonPrism || hasFacet
             if (remaining > 0 && project) {
                 optionalProof { projectedProbe(root, query) }?.let { return it }
             }
@@ -526,21 +531,26 @@ private class VolumeProof(
         return unresolved(root)
     }
 
-    // The strict test at a corner certifies an open neighbourhood and
-    // therefore positive area or volume, even if no binary64 strip fits.
-    // Only the full planar probe may ignore its boundary. Corner tests
-    // require strict signs throughout the CSG and never suggest splits.
+    // A strict result at a corner or face centre certifies an open
+    // neighbourhood even if no binary64 strip fits. Only the full probe
+    // may ignore its boundary or suggest splits.
     private fun projectedProbe(root: Solid, query: IntervalGeometryCheck.Probe): Boolean? {
         val p = query.box.axes
         val frame = IdealPrismFrame.original(p, capHints)
-        val planar = dimension == 2
-        if (proves(root, p, true, openInterior = planar, frame = frame)) return query.required == BoxRelation.INSIDE
-        if (proves(root, p, false, openInterior = planar, frame = frame)) return query.required == BoxRelation.OUTSIDE
+        if (proves(root, p, true, openInterior = true, frame = frame)) return query.required == BoxRelation.INSIDE
+        if (proves(root, p, false, openInterior = true, frame = frame)) return query.required == BoxRelation.OUTSIDE
         val needMaterial = query.partialOverlap || query.required == BoxRelation.OUTSIDE
+        fun witness(point: VolumeAxes) = proves(root, point, needMaterial, frame = IdealPrismFrame.original(point))
         val ends = p.map { listOf(RealInterval(it.lower, it.lower), RealInterval(it.upper, it.upper)) }
-        for (corner in axisBoxes(ends)) {
-            if (proves(root, corner, needMaterial, frame = IdealPrismFrame.original(corner)))
-                return query.partialOverlap
+        for (corner in axisBoxes(ends)) if (witness(corner)) return query.partialOverlap
+        if (hasFacet) {
+            val centre = p.map {
+                val mid = (it.lower * 0.5 + it.upper * 0.5).coerceIn(it.lower, it.upper)
+                RealInterval(mid, mid)
+            }
+            for (i in p.indices) for (face in ends[i]) {
+                if (witness(centre.toMutableList().apply { set(i, face) })) return query.partialOverlap
+            }
         }
         return null
     }

@@ -1029,6 +1029,15 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   tests the supporting planes of the regular polygon using outward
   intervals for each normal and the apothem. Each tested plane costs one
   traversal unit. The `symbolic` engine keeps its native facet guard.
+* For these cylinders with `$fn` divisible by four, an additional proof
+  checks the two facets meeting at an axis vertex. It follows fixed
+  translations, quarter turns and nonzero axis scales. Within the verified
+  sector, exact integer comparisons with a Chebyshev root distinguish
+  contact from penetration. A monotone radius or diameter can suggest
+  splits at both ends of a contact plateau, with each source operation
+  rounded separately. Every resulting interval is checked afresh. Strict
+  tests through the entire CSG tree at corners and face centres can
+  certify a positive-volume neighbourhood. Touching alone cannot.
 * On trees with additional operators the same three box queries use the
   volume proof below. Every required inclusion or exclusion must hold for
   the entire parameter interval. If the whole box cannot be classified,

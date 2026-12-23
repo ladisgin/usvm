@@ -56,6 +56,7 @@ internal fun idealSpatialObservation(
 ): JsonObject {
     var visits = 0
     var movingCap = false
+    var canCheckFacet = false
     var canClip = false
     fun classify(
         node: BoundsNode, box: GeometryBox, translated: Boolean = false, limiting: Boolean = roots.size == 1,
@@ -72,6 +73,7 @@ internal fun idealSpatialObservation(
             }
         }
         if (!movingCap && node.operator == "cylinder") movingCap = hasMovingCylinderCap(node)
+        if (!canCheckFacet && node.operator == "cylinder") canCheckFacet = needsIdealFacets(node, vertexTest = true)
         return classifyGeometry(node.operator, node.labels, node.values, node.children.size, box,
             allowEmptyCylinder = true, ideal = true) { index, local -> classify(node.children[index], local, moving, passLimit) }
     }
@@ -109,9 +111,10 @@ internal fun idealSpatialObservation(
                     faceStrips(probe.box).take(remaining).any { relationAt(it) == BoxRelation.OUTSIDE } -> false
                     else -> null
                 }
-                // Spend only spare visits on correlated motion and on
-                // exact contact with a single limiting box.
-                if (stripResult != null || !(movingCap || canClip) || maxNodes - visits <= cost) stripResult else try {
+                // Spend only spare visits on correlated motion, cylinder
+                // facets and exact contact with a single limiting box.
+                val refine = movingCap || canClip || canCheckFacet
+                if (stripResult != null || !refine || maxNodes - visits <= cost) stripResult else try {
                     idealVolumeProbe(roots, probe, maxNodes - visits, assets, defaultMirror,
                         afterGuarded = true, onDeferred = onDeferred, onSplit = { preferredSplit = it })
                 } catch (_: DiagramBudgetExceeded) {

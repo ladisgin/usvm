@@ -15,6 +15,11 @@ private data class Axis(
 ) {
     fun reversed() = Axis(-hi, -lo, denominator, terms.map { (m, c) -> m to -c })
 
+    fun magnitude(multiplier: BigDecimal): FacetSpan {
+        val near = if (lo.signum() <= 0 && hi.signum() >= 0) BigDecimal.ZERO else minOf(lo.abs(), hi.abs())
+        return FacetSpan(near * multiplier, maxOf(lo.abs(), hi.abs()) * multiplier)
+    }
+
     fun inverse(scale: RealInterval, shift: RealInterval, operand: Any?): Axis? {
         if (scale.lower != scale.upper || scale.lower == 0.0) return null
         val divisor = denominator * BigDecimal(scale.lower).abs()
@@ -61,6 +66,28 @@ internal class IdealPrismFrame private constructor(
             }
         }
         return IdealPrismFrame(local, hints)
+    }
+
+    fun facetSector(n: Int): FacetSector? {
+        if (axes.size != 3) return null
+        val (x, y) = axes
+        if (x.terms.isNotEmpty() || y.terms.isNotEmpty()) return null
+        val u = x.magnitude(y.denominator)
+        val v = y.magnitude(x.denominator)
+        val denominator = x.denominator * y.denominator
+        // The first edge ends at angle 2*pi/n. For n >= 8,
+        // 6/n < tan(2*pi/n). For n = 4 one edge spans a quadrant.
+        fun fits(a: FacetSpan, b: FacetSpan) =
+            a.near.signum() > 0 && b.far * BigDecimal(n) <= a.near * BigDecimal(6)
+        return when {
+            n == 4 || fits(u, v) -> FacetSector(u, v, denominator)
+            fits(v, u) -> FacetSector(v, u, denominator)
+            else -> null
+        }
+    }
+
+    fun suggestSplit(make: () -> IntervalSplitHint?) {
+        hints?.propose(make)
     }
 
     // Sign of a*x + b*y + c on the entire pulled-back probe. The movement

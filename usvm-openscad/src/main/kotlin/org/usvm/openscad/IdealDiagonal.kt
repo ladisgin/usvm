@@ -55,7 +55,7 @@ internal fun diagonalContact(
 // P_j = b^j T_j(a/b). The largest zero is cos(pi/(2m)). For
 // 0 < a/b < 1, stop at the FIRST j with cos(j*acos(a/b)) <= 0.
 // A sign at m alone could belong to a later oscillation.
-private fun compareToLargestRoot(a: BigInteger, b: BigInteger, m: Int, charge: () -> Unit): Int {
+internal fun compareToLargestRoot(a: BigInteger, b: BigInteger, m: Int, charge: () -> Unit): Int {
     if (a.signum() <= 0) return -1
     if (a >= b) return 1
     val twiceA = a.shiftLeft(1)
