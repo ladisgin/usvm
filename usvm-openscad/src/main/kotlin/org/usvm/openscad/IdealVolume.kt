@@ -47,6 +47,7 @@ private class VolumeProof(
     private var hasHull = false
     private var hasMovingShift = false
     private var refineMotion = false
+    private var refineShared = false
     private var opaqueMirror = false
     private var varyingGeometry = false
 
@@ -428,6 +429,12 @@ private class VolumeProof(
             refineMotion = true
             retry(root, query)?.let { return it }
         }
+        if (dimension == 3 && mayRefineZ && hasMovingShift && capHints.split == null && remaining > 0) {
+            refineZ = true
+            refineCap = true
+            refineShared = true
+            retry(root, query)?.let { return it }
+        }
         capHints.split?.let(onSplit)
         return unresolved()
     }
@@ -447,8 +454,9 @@ private class VolumeProof(
     private fun search(root: Solid, query: IntervalGeometryCheck.Probe): Boolean? {
         val p = query.box.axes
         val cap = if (!refineCap) null else IdealCapProbe(p[2], hints = capHints)
-        if (proves(root, p, true, cap = cap)) return query.required == BoxRelation.INSIDE
-        if (proves(root, p, false, cap = cap)) return query.required == BoxRelation.OUTSIDE
+        val z = if (refineShared) IdealProbeZ.original(p[2], capHints) else null
+        if (proves(root, p, true, z, cap)) return query.required == BoxRelation.INSIDE
+        if (proves(root, p, false, z, cap)) return query.required == BoxRelation.OUTSIDE
 
         // For partial coverage one common sub-box of positive area or volume suffices:
         // exterior refutes containment, interior decides both overlap queries.
@@ -459,7 +467,8 @@ private class VolumeProof(
             // the probe, even when no binary64 strip fits in the gap.
             for (edge in listOf(p[2].lower, p[2].upper)) {
                 val face = RealInterval(edge, edge)
-                if (proves(root, listOf(p[0], p[1], face), needMaterial, cap = IdealCapProbe(face)))
+                val faceZ = if (refineShared) IdealProbeZ.original(face) else null
+                if (proves(root, listOf(p[0], p[1], face), needMaterial, faceZ, IdealCapProbe(face)))
                     return query.partialOverlap
             }
             return null

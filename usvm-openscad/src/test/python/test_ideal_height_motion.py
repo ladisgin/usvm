@@ -56,8 +56,9 @@ class IdealHeightMotionTest(unittest.TestCase):
             with self.subTest(kind=kind):
                 cover = self.analyze(MODEL, kind, [0, 2], .002)
                 pending = sorted(box["x"] for box in cover["unresolved"])
-                # Only the two intervals touching the rounded threshold remain.
-                self.assertEqual([[nextafter(c - 1/512, inf), c], [nextafter(c, inf), c + 1/512]], pending)
+                # Both ties round to the contact thickness. Every other
+                # representable input now has its own side proved.
+                self.assertEqual([[c - 2**-51, c + 2**-51]], pending)
                 spans = pending.copy()
                 for leaf in cover["leaves"]:
                     lo, hi = leaf["inputs"]["x"]

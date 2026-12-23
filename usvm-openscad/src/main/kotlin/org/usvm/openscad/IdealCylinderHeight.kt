@@ -42,7 +42,7 @@ internal class IdealCapProbe(
         if (motion != null && span.lower == span.upper) hints?.propose {
             val offset = shift + BigDecimal(span.lower)
             val targets = listOf(reference.lower, reference.upper).map { BigDecimal(it) - offset }
-            motionHint(motion.input, motion::at, targets)
+            motionHint(motion.input, { BigDecimal(motion.at(it)) }, targets)
         }
         return 0
     }
@@ -108,16 +108,16 @@ internal class IdealCylinderHeight private constructor(
             val local = BigDecimal(edge) - shift
             if (centered) local.abs() * BigDecimal(2) else local
         }
-        return motionHint(axis, heightAt, targets)
+        return motionHint(axis, { BigDecimal(heightAt(it)) }, targets)
     }
 }
 
 // One monotone binary64 function, possibly decreasing or constant on a
 // plateau. The two strict predicates bracket an entire contact plateau.
-private fun motionHint(axis: RealInput, at: (Double) -> Double, targets: List<BigDecimal>): IntervalSplitHint? {
+internal fun motionHint(axis: RealInput, at: (Double) -> BigDecimal, targets: List<BigDecimal>): IntervalSplitHint? {
     val domain = axis.domain
     fun transition(predicate: (BigDecimal) -> Boolean): Double? {
-        fun test(x: Double) = predicate(BigDecimal(at(x)))
+        fun test(x: Double) = predicate(at(x))
         val first = test(domain.lower)
         if (first == test(domain.upper)) return null
         // Ordered signed bits give a bounded search even across zero and
