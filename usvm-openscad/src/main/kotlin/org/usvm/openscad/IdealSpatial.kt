@@ -12,8 +12,9 @@ private val spatialOperators = setOf("cube", "cylinder", "translate", "rotate", 
 
 private fun needsVolumeProof(node: BoundsNode): Boolean =
     node.operator !in spatialOperators ||
-        // Only the volume classifier can bind a height after a named radius.
-        node.operator == "cylinder" && node.labels.indexOf(null) > 0 ||
+        // Only the volume classifier can bind a height after a named radius
+        // or check an affine height with automatic fragment selection.
+        node.operator == "cylinder" && (node.labels.indexOf(null) > 0 || hasMovingCylinderCap(node, automaticOnly = true)) ||
         node.children.any(::needsVolumeProof)
 
 private fun hasShortFacets(node: BoundsNode): Boolean =
@@ -50,18 +51,20 @@ internal fun readIdealCsgContract(value: JsonElement): IdealSpatialContract {
 internal fun idealSpatialObservation(
     roots: List<BoundsNode>, contract: IdealSpatialContract, maxNodes: Int,
     assets: Map<String, ByteArray> = emptyMap(), defaultMirror: Boolean = false,
+    onSplit: (IntervalSplitHint) -> Unit = {},
 ): JsonObject {
     var visits = 0
-    var movingCube = false
+    var movingCap = false
     fun classify(node: BoundsNode, box: GeometryBox, translated: Boolean = false): BoxRelation {
         visits++
         val moving = translated || (node.operator == "translate" &&
             (node.values.singleOrNull() as? List<*>)?.getOrNull(2) is AffineValue)
-        if (moving && node.operator == "cube") {
-            movingCube = movingCube || node.values.any { value ->
+        if (!movingCap && moving && node.operator == "cube") {
+            movingCap = node.values.any { value ->
                 value is AffineValue || value is List<*> && value.getOrNull(2) is AffineValue
             }
         }
+        if (!movingCap && node.operator == "cylinder") movingCap = hasMovingCylinderCap(node)
         return classifyGeometry(node.operator, node.labels, node.values, node.children.size, box,
             allowEmptyCylinder = true, ideal = true) { index, local -> classify(node.children[index], local, moving) }
     }
@@ -79,7 +82,7 @@ internal fun idealSpatialObservation(
         covered
     } else if (probe != null && (contract.dimension == 2 || roots.any(::needsVolumeProof) ||
             roots.any(::hasShortFacets))) {
-        idealVolumeProbe(roots, probe, maxNodes, assets, defaultMirror)
+        idealVolumeProbe(roots, probe, maxNodes, assets, defaultMirror, onSplit = onSplit)
     } else if (probe != null) {
         fun relationAt(box: GeometryBox) = unionRelations(roots.map { classify(it, box) })
         when (val relation = relationAt(probe.box)) {
@@ -99,8 +102,9 @@ internal fun idealSpatialObservation(
                 // The guarded classifier treats shift and height independently.
                 // Keep its known answers and spend only spare visits on the
                 // affine proof, including narrow positive-volume subsets.
-                if (stripResult != null || !movingCube || maxNodes - visits <= cost) stripResult else try {
-                    idealVolumeProbe(roots, probe, maxNodes - visits, assets, defaultMirror, afterGuarded = true)
+                if (stripResult != null || !movingCap || maxNodes - visits <= cost) stripResult else try {
+                    idealVolumeProbe(roots, probe, maxNodes - visits, assets, defaultMirror,
+                        afterGuarded = true, onSplit = onSplit)
                 } catch (_: DiagramBudgetExceeded) {
                     null
                 } catch (_: UnsupportedOperationException) {

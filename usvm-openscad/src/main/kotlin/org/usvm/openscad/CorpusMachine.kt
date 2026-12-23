@@ -377,6 +377,17 @@ private class Executor(
     var candidateBounds: Map<String, RealInterval> = emptyMap()
         private set
 
+    private fun JsonObject.addSplit(hint: IntervalSplitHint?) {
+        if (hint == null) return
+        add("intervalSplit", JsonObject().apply {
+            addProperty("input", hint.input)
+            addProperty("leftUpper", hint.leftUpper)
+            if (hint.additionalLeftUppers.isNotEmpty()) add("additionalLeftUppers", JsonArray().apply {
+                hint.additionalLeftUppers.forEach { add(it) }
+            })
+        })
+    }
+
     fun run(): JsonObject = try {
         diagrams = DecisionDiagrams(axes.map { it.choices.size() }, maxNodes, axisOrder)
         explore()
@@ -385,15 +396,7 @@ private class Executor(
         report(Outcome(status, e.message ?: "Undecided interval condition", refinementSource, null)).apply {
             // A nested expression can request refinement before the path
             // returns. Prefer its own hint, then the earlier branch boundary.
-            (e.split ?: idealEndpoint)?.let { hint ->
-                add("intervalSplit", JsonObject().apply {
-                    addProperty("input", hint.input)
-                    addProperty("leftUpper", hint.leftUpper)
-                    if (hint.additionalLeftUppers.isNotEmpty()) add("additionalLeftUppers", JsonArray().apply {
-                        hint.additionalLeftUppers.forEach { add(it) }
-                    })
-                })
-            }
+            addSplit(e.split ?: idealEndpoint)
         }
     } catch (e: DiagramBudgetExceeded) {
         report(Outcome("budget_exhausted", e.message ?: "Decision diagram budget exceeded", null, null))
@@ -422,6 +425,7 @@ private class Executor(
                 }
             }
         }
+        var spatialSplit: IntervalSplitHint? = null
         val initial = MachineState(path, globals)
         initial.todo.addLast { state ->
             val result = state.pop()
@@ -431,9 +435,11 @@ private class Executor(
                 if (forks != 0) throw IntervalRefinement("Ideal CSG requires a single execution path per box")
                 try {
                     val tree = diagrams.evaluate(result, IntArray(axes.size))
-                    idealObservation = if (spatialContract != null)
-                        geometry.idealSpatial(tree, spatialContract, program.has("idealDefaultMirror"))
-                        else geometry.idealHeight(tree, requireNotNull(idealContract))
+                    idealObservation = if (spatialContract != null) {
+                        geometry.idealSpatial(tree, spatialContract, program.has("idealDefaultMirror")) {
+                            spatialSplit = it
+                        }
+                    } else geometry.idealHeight(tree, requireNotNull(idealContract))
                     completed++
                 } catch (e: ActiveMissingImport) {
                     state.source = e.asset.source
@@ -512,6 +518,7 @@ private class Executor(
             val property = if (spatialContract != null) "geometry" else "height"
             return report(Outcome("ideal_observed", "Evaluated ideal CSG $property on the entire box", null, null)).apply {
                 add(if (spatialContract != null) "idealCsg" else "idealCsgZ", idealObservation)
+                if (idealObservation?.get("relation")?.asString == "undetermined") addSplit(spatialSplit)
             }
         }
         if (tracking != null && outcome.status == "no_violation") {

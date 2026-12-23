@@ -13,7 +13,7 @@ internal data class AffineValue(
     val error: BigDecimal,
     val input: RealInput? = null,
     // The concrete value is the binary64 rounding of the exact linear form.
-    private val roundedOnce: Boolean = false,
+    val roundedOnce: Boolean = false,
     // Part of the diagram leaf's identity. Equal ranges can belong to
     // unrelated inputs, or to different computations on one input.
     val origin: ScalarOrigin? = null,

@@ -424,12 +424,15 @@ internal class GeometryExecution(
         }
     }
 
-    fun idealSpatial(value: Any?, contract: IdealSpatialContract, defaultMirror: Boolean = false): JsonObject {
+    fun idealSpatial(
+        value: Any?, contract: IdealSpatialContract, defaultMirror: Boolean = false,
+        onSplit: (IntervalSplitHint) -> Unit = {},
+    ): JsonObject {
         boxChecks++
         var visits = 0
         val roots = boundsTrees(selectedRoots(value), contract.kind == "nonempty" || contract.kind == "empty") { ++visits }
         return idealSpatialObservation(roots, contract, maxNodes,
-            if (legacyCgal) assets else emptyMap(), defaultMirror)
+            if (legacyCgal) assets else emptyMap(), defaultMirror, onSplit)
     }
 
     fun idealHeight(value: Any?, contract: IntervalGeometryCheck.AxisBounds): JsonObject {

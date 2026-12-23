@@ -47,6 +47,7 @@ private val two = RealInterval(2.0, 2.0)
  * conversion and snapping on the OpenSCAD 2021.01 CGAL grid. Carry this slack through every translation. */
 private const val coordinateLimit = 4096.0
 private const val vertexSlack = 1.0 / 128.0
+private const val minGuardedCylinderHeight = 4 * vertexSlack
 private fun magnitude(x: RealInterval) = max(abs(x.lower), abs(x.upper))
 private fun unsupported(detail: String): Nothing = unsupportedGeometry("Continuous geometry: $detail")
 private fun real(value: Any?): RealInterval {
@@ -153,7 +154,7 @@ private fun cylinderDimensions(
     // rotations preserve length and sqrt(3) * 256 < 512. Here 16 float32 ulps
     // fit in 2^-10. Only relax the minimum facet size, not probe clearances.
     val factor = facetGuardFactor(fn)
-    if (!ideal && h.lower <= 4 * vertexSlack || radius.lower <= factor * vertexSlack &&
+    if (!ideal && h.lower <= minGuardedCylinderHeight || radius.lower <= factor * vertexSlack &&
         (travel == null || travel + maxOf(h.upper, radius.upper) > 256.0 ||
             radius.lower <= factor / 1024 || !clear()))
         unsupported("cylinder too thin for the native facet and vertex guard")
@@ -165,6 +166,16 @@ private fun cylinderArguments(labels: List<*>, values: List<*>) =
         setOf("r", "d", "d1", "d2", "\$fn", "\$fa", "\$fs"))
 
 private fun facetGuardFactor(fn: Double) = (if (fn >= 4) 3 else 4) * fn
+
+// Preserve the guarded treatment of disappearing cylinders. An automatic
+// fragment count can use the ideal disk bounds but not the guarded classifier.
+internal fun hasMovingCylinderCap(node: BoundsNode, automaticOnly: Boolean = false): Boolean {
+    val args = cylinderArguments(node.labels, node.values)
+    val height = args["h"] as? AffineValue ?: return false
+    if (height.bounds.lower <= minGuardedCylinderHeight) return false
+    if (listOf("r1", "r2", "d1", "d2").any { args[it] != null }) return false
+    return !automaticOnly || "\$fn" !in args || (args["\$fn"] as? Number)?.toDouble() == 0.0
+}
 
 // An ideal prism does not need the native minimum edge length. Preserve
 // the old treatment of vanishing heights, cones and tiny-radius cylinders.
@@ -178,7 +189,7 @@ internal fun needsIdealFacets(node: BoundsNode): Boolean {
         else -> return false
     }
     return radius.lower in 0.001..(facetGuardFactor(fn) * vertexSlack) &&
-        real(args.getOrDefault("h", 1)).lower > 4 * vertexSlack
+        real(args.getOrDefault("h", 1)).lower > minGuardedCylinderHeight
 }
 
 /**
@@ -287,7 +298,7 @@ private fun cylinderRelation(
     // Ideal CSG alone can enclose a disappearing primitive without assuming
     // that a mesh with nearly coincident rings is valid. No interior claim
     // follows from this envelope, even when the probe straddles the axis.
-    if (ideal && h.lower <= 4 * vertexSlack) {
+    if (ideal && h.lower <= minGuardedCylinderHeight) {
         val (base, cap) = span(RealInterval(0.0, h.upper), centered)
         val axis = probe.axes[2]
         return if (axis.lower > cap.upper || axis.upper < base.lower) BoxRelation.OUTSIDE else BoxRelation.UNKNOWN

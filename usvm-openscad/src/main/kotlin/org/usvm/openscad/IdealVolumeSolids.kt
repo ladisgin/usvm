@@ -149,6 +149,7 @@ internal class VolumePrimitive(
     val operand: RoundOperand? = null,
     val movingCube: ((VolumeAxes, IdealProbeZ) -> BoxRelation)? = null,
     val axis: Pair<RealInterval, RealInterval>? = null,
+    val movingCap: ((VolumeAxes, IdealCapProbe) -> BoxRelation)? = null,
     val classify: (VolumeAxes) -> BoxRelation,
 )
 
@@ -307,10 +308,9 @@ internal fun volumePrimitive(node: BoundsNode, chargeFacet: (() -> Unit)? = null
         RoundKernel(centre, ends.single(), halfHeight, section, (a["r"] as? AffineValue)?.input)
     } else null
     val bounds = listOf(radial, radial, z?.let { RealInterval(it.first.lower, it.second.upper) } ?: radial)
-    return VolumePrimitive(bounds, kernel, axis = z) { p ->
-        val axial = if (z == null) BoxRelation.INSIDE else slab(p[2], z.first, z.second, 0.0)
+    fun relation(p: VolumeAxes, axial: BoxRelation): BoxRelation {
         val squared = p.take(if (sphere) 3 else 2).fold(zero) { total, x -> total + x * x }
-        if (axial == BoxRelation.OUTSIDE || squared.lower > (outer * outer).upper) BoxRelation.OUTSIDE
+        return if (axial == BoxRelation.OUTSIDE || squared.lower > (outer * outer).upper) BoxRelation.OUTSIDE
         else if (axial != BoxRelation.INSIDE) BoxRelation.UNKNOWN
         else {
             // A cone may have zero radius at either end. Only interpolate
@@ -325,5 +325,13 @@ internal fun volumePrimitive(node: BoundsNode, chargeFacet: (() -> Unit)? = null
             else if (sphere || section == null) BoxRelation.UNKNOWN
             else section.value.classify(p, ends.single(), requireNotNull(chargeFacet))
         }
+    }
+    val cap = if (chargeFacet != null && !sphere && ends.size == 1 && a["h"] is AffineValue)
+        IdealCylinderHeight.of(a["h"], centered) else null
+    val moving = cap?.let {
+        { p: VolumeAxes, probe: IdealCapProbe -> probe.classify(it) { axial -> relation(p, axial) } }
+    }
+    return VolumePrimitive(bounds, kernel, axis = z, movingCap = moving) { p ->
+        relation(p, if (z == null) BoxRelation.INSIDE else slab(p[2], z.first, z.second, 0.0))
     }
 }

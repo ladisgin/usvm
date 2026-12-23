@@ -41,6 +41,9 @@ private class VolumeProof(
     private var refineHull = false
     private var mayRefineSum = false
     private var refineSum = false
+    private var mayRefineCap = false
+    private var refineCap = false
+    private var capSplit: IntervalSplitHint? = null
     private var opaqueMirror = false
     private var varyingGeometry = false
 
@@ -67,6 +70,7 @@ private class VolumeProof(
         if (op in setOf("cube", "cylinder", "sphere")) {
             val primitive = volumePrimitive(n, if (probing) ::charge else null)
                 ?: return Solid(op, 3, null, empty = true)
+            if (primitive.movingCap != null && dimension == 3) mayRefineCap = true
             return Solid(op, 3, primitive.outer, primitive = primitive)
         }
         // An unverified drawing might contribute no contour. Do not
@@ -176,7 +180,9 @@ private class VolumeProof(
 
     // A proof is directional. In particular, the exterior of every operand
     // of a hull does not imply the exterior of the hull itself.
-    private fun proves(s: Solid, p: VolumeAxes, inside: Boolean, z: IdealProbeZ? = null): Boolean {
+    private fun proves(
+        s: Solid, p: VolumeAxes, inside: Boolean, z: IdealProbeZ? = null, cap: IdealCapProbe? = null,
+    ): Boolean {
         charge()
         if (s.empty) return !inside
         if (s.outer != null && disjoint(s.outer, p)) return !inside
@@ -188,7 +194,12 @@ private class VolumeProof(
         if (classify != null) {
             val moving = s.primitive?.movingCube
             if (moving != null && z != null) mayRefineZ = true
-            val relation = if (refineZ && moving != null && z != null) moving(p, z) else classify(p)
+            val movingCap = s.primitive?.movingCap
+            val relation = when {
+                refineZ && moving != null && z != null -> moving(p, z)
+                movingCap != null && cap != null -> movingCap(p, cap)
+                else -> classify(p)
+            }
             return relation == if (inside) BoxRelation.INSIDE else BoxRelation.OUTSIDE
         }
         if (s.parts.isEmpty()) {
@@ -200,7 +211,8 @@ private class VolumeProof(
         val q = if (s.map == null) p else requireNotNull(s.map.inverse)(p)
         val localZ = if (s.map == null || !probing || dimension != 3) z
             else IdealProbeZ.through(z, p[2], s.map.translationZ)
-        fun child(part: Solid, required: Boolean) = proves(part, q, required, localZ)
+        val localCap = if (s.map == null) cap else cap?.through(s.map.translationZ)
+        fun child(part: Solid, required: Boolean) = proves(part, q, required, localZ, localCap)
         return when (s.op) {
             "difference" -> if (inside) {
                 child(s.parts.first(), true) && (1 until s.parts.size).all { child(s.parts[it], false) }
@@ -347,7 +359,10 @@ private class VolumeProof(
     private fun union(roots: List<BoundsNode>) =
         compile(BoundsNode("union", emptyList<String>(), emptyList<Any>(), roots))
 
-    fun probe(roots: List<BoundsNode>, query: IntervalGeometryCheck.Probe, afterGuarded: Boolean): Boolean? {
+    fun probe(
+        roots: List<BoundsNode>, query: IntervalGeometryCheck.Probe, afterGuarded: Boolean,
+        onSplit: (IntervalSplitHint) -> Unit,
+    ): Boolean? {
         val root = union(roots)
         if (root.dim != dimension) rejectVolume("no ${dimension}D body")
         // Refining an early operand can disable short-circuiting and use
@@ -367,6 +382,11 @@ private class VolumeProof(
             refineSum = true
             retry(root, query)?.let { return it }
         }
+        if (mayRefineCap && remaining > 0) {
+            refineCap = true
+            retry(root, query)?.let { return it }
+            capSplit?.let(onSplit)
+        }
         return unresolved()
     }
 
@@ -384,12 +404,26 @@ private class VolumeProof(
 
     private fun search(root: Solid, query: IntervalGeometryCheck.Probe): Boolean? {
         val p = query.box.axes
-        if (proves(root, p, true)) return query.required == BoxRelation.INSIDE
-        if (proves(root, p, false)) return query.required == BoxRelation.OUTSIDE
+        val cap = if (!refineCap) null else IdealCapProbe(p[2]) { height, reference, shift ->
+            if (capSplit == null) capSplit = height.hint(reference, shift)
+        }
+        if (proves(root, p, true, cap = cap)) return query.required == BoxRelation.INSIDE
+        if (proves(root, p, false, cap = cap)) return query.required == BoxRelation.OUTSIDE
 
         // For partial coverage one common sub-box of positive area or volume suffices:
         // exterior refutes containment, interior decides both overlap queries.
         val needMaterial = query.partialOverlap || query.required == BoxRelation.OUTSIDE
+        if (refineCap) {
+            // Strict membership of a face in the interior or exterior of
+            // the entire CSG implies a positive-volume neighbourhood within
+            // the probe, even when no binary64 strip fits in the gap.
+            for (edge in listOf(p[2].lower, p[2].upper)) {
+                val face = RealInterval(edge, edge)
+                if (proves(root, listOf(p[0], p[1], face), needMaterial, cap = IdealCapProbe(face)))
+                    return query.partialOverlap
+            }
+            return null
+        }
         for (strip in faceStrips(query.box)) {
             if (proves(root, strip.axes, needMaterial)) return query.partialOverlap
         }
@@ -516,8 +550,10 @@ private fun probeSubsets(p: VolumeAxes, fineCorners: Boolean = false): Sequence<
 internal fun idealVolumeProbe(
     roots: List<BoundsNode>, query: IntervalGeometryCheck.Probe, maxNodes: Int,
     assets: Map<String, ByteArray>, defaultMirror: Boolean, afterGuarded: Boolean = false,
+    onSplit: (IntervalSplitHint) -> Unit = {},
 ): Boolean? = try {
-    VolumeProof(maxNodes, assets, defaultMirror, query.box.axes.size, probing = true).probe(roots, query, afterGuarded)
+    VolumeProof(maxNodes, assets, defaultMirror, query.box.axes.size, probing = true)
+        .probe(roots, query, afterGuarded, onSplit)
 } catch (_: ArithmeticException) {
     rejectVolume("cannot enclose transformed coordinates")
 }
