@@ -389,7 +389,16 @@ The backend reduces endpoint arguments to within 45 degrees of a quadrant bounda
 
 #### Independent solver checks
 
-Append `--trig-check cvc5` or `--trig-check dreal` to require a solver check of each interval-dependent forward-trig enclosure. Install the chosen executable on PATH or set `USVM_CVC5` or `USVM_DREAL` to its path. A bounded SMT-LIB query asks whether an ideal real function value anywhere in the current argument interval can fall outside its proposed bounds. Degree conversion encloses pi with rational bounds. Only `unsat` certifies the enclosure. The JSON analysis reports solver answers. A timeout, unavailable solver, `unknown`, `sat` or dReal's `delta-sat` leaves the enclosure uncertified. A separate concrete run can still find a witness. The per-query solver timeout is five seconds and the overall machine timeout still applies.
+Use `--trig-check cvc5`, `--trig-check z3` or `--trig-check dreal` to require
+a solver check of each interval-dependent forward-trig enclosure. The check
+asks whether any ideal real function value in the current argument interval
+falls outside the proposed bounds. Only UNSAT certifies the enclosure. See
+`analysis.theoryAnswers` and, for cvc5 and Z3, `analysis.theoryUnknownReasons`.
+A separate concrete run can still find a witness. Each query gets up to five
+seconds within the overall machine timeout. The dReal range checker uses
+rational bounds on π and treats `delta-sat` as inconclusive. The
+[cvc5 and Z3 adapters](#checking-real-formulas-through-ksmt-with-cvc5-or-z3)
+use exact π.
 
 Other USVM frontends can use the `org.usvm.approximation` package in `usvm-core`. `RealTheoryBackend.enclose(function, unit, argument)` accepts radian or degree intervals. `IntervalRealTheory` implements the numeric enclosures. `SolverCheckedRealTheory` can wrap a backend with a `TrigRangeOracle`. `TrigRangeQuery.toSmtLib` and `SmtLibTrigOracle` provide SMT-LIB export and optional process transport. The OpenSCAD Kotlin entry point accepts an injected backend via `CorpusMachine.analyze(program, backend)`.
 
@@ -982,9 +991,66 @@ before it returns either report. The example can return a verified violating
 point alongside incomplete coverage.
 
 The standalone build includes the source of [ksmt-dreal](vendor/ksmt-dreal/README.md).
-Use `-PksmtDrealJar=/absolute/path/to/ksmt-dreal-0.5.26.jar` to build with the
+Use `-PksmtDrealJar=/absolute/path/to/ksmt-dreal-0.6.7.jar` to build with the
 module from a separate KSMT checkout. Set `USVM_TEST_DREAL` to run the native
 integration test with the installed CLI.
+
+### Checking real formulas through KSMT with cvc5 or Z3
+
+Both solvers are opt-in. Put the chosen executable on PATH or set
+`USVM_CVC5` or `USVM_Z3` to its path. Use a standalone Z3 that supports
+`smt.arith.nl.transcendental` (tested with Z3 5.3.2). The JNI dependency
+used for ordinary Z3 queries in USVM stays unchanged. cvc5 1.4.0 accepts
+`QF_NRAT` with `real.pi`. Neither binary is bundled.
+
+```sh
+# angle.scad contains module part(a) { translate([sin(a),0]) square(1); }
+usvm-openscad analyze angle.scad --module part --inputs '{"a":{"real":[0,180]}}' \
+  --geometry-engine ideal-csg --trig-mode interval --interval-max-boxes 1 \
+  --ideal-solver cvc5 --geometry '{"kind":"disjoint_box","min":[1.5,0.25],"max":[2.5,0.75]}'
+
+# bounds.scad contains function ok(a) = sin(a) <= 1;
+usvm-openscad analyze bounds.scad --contract ok --inputs '{"a":{"real":[-180,180]}}' \
+  --trig-mode taylor --taylor-terms 3 --trig-check z3
+```
+
+* Scalar `--trig-check` works in interval and Taylor modes. Each query
+  quantifies over a radian interval with exact binary64 endpoints scaled by
+  π/180 for degrees. Tangent checks both signs of the cosine and rejects
+  potential poles. Certifying individual enclosures may still leave a sum
+  of dependent terms unresolved.
+* `--ideal-solver` checks an ideal CSG box property over one continuous
+  input with `--trig-mode interval`. It accepts the dReal fragment above
+  plus sine and cosine of a parameter transformed by up to 16 scalar steps,
+  sums and differences of waves, and operations with constants (up to 32
+  nodes). Nested waves, tangent in geometry, branching into different trees
+  and arbitrary rotations are outside this fragment. A separate execution
+  of the unsplit domain records these expressions after computing coverage.
+  It consumes steps and increments `metrics.solverBoxChecks`.
+
+In `analysis.idealSolver`, `status` and `domainStatus` preserve the initial
+degree query's result. `rawDomainStatus` records the response before KSMT
+applies its trust policy. A transcendental SAT from Z3 becomes UNKNOWN.
+USVM may request one rational candidate using `get-value`. After a timeout
+or explicit UNKNOWN, if every input occurrence is inside `sin(a)` or
+`cos(a)`, it can retry with a single radian variable and exact bounds.
+The radian model is converted to degrees only for replay. Without a model
+the machine can ask separate equalities at the midpoint and endpoints.
+The budget is five seconds total, up to two for the domain query, one
+for its model, 600 ms per radian query and 500 ms per equality.
+
+`candidateSource` identifies `model`, `radian_model` or `equality`.
+`radianStatus` and `pointStatus` are separate from the domain result.
+A `witness` requires an in-domain point and a violated `observation` on
+the original ideal program. The example can yield a witness alongside
+`budget_exhausted` for the interval coverage. No mesh or external render
+is needed. UNSAT applies only to the real formula, which omits intermediate
+binary64 rounding. All solver answers leave `idealCoverage` unchanged.
+
+Standalone builds include [the KSMT sources](vendor/ksmt-real-smtlib/README.md).
+To test a separate KSMT build containing both adapters, pass
+`-PksmtRealSmtlibJar=/absolute/path/to/ksmt-real-smtlib-0.6.7.jar` to Gradle.
+This option and `-PksmtDrealJar` can be used together.
 
 ### Checking symbolic angles through KSMT and MathSAT 5
 

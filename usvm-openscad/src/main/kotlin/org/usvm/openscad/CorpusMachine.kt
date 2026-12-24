@@ -68,15 +68,13 @@ object CorpusMachine {
             "trigCheck requires continuousInputs and a solver name"
         }
         val reasons = JsonObject()
+        fun recordUnknown(reason: String) {
+            reasons.addProperty(reason, (reasons[reason]?.asLong ?: 0L) + 1)
+        }
         val oracle = when (selection.asString) {
-            "mathsat" -> MathSatTrigOracle { reason ->
-                reasons.addProperty(reason, (reasons[reason]?.asLong ?: 0L) + 1)
-            }
-            "cvc5", "dreal" -> {
-                val solver = TrigSolver.valueOf(selection.asString.uppercase())
-                val executable = System.getenv("USVM_" + solver.name) ?: selection.asString
-                SmtLibTrigOracle(solver, executable, timeoutMillis = 5000)
-            }
+            "mathsat" -> MathSatTrigOracle(onUnknown = ::recordUnknown)
+            "cvc5", "z3" -> RealTrigOracle(selection.asString, onUnknown = ::recordUnknown)
+            "dreal" -> SmtLibTrigOracle(TrigSolver.DREAL, System.getenv("USVM_DREAL") ?: "dreal", timeoutMillis = 5000)
             else -> throw IllegalArgumentException("Unknown trigCheck solver")
         }
         val answers = JsonObject()

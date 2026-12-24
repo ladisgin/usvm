@@ -126,13 +126,13 @@ internal fun analyzeIntervals(
 
     val result = if (ideal) {
         val solver = program.getAsJsonObject("idealSolver")
-        val mathSat = solver?.get("solver")?.asString == "mathsat"
+        val solverName = solver?.get("solver")?.asString
         var tree: IdealSolverTree? = null
         // Capture only the unsplit input domain. A child region can follow
         // a different control-flow path and cannot describe its siblings.
         val coverage = coverIdealDomain(bounds, maxBoxes, hasSteps = { steps < maxSteps },
             spatial = program.has("idealCsgContract"), resolution = program["idealResolution"]?.asDouble) { box ->
-            if (solver != null && !mathSat && boxes == 0 && box == bounds) {
+            if (solverName == "dreal" && boxes == 0 && box == bounds) {
                 geometry.onIdealTree = { roots, contract -> tree = IdealSolverTree(roots, contract) }
             }
             try {
@@ -149,7 +149,7 @@ internal fun analyzeIntervals(
             val (name, domain) = bounds.entries.single()
             fun replay(point: Double) =
                 if (steps >= maxSteps) null else evaluate(mapOf(name to point), false).report
-            if (mathSat) {
+            if (solverName != "dreal") {
                 // Keeping trigonometric provenance can distinguish diagram leaves with
                 // equal enclosures. Record it separately so coverage stays unchanged.
                 var exhausted = steps >= maxSteps
@@ -165,7 +165,12 @@ internal fun analyzeIntervals(
                         geometry.onIdealTree = null
                     }
                 }
-                coverage.add("idealSolver", checkIdealMathSat(tree, name, domain, exhausted, ::replay))
+                val answer = if (solverName == "mathsat") {
+                    checkIdealMathSat(tree, name, domain, exhausted, ::replay)
+                } else {
+                    checkIdealRealSolver(requireNotNull(solverName), tree, name, domain, exhausted, ::replay)
+                }
+                coverage.add("idealSolver", answer)
             } else {
                 coverage.add("idealSolver", checkIdealSolver(tree, name, domain, solver["precision"].asDouble, ::replay))
             }

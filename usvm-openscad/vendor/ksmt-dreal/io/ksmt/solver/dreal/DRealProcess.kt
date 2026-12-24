@@ -14,12 +14,14 @@ import java.util.concurrent.TimeUnit
 import kotlin.time.Duration
 
 private const val MAX_RESPONSE_BYTES = 1L shl 20
+private const val MAX_ENDPOINT_LENGTH = 64
+private const val PRINTED_PRECISION_DIGITS = 6
 private const val NUMBER = """[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"""
 private val status = Regex("""delta-sat with delta = ($NUMBER)""")
 private val interval = Regex("""(v[0-9]+)\s*:\s*\[\s*($NUMBER)\s*,\s*($NUMBER)\s*]""")
 
 private fun endpoint(value: String): Double? {
-    if (value.length > 64) return null
+    if (value.length > MAX_ENDPOINT_LENGTH) return null
     val parsed = value.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return null
     if (parsed == 0.0 && value.toBigDecimalOrNull()?.signum() != 0) return null
     return parsed
@@ -34,8 +36,12 @@ internal fun readDRealResult(query: DRealQuery, precision: Double, output: Strin
     val delta = status.matchEntire(first)?.groupValues?.get(1)?.let(::endpoint)
         ?: return Unknown("Invalid dReal status")
     // The status uses the six significant digits of C++ defaultfloat.
-    val printed = BigDecimal(precision).round(MathContext(6, RoundingMode.HALF_EVEN)).toDouble()
+    val printed = BigDecimal(precision).round(MathContext(PRINTED_PRECISION_DIGITS, RoundingMode.HALF_EVEN)).toDouble()
     if (delta != precision && delta != printed) return Unknown("Unexpected dReal precision")
+    return readBox(query, precision, lines)
+}
+
+private fun readBox(query: DRealQuery, precision: Double, lines: Iterator<String>): KDRealResult {
     val box = linkedMapOf<KDecl<KRealSort>, KDRealInterval>()
     for (line in lines) {
         val match = interval.matchEntire(line) ?: return Unknown("Invalid dReal interval")
@@ -64,10 +70,10 @@ internal class DRealProcess(private val executable: String, private val cancelle
         active?.destroyForcibly()
     }
 
-    fun solve(query: DRealQuery, precision: Double, timeout: Duration): KDRealResult {
-        if (timeout <= Duration.ZERO) return Unknown("dReal timeout")
+    fun solve(query: DRealQuery, precision: Double, remaining: () -> Duration): KDRealResult {
+        if (remaining() <= Duration.ZERO) return Unknown("dReal timeout")
         return try {
-            invoke(query, precision, timeout)
+            invoke(query, precision, remaining)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             Unknown("dReal interrupted")
@@ -78,7 +84,7 @@ internal class DRealProcess(private val executable: String, private val cancelle
         }
     }
 
-    private fun invoke(query: DRealQuery, precision: Double, timeout: Duration): KDRealResult {
+    private fun invoke(query: DRealQuery, precision: Double, remaining: () -> Duration): KDRealResult {
         val directory = Files.createTempDirectory("ksmt-dreal-").toFile()
         try {
             val input = directory.resolve("query.smt2").apply { writeText(query.smt) }
@@ -90,11 +96,12 @@ internal class DRealProcess(private val executable: String, private val cancelle
             val process = synchronized(this) {
                 check(active == null) { "Concurrent dReal checks are not supported" }
                 if (cancelled()) return Unknown("dReal interrupted")
+                if (remaining() <= Duration.ZERO) return Unknown("dReal timeout")
                 command.start().also { active = it }
             }
             try {
                 process.outputStream.close()
-                if (!process.waitFor(timeout.inWholeNanoseconds, TimeUnit.NANOSECONDS)) {
+                if (!process.waitFor(remaining().inWholeNanoseconds, TimeUnit.NANOSECONDS)) {
                     return Unknown("dReal timeout")
                 }
                 if (process.exitValue() != 0 || errors.length() != 0L ||

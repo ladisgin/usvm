@@ -235,13 +235,13 @@ def make_parser():
                          help="use finite choices, interval bounds or Taylor series bounds")
     analyze.add_argument("--taylor-terms", type=int,
                          help="nonzero terms in each sine/cosine series, from 1 to 12 (default: 5)")
-    analyze.add_argument("--trig-check", choices=("cvc5", "dreal", "mathsat"),
+    analyze.add_argument("--trig-check", choices=("cvc5", "dreal", "mathsat", "z3"),
                          help="require an external solver to certify forward-trigonometric intervals")
     analyze.add_argument("--interval-max-boxes", type=positive_int,
                          help="maximum number of boxes assessed over continuous inputs")
     analyze.add_argument("--interval-trace", type=positive_int, metavar="N",
                          help="report the first N interval assessments and point probes in execution order")
-    analyze.add_argument("--ideal-solver", choices=("dreal", "mathsat"),
+    analyze.add_argument("--ideal-solver", choices=("cvc5", "dreal", "mathsat", "z3"),
                          help="seek and recheck a violation of an ideal-csg box with one real input through KSMT")
     analyze.add_argument("--dreal-precision", type=float, metavar="DELTA",
                          help="positive precision for --ideal-solver dreal (default: 1e-6)")

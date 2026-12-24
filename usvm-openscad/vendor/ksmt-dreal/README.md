@@ -1,9 +1,9 @@
 # KSMT dReal module
 
-The Kotlin files here match `ksmt-dreal/src/main/kotlin` at local KSMT
-commit `77b1e63ca38a38334453ab106db366f407179b2e`, based on
-[UnitTestBot/ksmt 0.5.26](https://github.com/UnitTestBot/ksmt/tree/0.5.26).
-They compile against the same `ksmt-core` version used by USVM.
+The Kotlin files here match `ksmt-dreal/src/main/kotlin` from
+[ladisgin/ksmt](https://github.com/ladisgin/ksmt) at commit `de28ecf`
+on `feature/dreal-intervals`, based on KSMT 0.6.7.
+They compile against USVM's KSMT 0.5.26.
 The module is distributed under Apache 2.0. See [LICENSE](../../../LICENSE)
 and [NOTICE](../../../NOTICE.txt). The dReal executable is a separate dependency.
 

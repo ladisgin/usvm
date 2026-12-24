@@ -2,6 +2,8 @@ package io.ksmt.solver.dreal
 
 import io.ksmt.KContext
 import io.ksmt.decl.KDecl
+import io.ksmt.expr.KApp
+import io.ksmt.expr.KConst
 import io.ksmt.expr.KExpr
 import io.ksmt.solver.KModel
 import io.ksmt.solver.KSolver
@@ -13,8 +15,11 @@ import io.ksmt.solver.KSolverUnsupportedParameterException
 import io.ksmt.solver.KTheory
 import io.ksmt.sort.KBoolSort
 import io.ksmt.sort.KRealSort
+import io.ksmt.utils.cast
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.nanoseconds
+
+private const val DEFAULT_PRECISION = 0.001
 
 data class KDRealInterval(val lower: Double, val upper: Double) {
     init {
@@ -27,7 +32,7 @@ sealed class KDRealResult {
     object UnverifiedUnsat : KDRealResult()
     data class Unknown(val reason: String) : KDRealResult()
 
-    /** A candidate box for the weakened formula. Individual points still require validation. */
+    /** Raw dReal box. Rounding can invalidate even the weakened formula. Validate candidates independently. */
     data class DeltaSat(
         val precision: Double,
         val intervals: Map<KDecl<KRealSort>, KDRealInterval>
@@ -35,7 +40,7 @@ sealed class KDRealResult {
 }
 
 class KDRealConfiguration internal constructor() : KSolverConfiguration {
-    var precision: Double = 0.001
+    var precision: Double = DEFAULT_PRECISION
         set(value) {
             require(value.isFinite() && value > 0) { "Expected a finite positive dReal precision" }
             field = value
@@ -117,23 +122,29 @@ class KDRealSolver(
         timeout: Duration = Duration.INFINITE,
         assumptions: List<KExpr<KBoolSort>> = emptyList()
     ): KDRealResult {
-        resetResult()
-        ctx.ensureContextMatch(assumptions)
         cancelled = false
         val started = System.nanoTime()
         fun remaining() = timeout - (System.nanoTime() - started).nanoseconds
+        resetResult()
+        ctx.ensureContextMatch(assumptions)
+        if (cancelled) return KDRealResult.Unknown("dReal interrupted").also { last = it }
+        if (remaining() <= Duration.ZERO) return KDRealResult.Unknown("dReal timeout").also { last = it }
         val terms = assertions + assumptions
         val result = try {
             val query = buildDRealQuery(ctx, terms)
             val raw = if (cancelled) KDRealResult.Unknown("dReal interrupted")
-                else process.solve(query, precision, remaining())
+                else process.solve(query, precision, ::remaining)
             if (raw == KDRealResult.UnverifiedUnsat && unsatVerifier != null) {
-                verifyUnsat(terms, unsatVerifier, ::remaining)
+                verifyUnsat(query, terms, unsatVerifier, ::remaining)
             } else raw
         } catch (e: KSolverUnsupportedFeatureException) {
             KDRealResult.Unknown(e.message ?: "Unsupported dReal query")
         }
-        val answer = if (cancelled) KDRealResult.Unknown("dReal interrupted") else result
+        val answer = when {
+            cancelled -> KDRealResult.Unknown("dReal interrupted")
+            remaining() <= Duration.ZERO -> KDRealResult.Unknown("dReal timeout")
+            else -> result
+        }
         last = answer
         return answer
     }
@@ -141,6 +152,7 @@ class KDRealSolver(
     // dReal may fold intermediate constants in binary64 even if every
     // literal was representable. Recheck the original KSMT terms.
     private fun verifyUnsat(
+        query: DRealQuery,
         terms: List<KExpr<KBoolSort>>,
         factory: (KContext) -> KSolver<*>,
         remaining: () -> Duration
@@ -148,16 +160,8 @@ class KDRealSolver(
         if (cancelled || remaining().inWholeMilliseconds < 1L) return KDRealResult.UnverifiedUnsat
         return try {
             factory(ctx).use { solver ->
-                try {
-                    solver.assert(terms)
-                    synchronized(this) { verifying = solver }
-                    val budget = remaining()
-                    if (!cancelled && budget.inWholeMilliseconds >= 1L && solver.check(budget) == KSolverStatus.UNSAT) {
-                        KDRealResult.Unsat
-                    } else KDRealResult.UnverifiedUnsat
-                } finally {
-                    synchronized(this) { verifying = null }
-                }
+                solver.assert(verifierAssertions(query, terms))
+                checkVerifier(solver, remaining)
             }
         } catch (_: KSolverException) {
             KDRealResult.UnverifiedUnsat
@@ -165,6 +169,38 @@ class KDRealSolver(
             KDRealResult.UnverifiedUnsat
         } catch (_: RuntimeException) {
             KDRealResult.UnverifiedUnsat
+        }
+    }
+
+    // JNI backends can identify symbols by spelling. Give each distinct KSMT
+    // declaration its own name, including variables used only in assumptions.
+    // The encoder already bounded the depth and size and checked the operators.
+    // Rebuild via their declarations to avoid re-simplifying the input formula.
+    private fun verifierAssertions(
+        query: DRealQuery,
+        terms: List<KExpr<KBoolSort>>
+    ): List<KExpr<KBoolSort>> {
+        val variables = mutableMapOf<KDecl<*>, KExpr<KRealSort>>()
+        query.variables.forEach { (name, decl) ->
+            variables[decl] = ctx.mkFreshConst(name, ctx.realSort)
+        }
+        fun rename(expr: KExpr<*>): KExpr<*> = when (expr) {
+            is KConst<*> -> variables.getValue(expr.decl)
+            is KApp<*, *> -> if (expr.args.isEmpty()) expr else expr.decl.apply(expr.args.map(::rename))
+            else -> error("Unencoded dReal term")
+        }
+        return terms.map { rename(it).cast() }
+    }
+
+    private fun checkVerifier(solver: KSolver<*>, remaining: () -> Duration): KDRealResult {
+        synchronized(this) { verifying = solver }
+        try {
+            val budget = remaining()
+            return if (!cancelled && budget.inWholeMilliseconds >= 1L && solver.check(budget) == KSolverStatus.UNSAT) {
+                KDRealResult.Unsat
+            } else KDRealResult.UnverifiedUnsat
+        } finally {
+            synchronized(this) { verifying = null }
         }
     }
 

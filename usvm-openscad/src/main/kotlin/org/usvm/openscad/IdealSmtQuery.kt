@@ -28,8 +28,10 @@ private fun BoundsNode.smtArguments(vararg names: String): Map<String, Any?>? {
     }
 }
 
+internal typealias IdealWave = (sine: Boolean, degrees: KExpr<KRealSort>) -> KExpr<KRealSort>?
+
 private fun KContext.trigTerm(
-    origin: IdealTrigOrigin, input: RealInput, variable: KExpr<KRealSort>, trig: KMathSatTrig,
+    origin: IdealTrigOrigin, input: RealInput, variable: KExpr<KRealSort>, trig: IdealWave,
 ): KExpr<KRealSort>? {
     fun step(x: KExpr<KRealSort>, op: String, value: Double): KExpr<KRealSort> {
         val k = idealSmtNumber(value)
@@ -46,7 +48,7 @@ private fun KContext.trigTerm(
         is IdealTrigOrigin.Wave -> {
             if (origin.angle.input != input) return null
             val degrees = origin.angle.fold(variable, ::step)
-            if (origin.sine) trig.sinDegrees(degrees) else trig.cosDegrees(degrees)
+            trig(origin.sine, degrees)
         }
         is IdealTrigOrigin.Transform ->
             step(trigTerm(origin.source, input, variable, trig) ?: return null, origin.op, origin.k)
@@ -58,6 +60,13 @@ private fun KContext.trigTerm(
     }
 }
 
+internal fun idealSmtViolation(
+    ctx: KContext, variable: KExpr<KRealSort>, name: String, domain: RealInterval,
+    roots: List<BoundsNode>, contract: IdealSpatialContract, trig: KMathSatTrig,
+): KExpr<KBoolSort>? = idealSmtViolation(ctx, variable, name, domain, roots, contract) { sine, degrees ->
+    if (sine) trig.sinDegrees(degrees) else trig.cosDegrees(degrees)
+}
+
 /**
  * Look for a violating placement of one axis-aligned box over the reals.
  * The caller bounds the input. Real multiplication and affine operations
@@ -66,7 +75,7 @@ private fun KContext.trigTerm(
  */
 internal fun idealSmtViolation(
     ctx: KContext, variable: KExpr<KRealSort>, name: String, domain: RealInterval,
-    roots: List<BoundsNode>, contract: IdealSpatialContract, trig: KMathSatTrig? = null,
+    roots: List<BoundsNode>, contract: IdealSpatialContract, wavesOnly: Boolean = false, trig: IdealWave? = null,
 ): KExpr<KBoolSort>? = with(ctx) {
     val dim = contract.dimension
     val probe = contract.probe?.box?.axes ?: return null
@@ -77,6 +86,8 @@ internal fun idealSmtViolation(
     fun scalar(value: Any?): KExpr<KRealSort>? {
         if (value is Number) return value.toDouble().takeIf { it.isFinite() }?.let { idealSmtNumber(it) }
         if (value !is AffineValue) return null
+        // A parameter in radians cannot also stand for a length or offset in degrees.
+        if (wavesOnly && value.origin !is IdealTrigOrigin) return null
         // Intervals without provenance (including nonlinear approximations)
         // cannot be turned back into a function by using their midpoint.
         val expression = when {
