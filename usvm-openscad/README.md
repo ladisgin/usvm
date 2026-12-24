@@ -1006,6 +1006,51 @@ A cut at `t` places `t` on the left and begins the right interval at the
 next greater binary64 value. The external solver checks and `ideal-csg-z`
 currently require a single real parameter.
 
+### Checking unresolved geometry during interval coverage
+
+By default `--ideal-solver` runs after the interval traversal. Add
+`--ideal-solver-early` with cvc5, Z3 or dReal to check an unresolved box
+as soon as a single execution path supplies its CSG tree. For example,
+put `module part(x) { if (x < 1.5) square(1); else square([3-x,1]); }`
+in `part.scad` and run
+
+```sh
+usvm-openscad analyze part.scad --module part --inputs '{"x":{"real":[1,2]}}' \
+  --geometry-engine ideal-csg --trig-mode interval --interval-max-boxes 1 \
+  --geometry '{"kind":"disjoint_box","min":[1.25,0.25],"max":[2.25,0.75]}' \
+  --ideal-solver z3 --ideal-solver-early --ideal-solver-timing
+```
+
+On a direct comparison between the input and a constant the machine can
+re-execute guarded spans before the next coverage box. The upper bound
+of the left span for `x < 1.5` is the binary64 predecessor of 1.5. Each
+span must independently return a single tree. Other unresolved expressions
+can still require normal subdivision. Only an undetermined probe needs
+a solver call. If encoding fails the interval walk continues.
+
+Auxiliary executions to isolate paths or recover trigonometric expressions
+count in `solverBoxChecks`, separately from the coverage limit. They share
+the total step and node limits with ordinary coverage and point replays.
+The early search allows up to 32 auxiliary executions and 16 region
+attempts. A shared five-second window starts at the first attempt.
+The machine checks the remaining time before starting a recording, a
+query or a replay. An execution already in progress can finish later
+within the CLI timeout and step limit. The first confirmed witness ends
+solver search. Coverage continues while
+the remaining budget permits. With a tight step limit a replay can leave
+more boxes unresolved. Always check `idealCoverage` separately from
+`idealSolver.witness`. Neither a local UNSAT nor a point confirms a whole box.
+
+In early mode `analysis.idealSolver.timing` is `early`, and each entry of
+`regions` includes the guarded `domain` and the one-based coverage
+`boxIndex`. A search without a confirmed violation reports `unknown`.
+Use `--ideal-solver-timing` with either schedule to measure elapsed JVM
+time from the start of interval analysis to the first KSMT check
+(`firstQueryMillis`, `boxesAtFirstQuery`) and a confirmed ideal replay
+(`witnessMillis`, `boxesAtWitness`, `stepsAtWitness`). Unreached events
+have no timing fields. Native OpenSCAD confirmation is a separate operation.
+The optional machine IR flags are `idealSolverEarly` and `idealSolverTiming`.
+
 ### Querying a continuous box through KSMT and dReal
 
 Add `--ideal-solver dreal` to seek a violation of a box property.
@@ -1033,7 +1078,7 @@ Expansion stops at 512 regions, 8192 face copies in conjunction products
 or 2048 face comparisons. Exceeding a limit returns `unsupported` for
 that tree. No partial formula is submitted.
 
-For dReal, cvc5 and Z3 the first choice is a single tree for the whole
+In the default schedule the first choice is a single tree for the whole
 input interval. If execution requires subdivision, USVM reuses the spans
 where coverage found one execution path. Each such tree is rebuilt and
 queried with the exact bounds of its own span. The first confirmed witness

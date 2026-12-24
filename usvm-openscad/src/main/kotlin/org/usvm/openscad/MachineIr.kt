@@ -163,6 +163,13 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
             "Expected a continuous ideal CSG box and cvc5, Z3, MathSAT or dReal with a positive precision"
         }
     }
+    for (flag in listOf("idealSolverEarly", "idealSolverTiming")) {
+        val enabled = program[flag] ?: continue
+        require(enabled.isJsonPrimitive && enabled.asJsonPrimitive.isBoolean && enabled.asBoolean &&
+            program.getAsJsonObject("idealSolver")?.get("solver")?.asString in setOf("cvc5", "dreal", "z3")) {
+            "$flag requires true and an idealSolver using cvc5, dreal or z3"
+        }
+    }
     program["idealResolution"]?.let {
         require(program.has("idealCsgContract") && program.has("continuousInputs") &&
             it.isJsonPrimitive && it.asJsonPrimitive.isNumber && it.asDouble.isFinite() && it.asDouble > 0.0) {

@@ -211,7 +211,7 @@ private fun KContext.singleBox(box: SmtBox, probe: List<RealInterval>, kind: Str
 internal fun idealSmtViolation(
     ctx: KContext, variable: RealTerm, name: String, domain: RealInterval,
     roots: List<BoundsNode>, contract: IdealSpatialContract, wavesOnly: Boolean = false,
-    allowConstant: Boolean = false, trig: IdealWave? = null,
+    allowConstant: Boolean = false, onMissingExpression: () -> Unit = {}, trig: IdealWave? = null,
 ): Predicate? = with(ctx) {
     val dim = contract.dimension
     val probe = contract.probe?.box?.axes ?: return null
@@ -220,7 +220,7 @@ internal fun idealSmtViolation(
     val input = RealInput(name, domain)
     var dependsOnInput = false
 
-    fun scalar(value: Any?): SmtCoordinate? {
+    fun encodeScalar(value: Any?): SmtCoordinate? {
         if (value is Number) return value.toDouble().takeIf { it.isFinite() }?.let {
             SmtCoordinate(idealSmtNumber(it), SmtRange(BigDecimal(it)))
         }
@@ -249,6 +249,12 @@ internal fun idealSmtViolation(
         }
         dependsOnInput = true
         return expression
+    }
+
+    // Only a lost scalar expression can benefit from another execution
+    // with tracking. Structural and expansion failures need no such pass.
+    fun scalar(value: Any?): SmtCoordinate? = encodeScalar(value).also {
+        if (it == null && (value is RealInterval || value is AffineValue)) onMissingExpression()
     }
 
     var nodes = 4096
@@ -282,7 +288,7 @@ internal fun idealSmtViolation(
         val faces = mutableListOf<SmtFace>()
         for (i in sizes.indices) {
             val size = sizes[i]
-            val minimum = (size as? Number)?.toDouble() ?: (size as? AffineValue)?.bounds?.lower ?: return null
+            val minimum = (size as? Number)?.toDouble() ?: intervalBoundsOrNull(size)?.lower ?: return null
             if (minimum <= 0.0) return null
             val length = scalar(size) ?: return null
             val extent = if (centered) length.term * mkRealNum(1, 2) else length.term

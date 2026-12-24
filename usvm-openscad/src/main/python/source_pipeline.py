@@ -245,6 +245,10 @@ def make_parser():
                          help="report the first N interval assessments and point probes in execution order")
     analyze.add_argument("--ideal-solver", choices=("cvc5", "dreal", "mathsat", "z3"),
                          help="seek and recheck a violation of an ideal-csg box with one real input through KSMT")
+    analyze.add_argument("--ideal-solver-early", action="store_true",
+                         help="check unresolved ideal-csg box probes during interval traversal with cvc5, dReal or Z3")
+    analyze.add_argument("--ideal-solver-timing", action="store_true",
+                         help="measure solver timing for ideal-csg box queries with cvc5, dReal or Z3")
     analyze.add_argument("--dreal-precision", type=float, metavar="DELTA",
                          help="positive precision for --ideal-solver dreal (default: 1e-6)")
     analyze.add_argument("--ideal-resolution", type=float, metavar="WIDTH",
@@ -584,6 +588,11 @@ def execute(args, *, series=None, specs=None):
     if args.dreal_precision is not None and (args.ideal_solver != "dreal"
             or not math.isfinite(args.dreal_precision) or args.dreal_precision <= 0):
         raise InputError("--dreal-precision requires --ideal-solver dreal and a positive finite value")
+    if args.ideal_solver not in ("cvc5", "dreal", "z3"):
+        for enabled, flag in ((args.ideal_solver_early, "--ideal-solver-early"),
+                              (args.ideal_solver_timing, "--ideal-solver-timing")):
+            if enabled:
+                raise InputError(f"{flag} requires --ideal-solver cvc5, dreal or z3")
     if args.ideal_solver and not (ideal_csg and len(continuous) == 1 and args.geometry is not None):
         raise InputError("--ideal-solver requires ideal-csg with one real input and a box probe")
     if args.ideal_resolution is not None:
@@ -679,6 +688,10 @@ def execute(args, *, series=None, specs=None):
         program["hybridGeometry"] = True
     if args.ideal_solver:
         program["idealSolver"] = dict(solver=args.ideal_solver)
+        if args.ideal_solver_early:
+            program["idealSolverEarly"] = True
+        if args.ideal_solver_timing:
+            program["idealSolverTiming"] = True
         if args.ideal_solver == "dreal":
             program["idealSolver"]["precision"] = args.dreal_precision or 1e-6
     if args.ideal_resolution is not None:

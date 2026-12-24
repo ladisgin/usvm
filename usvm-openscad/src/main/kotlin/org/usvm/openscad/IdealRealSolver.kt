@@ -86,7 +86,7 @@ private fun KContext.radianCandidate(
 
 internal fun checkIdealRealSolver(
     solverName: String, tree: IdealSolverTree?, name: String, domain: RealInterval, exhausted: Boolean,
-    pathBudget: IdealSolverBudget?, evaluate: (Double) -> JsonObject?,
+    pathBudget: IdealSolverBudget?, timing: IdealSolverTiming?, evaluate: (Double) -> JsonObject?,
 ): JsonObject {
     val report = JsonObject().apply {
         addProperty("solver", solverName)
@@ -110,7 +110,7 @@ internal fun checkIdealRealSolver(
         openRealSolver(ctx, solverName, executable).use solving@{ solver ->
             val x = ctx.mkConst("parameter", ctx.realSort)
             val violation = idealSmtViolation(ctx, x, name, domain, tree.roots, tree.contract,
-                allowConstant = pathBudget != null) { sine, degrees ->
+                allowConstant = pathBudget != null, onMissingExpression = tree::markMissingExpression) { sine, degrees ->
                 if (sine) solver.trig.sinDegrees(degrees) else solver.trig.cosDegrees(degrees)
             } ?: return answer("unsupported", "Unsupported placement, size or CSG operation")
             solver.assert(ctx.mkArithLe(ctx.idealSmtNumber(domain.lower), x))
@@ -118,6 +118,7 @@ internal fun checkIdealRealSolver(
             solver.assert(violation)
             if (!remaining().isPositive()) return answer("unknown", "Solver budget exhausted")
             count()
+            timing?.beforeCheck()
             val full = solver.check(minOf(remaining(), 2.seconds))
             val raw = solver.rawStatus
             val status = full.name.lowercase()
@@ -164,5 +165,7 @@ internal fun checkIdealRealSolver(
             return answer(status, "No input obtained for replay")
         }
     }
+    if (pathBudget != null && !pathBudget.remaining().isPositive())
+        return answer("unknown", "Solver budget exhausted before point replay")
     return confirmIdealPoint(report, report["domainStatus"].asString, name, candidate, evaluate)
 }

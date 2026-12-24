@@ -9,11 +9,18 @@ import io.ksmt.solver.z3.KZ3Solver
 import org.usvm.approximation.RealInterval
 import kotlin.time.Duration.Companion.seconds
 
-internal data class IdealSolverTree(val roots: List<BoundsNode>, val contract: IdealSpatialContract)
+internal class IdealSolverTree(val roots: List<BoundsNode>, val contract: IdealSpatialContract) {
+    var missingExpression = false
+        private set
+
+    fun markMissingExpression() {
+        missingExpression = true
+    }
+}
 
 internal fun checkIdealSolver(
     tree: IdealSolverTree?, name: String, domain: RealInterval, precision: Double,
-    pathBudget: IdealSolverBudget?, exhausted: Boolean, evaluate: (Double) -> JsonObject?,
+    pathBudget: IdealSolverBudget?, exhausted: Boolean, timing: IdealSolverTiming?, evaluate: (Double) -> JsonObject?,
 ): JsonObject {
     val result = JsonObject().apply {
         addProperty("solver", "dreal")
@@ -32,7 +39,7 @@ internal fun checkIdealSolver(
     val interval = KContext(simplificationMode = KContext.SimplificationMode.NO_SIMPLIFY).use { ctx ->
         val variable = ctx.mkConst("parameter", ctx.realSort)
         val violation = idealSmtViolation(ctx, variable, name, domain, tree.roots, tree.contract,
-            allowConstant = pathBudget != null)
+            allowConstant = pathBudget != null, onMissingExpression = tree::markMissingExpression)
             ?: return answer("unsupported", "Unsupported placement, size or CSG operation")
         KDRealSolver(ctx, executable, ::KZ3Solver).use { solver ->
             solver.configure { this.precision = precision }
@@ -42,6 +49,7 @@ internal fun checkIdealSolver(
             val remaining = pathBudget?.remaining() ?: 5.seconds
             if (!remaining.isPositive()) return answer("unknown", "Solver budget exhausted")
             result.addProperty("checks", 1)
+            timing?.beforeCheck()
             when (val response = solver.checkInterval(remaining)) {
                 KDRealResult.Unsat -> return answer("unsat", "Real violation excluded by dReal and Z3")
                 KDRealResult.UnverifiedUnsat -> return answer("unknown", "Unverified dReal unsat")
@@ -57,6 +65,8 @@ internal fun checkIdealSolver(
     val point = if (lo == hi) {
         if (domain.lower == domain.upper) domain.lower else lo
     } else (lo * 0.5 + hi * 0.5).coerceIn(lo, hi)
+    if (pathBudget != null && !pathBudget.remaining().isPositive())
+        return answer("unknown", "Solver budget exhausted before point replay")
     return confirmIdealPoint(result, "delta-sat", name, point, evaluate)
 }
 

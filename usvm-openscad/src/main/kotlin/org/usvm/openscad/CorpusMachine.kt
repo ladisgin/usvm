@@ -112,7 +112,7 @@ object CorpusMachine {
             val executor = Executor(program, values, if (intervalEvaluation) backend else null, steps, geometry,
                 numericPath = if (intervalEvaluation) session?.let { NumericPath(it) } else null)
             val report = executor.run()
-            IntervalRun(report, executor.candidateBounds)
+            IntervalRun(report, executor.candidateBounds, executor.solverGuardCut)
         }.apply {
             if (session != null) add("pathSolver", session.report())
         }
@@ -394,6 +394,8 @@ private class Executor(
         ModuleCache() else null
     private var idealObservation: JsonObject? = null
     private var idealPathSplit: IntervalSplitHint? = null
+    var solverGuardCut: IntervalSplitHint? = null
+        private set
     private var candidate: Outcome? = null
     private var needsGeometryReplay = false
     private var sawOuterBoundsMiss = false
@@ -816,6 +818,10 @@ private class Executor(
             // execute from scratch and prove their own ideal CSG observation.
             if (idealPathSplit == null && (idealContract != null || spatialContract != null))
                 idealPathSplit = split.endpointHint(includeInterior = overrides.size > 1)
+            // A solver-only re-execution can isolate the branches sooner. Do not
+            // change the coverage cut or assume the resulting children have one path.
+            if (solverGuardCut == null && program.has("idealSolverEarly"))
+                solverGuardCut = split.endpointHint(includeInterior = true)
             // Finite diagram leaves can disagree about which comparison to evaluate.
             // Retry from the same evaluated operands under each exhaustive real-order assumption.
             val resume: Action = { applyOperation(it, name, args, terminal, typeTest) }
