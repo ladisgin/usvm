@@ -82,7 +82,9 @@ private class VolumeProof(
         if (--remaining < 0) throw DiagramBudgetExceeded("Ideal volume traversal budget exceeded")
     }
 
-    private fun compile(n: BoundsNode, allowOpaqueDxf: Boolean = true, movingParent: Boolean = false): Solid {
+    private fun compile(
+        n: BoundsNode, allowOpaqueDxf: Boolean = true, movingParent: Boolean = false, additive: Boolean = probing,
+    ): Solid {
         charge()
         val op = n.operator
         if (op == "background") return Solid(op, 0, null)
@@ -101,8 +103,12 @@ private class VolumeProof(
         // An unverified drawing might contribute no contour. Do not
         // assume it can stand in for a required operand, even through
         // a transform, an extrusion or a nested group.
+        // Only a pure union of placed parts may discard distant computed
+        // meshes by their bounds. Boolean operands must be verified up front.
+        val additiveChildren = additive && op in setOf("union", "color", "translate", "scale", "rotate", "mirror", "multmatrix")
         val children = n.children.mapIndexed { i, child ->
-            compile(child, allowOpaqueDxf && op != "intersection" && !(op == "difference" && i == 0), moving)
+            compile(child, allowOpaqueDxf && op != "intersection" && !(op == "difference" && i == 0),
+                moving, additiveChildren)
         }
         val parts = children.filter { it.dim != 0 }
         val dim = parts.firstOrNull()?.dim ?: 0
@@ -136,8 +142,8 @@ private class VolumeProof(
                     varyingGeometry = varyingBefore
                     return Solid(op, file.dimension ?: throw ActiveMissingImport(file), null, missing = file)
                 }
-                if (file is String && file.endsWith(".stl")) {
-                    val mesh = meshes.read(n)
+                if (file is ComputedStl || file is String && file.endsWith(".stl")) {
+                    val mesh = meshes.read(n, additive)
                     return Solid(op, 3, mesh.bounds, stl = mesh)
                 }
                 if (allowOpaqueDxf && drawings.accepts(n)) return Solid(op, 2, null)

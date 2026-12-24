@@ -103,6 +103,33 @@ class IdealStlTest {
     }
 
     @Test
+    fun computedShellIsVerifiedBeforeUseAndOnStrongerCacheHits() {
+        val selected = node.copy(values = listOf(ComputedStl("model.stl")))
+        val inputs = assets() + ("other.stl" to data())
+        var visits = 0
+        val imports = IdealStlImports(inputs) { visits++ }
+        val mesh = imports.read(selected, additive = true)
+        assertTrue(!mesh.shellVerified)
+        val structural = visits
+        assertSame(mesh, imports.read(selected, additive = true))
+        assertEquals(structural, visits)
+        assertSame(mesh, imports.read(node, additive = true))
+        assertTrue(mesh.shellVerified && visits > structural)
+        val full = visits
+        assertSame(mesh, imports.read(selected))
+        assertEquals(full, visits)
+
+        val fresh = IdealStlImports(inputs) {}.read(selected, additive = true)
+        assertEquals(BoxRelation.INSIDE, fresh.classify(List(3) { RealInterval(.1, .2) }))
+        assertTrue(fresh.shellVerified)
+        assertEquals(1, fresh.columns)
+        assertTrue(cache().read(selected, additive = true).shellVerified)
+        assertFailsWith<UnsupportedOperationException> {
+            IdealStlImports(inputs + assets(data(tetra + "123"))) {}.read(selected, additive = true)
+        }
+    }
+
+    @Test
     fun seedsMustSurviveSubtraction() {
         val enclosing = BoundsNode("cube", listOf("size", "center"), listOf(4, true), emptyList())
         val difference = BoundsNode("difference", emptyList<String>(), emptyList<Any>(), listOf(node, enclosing))

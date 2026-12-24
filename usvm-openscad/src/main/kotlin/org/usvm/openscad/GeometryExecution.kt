@@ -190,18 +190,25 @@ internal class GeometryExecution(
         val values = if (facts == null) arguments else arguments.map(::boundedArgument)
         if (labels.size != values.size) unsupportedGeometry("CSG argument label count differs from value count")
         if (name == "background" && values.isNotEmpty()) unsupportedGeometry("Unexpected background argument")
-        for (label in labels) {
+        for ((i, label) in labels.withIndex()) {
             if (label != null && (label !is String || !identifier.matches(label))) {
                 unsupportedGeometry("Invalid CSG argument name")
             }
+            val value = values[i]
+            if (value is ComputedStl && (name != "import" || label != "file" || !value.file.endsWith(".stl"))) {
+                unsupportedGeometry("Expected a computed STL import filename")
+            }
         }
+        // Retain the marker in Node.values for ideal geometry. Only file validation
+        // and the serialized import call consume its embedded asset key.
+        fun argument(index: Int): Any? = (values[index] as? ComputedStl)?.file ?: values[index]
         var missing: MissingImport? = null
         if (name == "import" || name == "surface") {
             val allowed = if (name == "surface") surfaceArguments else importArguments
             val fileIndex = labels.indexOf("file")
             if (name == "import") missing = values.getOrNull(fileIndex) as? MissingImport
             if (fileIndex < 0 || labels.distinct().size != labels.size || labels.any { it !in allowed } ||
-                (missing == null && (values[fileIndex] as? String) !in assets.keys) || shapes(operands[3]).isNotEmpty()) {
+                (missing == null && (argument(fileIndex) as? String) !in assets.keys) || shapes(operands[3]).isNotEmpty()) {
                 unsupportedGeometry("Expected an embedded asset and supported named geometry arguments")
             }
         }
@@ -225,7 +232,7 @@ internal class GeometryExecution(
         } else if (argsAreContinuous) null else if (name == "background") "%union()" else {
             val args = values.indices.joinToString(",") { index ->
                 val label = labels[index]
-                (if (label == null) "" else "$label=") + scadValue(values[index])
+                (if (label == null) "" else "$label=") + scadValue(argument(index))
             }
             "$name($args)"
         }

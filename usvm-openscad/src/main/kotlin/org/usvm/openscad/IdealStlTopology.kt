@@ -27,7 +27,9 @@ private fun singleFan(link: Map<StlPoint, StlPoint>): Boolean {
 // The binary decoder supplies finite vertices with signed zeros normalized.
 // Admit separate solids, but make no inference about nested shells or
 // winding rules when the bounding boxes of two components overlap.
-internal fun validStlShell(faces: List<List<StlPoint>>, charge: () -> Unit): Boolean {
+internal fun validStlShell(
+    faces: List<List<StlPoint>>, checkIntersections: Boolean = true, charge: () -> Unit,
+): Boolean {
     if (faces.size < 4) return false
     val links = linkedMapOf<StlPoint, MutableMap<StlPoint, StlPoint>>()
     for (face in faces) {
@@ -66,7 +68,7 @@ internal fun validStlShell(faces: List<List<StlPoint>>, charge: () -> Unit): Boo
         // particular, close binary32 vertices must not collapse to CSG6.
         val points = index.keys.map { listOf(BigDecimal(it.x), BigDecimal(it.y), BigDecimal(it.z)) }
         val triangles = index.keys.flatMap { outgoing[it].orEmpty() }.map { face -> face.map(index::getValue) }
-        if (!simpleOutwardTriangles(points, triangles, charge)) return false
+        if (!simpleOutwardTriangles(points, triangles, checkIntersections, charge)) return false
     }
     return true
 }

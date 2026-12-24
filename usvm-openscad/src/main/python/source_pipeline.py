@@ -243,6 +243,8 @@ def make_parser():
                          help="report the first N interval assessments and point probes in execution order")
     analyze.add_argument("--ideal-resolution", type=float, metavar="WIDTH",
                          help="retain unresolved ideal-csg boxes at this input width and continue with their neighbours")
+    analyze.add_argument("--stl-asset", action="append", type=Path, default=[], metavar="FILE",
+                         help="embed a file for computed import names in ideal-csg with 2021.01 CGAL (repeatable)")
     analyze.add_argument("--ideal-default-mirror", action="store_true",
                          help="model mirror() as reflection across X=0 in ideal-csg for 2021.01 and report its warning")
     analyze.add_argument("--batch-splits", action="store_true",
@@ -562,6 +564,8 @@ def execute(args, *, series=None, specs=None):
     ideal_z = args.geometry_engine == "ideal-csg-z"
     ideal_csg = args.geometry_engine == "ideal-csg"
     finite_ideal = ideal_csg and not continuous
+    if args.stl_asset and not ideal_csg:
+        raise InputError("--stl-asset requires --geometry-engine ideal-csg")
     if args.ideal_default_mirror:
         if not ideal_csg or scad_profile.standard() != "2021.01" or scad_profile.backend() != "CGAL":
             raise InputError("--ideal-default-mirror requires ideal-csg and OpenSCAD 2021.01 with CGAL")
@@ -641,7 +645,7 @@ def execute(args, *, series=None, specs=None):
                        inspect_complexity=args.csg_complexity, suggest_probes=args.suggest_probes,
                        track_probes=args.track_probes, track_signed_slots=args.track_signed_slots,
                        radial_probes=args.radial_probes,
-                       ideal_z=ideal_z, ideal_csg=ideal_csg, **target)
+                       ideal_z=ideal_z, ideal_csg=ideal_csg, stl_assets=tuple(args.stl_asset), **target)
     for field in ("radialScale", "radialWallThickness", "radialPosition", "radialAuto"):
         if field in report:
             program[field] = report[field]

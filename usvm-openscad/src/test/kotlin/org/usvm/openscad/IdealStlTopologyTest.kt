@@ -70,6 +70,17 @@ class IdealStlTopologyTest {
     }
 
     @Test
+    fun deferredSelfIntersectionCannotSupplyMaterial() {
+        val crossed = bipyramid(StlPoint(2.0, 0.0, -1.0))
+        val mesh = IdealStl(crossed, {}, deferSweep = true)
+        assertFalse(mesh.shellVerified)
+        assertFailsWith<UnsupportedOperationException> { mesh.seeds().firstOrNull() }
+        assertFailsWith<UnsupportedOperationException> { mesh.classify(mesh.bounds) }
+        assertFalse(mesh.shellVerified)
+        assertTrue(mesh.columns == 0)
+    }
+
+    @Test
     fun throughHoleIsAConnectedOrientedShell() {
         val rings = listOf(square(2.0, 0.0), square(2.0, 1.0), square(1.0, 1.0), square(1.0, 0.0))
         val shell = buildList {

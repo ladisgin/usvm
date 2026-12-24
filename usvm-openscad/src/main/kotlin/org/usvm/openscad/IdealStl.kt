@@ -12,18 +12,41 @@ internal data class StlPoint(val x: Double, val y: Double, val z: Double)
 // Preserve the exact binary32 input coordinates and the outward-rounded
 // binary64 bounds of the inverse image. None of these tests uses the file's
 // stored normals, a distance tolerance or coordinates printed through CSG.
-private class Column(box: VolumeAxes) {
-    private val lo = box.map { BigDecimal(it.lower) }
-    private val hi = box.map { BigDecimal(it.upper) }
+private class Column(box: VolumeAxes, private val axis: Int) {
+    // Cyclic permutations keep the winding sign. A fresh column uses
+    // the same local axes for the broad phase, the planes and both rays.
+    private val u = (axis + 1) % 3
+    private val v = (axis + 2) % 3
+    private val local = listOf(box[u], box[v], box[axis])
+    private val lo = local.map { BigDecimal(it.lower) }
+    private val hi = local.map { BigDecimal(it.upper) }
     private var above = 0
     private var below = 0
 
+    private fun StlPoint.coordinate(i: Int) = when (i) {
+        0 -> x
+        1 -> y
+        else -> z
+    }
+
+    fun classify(faces: List<List<StlPoint>>, charge: () -> Unit): BoxRelation {
+        val (x, y) = local
+        for ((i, face) in faces.withIndex()) {
+            if (i % 16 == 0) charge()
+            if (face.all { it.coordinate(u) < x.lower } || face.all { it.coordinate(u) > x.upper } ||
+                face.all { it.coordinate(v) < y.lower } || face.all { it.coordinate(v) > y.upper }) continue
+            charge()
+            if (!accept(face)) return BoxRelation.UNKNOWN
+        }
+        return relation()
+    }
+
     // A triangle must miss the entire closed box, either in projection or
     // by strict separation from its plane. Otherwise the proof stops.
-    fun accept(face: List<StlPoint>): Boolean {
-        val x = face.map { BigDecimal(it.x) }
-        val y = face.map { BigDecimal(it.y) }
-        val z = face.map { BigDecimal(it.z) }
+    private fun accept(face: List<StlPoint>): Boolean {
+        val x = face.map { BigDecimal(it.coordinate(u)) }
+        val y = face.map { BigDecimal(it.coordinate(v)) }
+        val z = face.map { BigDecimal(it.coordinate(axis)) }
         val nz = (x[1] - x[0]) * (y[2] - y[0]) - (y[1] - y[0]) * (x[2] - x[0])
         val direction = nz.signum()
         var crosses = direction != 0
@@ -64,7 +87,7 @@ private class Column(box: VolumeAxes) {
 
     // The box is connected and disjoint from the boundary. Both rays to
     // infinity must agree on its winding in the validated oriented shell.
-    fun relation() = when {
+    private fun relation() = when {
         above == 1 && below == 1 -> BoxRelation.INSIDE
         above == 0 && below == 0 -> BoxRelation.OUTSIDE
         else -> BoxRelation.UNKNOWN
@@ -72,8 +95,28 @@ private class Column(box: VolumeAxes) {
 }
 
 internal class IdealStl(
-    private val faces: List<List<StlPoint>>, private val charge: () -> Unit,
+    private val faces: List<List<StlPoint>>, private val charge: () -> Unit, deferSweep: Boolean = false,
 ) {
+    var computed = false
+    var shellVerified = false
+        private set
+
+    init {
+        // A structurally valid, closed mesh confines any material to its
+        // vertex bounds. Establish simplicity before using its interior.
+        if (deferSweep) validate(false) else verifyShell()
+    }
+
+    private fun validate(intersections: Boolean) {
+        if (!validStlShell(faces, intersections, charge)) rejectVolume("unverified STL shell")
+    }
+
+    fun verifyShell() {
+        if (shellVerified) return
+        validate(true)
+        shellVerified = true
+    }
+
     private val vertices = faces.flatten()
     private fun span(f: (StlPoint) -> Double) = RealInterval(vertices.minOf(f), vertices.maxOf(f))
     val bounds = listOf(span { it.x }, span { it.y }, span { it.z })
@@ -81,23 +124,19 @@ internal class IdealStl(
         private set
 
     fun classify(box: VolumeAxes): BoxRelation {
-        columns++
-        val column = Column(box)
-        val x = box[0]
-        val y = box[1]
-        for ((i, face) in faces.withIndex()) {
-            if (i % 16 == 0) charge()
-            if (face.all { it.x < x.lower } || face.all { it.x > x.upper } ||
-                face.all { it.y < y.lower } || face.all { it.y > y.upper }) continue
-            charge()
-            if (!column.accept(face)) return BoxRelation.UNKNOWN
+        verifyShell()
+        for (axis in 2 downTo 0) {
+            columns++
+            val relation = Column(box, axis).classify(faces, charge)
+            if (!computed || relation != BoxRelation.UNKNOWN) return relation
         }
-        return column.relation()
+        return BoxRelation.UNKNOWN
     }
 
     // Only a search order. In particular a centroid projection can land
     // in a bore, or a cut higher in the tree may remove this entire layer.
     fun seeds(): Sequence<VolumeAxes> = sequence {
+        verifyShell()
         val radius = bounds.minOf { it.upper - it.lower } / 256
         val mid = (bounds[2].lower + bounds[2].upper) / 2
         for (face in faces) {
@@ -114,13 +153,15 @@ internal class IdealStlImports(private val assets: Map<String, ByteArray>, priva
     private val meshes = mutableMapOf<String, IdealStl>()
     private var visits = 0
 
-    fun read(node: BoundsNode): IdealStl {
+    fun read(node: BoundsNode, additive: Boolean = false): IdealStl {
         val args = geometryArguments(node.labels, node.values, listOf("file"),
             setOf("convexity", "\$fn", "\$fa", "\$fs"))
-        val name = args["file"] as? String ?: rejectVolume("missing STL file")
+        val file = args["file"]
+        val name = (file as? ComputedStl)?.file ?: file as? String ?: rejectVolume("missing STL file")
+        val deferSweep = file is ComputedStl && additive && assets.size > 1
         val data = assets[name]?.takeIf { name.endsWith(".stl") && node.children.isEmpty() }
             ?: rejectVolume("expected an embedded STL in the 2021.01 profile")
-        return meshes.getOrPut(name) {
+        val mesh = meshes.getOrPut(name) {
             fun visit() {
                 charge()
                 visits++
@@ -143,9 +184,12 @@ internal class IdealStlImports(private val assets: Map<String, ByteArray>, priva
                 if (buffer.short.toInt() != 0) rejectVolume("unsupported STL attributes")
                 face
             }
-            if (!validStlShell(faces, ::visit)) rejectVolume("unverified STL shell")
-            IdealStl(faces, ::visit)
+            IdealStl(faces, ::visit, deferSweep)
         }
+        // A second occurrence can require a stronger proof than the first.
+        if (!deferSweep) mesh.verifyShell()
+        if (file is ComputedStl) mesh.computed = true
+        return mesh
     }
 
     fun report(result: JsonObject) {
@@ -156,6 +200,7 @@ internal class IdealStlImports(private val assets: Map<String, ByteArray>, priva
                 addProperty("file", file)
                 addProperty("triangles", (assets.getValue(file).size - 84) / 50)
                 addProperty("columns", mesh.columns)
+                if (mesh.computed) addProperty("shellVerified", mesh.shellVerified)
                 add("min", JsonArray().apply { mesh.bounds.forEach { add(it.lower) } })
                 add("max", JsonArray().apply { mesh.bounds.forEach { add(it.upper) } })
             })

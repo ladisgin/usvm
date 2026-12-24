@@ -712,6 +712,23 @@ Symbolic geometry includes 2D and 3D primitives, union, difference, intersection
 
 For `import(use_a ? "a.dxf" : "b.dxf")`, the compiler captures both available files and the machine selects one on each execution path. A missing file stops analysis only if that branch is selected. The compiler snapshots regular files within the model or library directories and embeds their content in the machine IR under a SHA-256 digest. The total distinct asset content is limited to 16 MiB. Each kernel invocation renders the staged assets with the active fragment settings. In OpenSCAD 2021.01 the optional SVG `center` argument centers the path bounds. The default is false. The 2021.01 importer ignores `id` for SVG and `center` for STL. The 2026 profiles support SVG element selection by `id` and centering STL meshes. The old `layername` spelling maps to `layer` in 2021.01 and RC1. The development profile evaluates and ignores this removed argument.
 
+For computed binary STL names such as `import(str("face_", i, ".stl"))`, use
+`--geometry-engine ideal-csg --standard 2021.01 --backend CGAL` and repeat
+`--stl-asset FILE` for each candidate (up to 256, within the shared 16 MiB
+limit). Specify files from the command's working directory and add library
+roots with `-I`. For each translation unit the compiler records the relative
+path to each file and the same spelling with a leading `./`. Evaluation
+uses exact matches in this table. Unlisted computed names remain in
+`deferredImports`, even if a file with that name exists on disk.
+
+The box classifier checks binary32 vertices and oriented triangles directly.
+In additive groups with multiple assets, it can exclude distant computed
+meshes by their vertex bounds after checking connectivity, orientation and
+nondegeneracy. Before using a mesh interior or a Boolean operand it also
+checks for self-intersections. For computed meshes `stlAssets` reports
+`shellVerified` for this full check and `columns` for attempted ray tests,
+including retries along another axis when separation is inconclusive.
+
 For other computed filenames and source constructs outside the supported language profile, `--geometry-engine native` renders the original file separately for each finite configuration. This engine stops at the first failed geometric property and reports the number of configurations measured. An OpenSCAD evaluation error, including a source assertion, makes a native geometry run inconclusive. The symbolic engine also checks reachable source assertions.
 
 The show-only modifier (`!`) selects the first marked instantiation in depth-first source order on each execution path. The geometry query applies to that subtree in its own coordinates. For example, `translate([10,0,0]) !cube(2);` selects a cube at the origin. All reachable source assertions still execute. A loop or a repeated module call can reach the same mark several times. If a path reaches two distinct marks, OpenSCAD issues a warning. Both engines retain the first mark, visiting a parent before its children.

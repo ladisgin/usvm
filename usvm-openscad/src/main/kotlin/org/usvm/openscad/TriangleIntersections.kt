@@ -138,11 +138,12 @@ internal fun simpleTriangles(raw: List<List<Number>>, faces: List<List<Int>>, bu
 // One closed, consistently oriented component. Input coordinates already
 // represent the binary vertices exactly, without CSG printing or rounding.
 internal fun simpleOutwardTriangles(
-    coordinates: List<List<BigDecimal>>, faces: List<List<Int>>, charge: () -> Unit,
+    coordinates: List<List<BigDecimal>>, faces: List<List<Int>>, checkIntersections: Boolean, charge: () -> Unit,
 ): Boolean {
     val triangles = nondegenerateTriangles(integerLattice(coordinates), faces) ?: return false
     // Six times the signed volume in lattice units.
     if (triangles.sumOf { it.normal.dot(it.points[0]) }.signum() <= 0) return false
+    if (!checkIntersections) return true
     var comparisons = 0L
     return simpleSweep(triangles, { if (comparisons++ % 16 == 0L) charge() }, charge)
 }

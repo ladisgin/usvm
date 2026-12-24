@@ -24,6 +24,21 @@ import org.usvm.ps.DfsPathSelector
 import java.math.BigInteger
 import java.util.IdentityHashMap
 
+/** Keep computed and literal imports distinct even when their embedded bytes coincide. */
+internal data class ComputedStl(val file: String)
+
+internal fun resolveComputedImport(value: Any?, source: JsonObject, files: JsonObject?): Any {
+    val file = value as? String
+    if (file.isNullOrBlank() || '\u0000' in file) unsupportedGeometry("Expected an import filename")
+    // Only a spelling registered for this translation unit may select an embedded STL.
+    // Never resolve paths on the host or treat a computed name as an asset key.
+    files?.get(file)?.let { return ComputedStl(it.asString) }
+    val asset = MissingImport("Computed import asset was not loaded: $file", source, file)
+    // Unsupported formats are errors even under % or outside !.
+    if (asset.dimension == null) unsupportedGeometry("Unsupported computed import format")
+    return asset
+}
+
 /** Execute the finite choices with decision diagrams. Optional continuous inputs place
  * interval enclosures in the leaves and adaptively subdivide the real input box. */
 object CorpusMachine {
@@ -824,19 +839,12 @@ private class Executor(
                 state.todo.addLast(eval(node[2], terminal, tailFrame))
             }
             "computed_import" -> {
-                // Evaluate the argument normally, but never use its value to
-                // resolve a file on the host or to index the embedded assets.
+                val files = node.getOrNull(3)?.asJsonObject
                 state.todo.addLast { s ->
                     val previous = s.source
                     s.source = node[2]
                     s.stack.addLast(lift(s, listOf(s.pop())) { args ->
-                        val file = args.single() as? String
-                        if (file.isNullOrBlank() || '\u0000' in file)
-                            unsupportedGeometry("Expected an import filename")
-                        val asset = MissingImport("Computed import asset was not loaded: $file", node[2].asJsonObject, file)
-                        // Unsupported formats are errors even under % or outside !.
-                        if (asset.dimension == null) unsupportedGeometry("Unsupported computed import format")
-                        asset
+                        resolveComputedImport(args.single(), node[2].asJsonObject, files)
                     })
                     s.source = previous
                 }

@@ -4,6 +4,26 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 
+private val stlAssetKey = Regex("""[0-9a-f]{64}\.stl""")
+
+internal fun validateComputedStlTable(table: JsonObject, assets: JsonObject) {
+    // Up to 256 explicitly registered files, each with a relative and a ./ spelling.
+    require(table.size() in 1..512) { "Expected 1 to 512 computed STL names" }
+    for ((file, target) in table.entrySet()) {
+        require('\u0000' !in file && !file.startsWith('/') && importSuffix(file) == "stl") {
+            "Expected a relative STL filename"
+        }
+        require(target.isJsonPrimitive && target.asJsonPrimitive.isString && stlAssetKey.matches(target.asString)) {
+            "Invalid computed STL asset key"
+        }
+        // readDxfAssets checks the digest, decoded bytes and aggregate size once per program.
+        val asset = assets[target.asString]
+        require(asset != null && asset.isJsonPrimitive && asset.asJsonPrimitive.isString && asset.asString.isNotEmpty()) {
+            "Missing embedded STL asset"
+        }
+    }
+}
+
 /** Validate the instruction format separately from execution. An explicit unsupported
  * operation is a well-formed instruction and is diagnosed only if its path is reachable.
  * Return an optional mapping from internal diagram levels to original input indices. */
@@ -317,8 +337,15 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
             "missing_import", "computed_import" -> {
                 require(program.has("idealCsgContract")) { "$path: $tag requires ideal CSG" }
                 if (tag == "computed_import") {
-                    arity(2)
+                    arity(2, 3)
                     child(1)
+                    if (node.size() == 4) {
+                        require(program.has("nativeProfileId") && System.getenv("USVM_OPENSCAD_STANDARD") == "2021.01" &&
+                            (System.getenv("USVM_OPENSCAD_BACKEND") ?: "CGAL") == "CGAL") {
+                            "$path: computed STL assets require a matching OpenSCAD 2021.01 CGAL profile"
+                        }
+                        validateComputedStlTable(obj(node[3], "$path.files"), obj(program["dxfAssets"], "dxfAssets"))
+                    }
                 } else {
                     arity(2, 3)
                     name(node[1], path)

@@ -1398,6 +1398,7 @@ class SourceMachine:
         self.checked_ops = OPERAND_CHECKS[check_operands] if check_operands else ()
         self.dxf_assets = {}
         self.dxf_bytes = 0
+        self.stl_assets = {}
         self.missing_imports = []
         self.background_bindings = []
         for path, origin in project.fonts.items():
@@ -1585,6 +1586,33 @@ class SourceMachine:
             self.dxf_assets[key] = base64.b64encode(content).decode("ascii")
             self.dxf_bytes += len(content)
         return key
+
+    def register_stl(self, filename):
+        # CLI arguments are paths from the caller's working directory. Resolve
+        # parent links before taking a relative path, but keep the final name.
+        path = Path(filename).absolute()
+        try:
+            target = path.resolve(strict=True)
+            local = path.parent.resolve(strict=True) / path.name
+        except RuntimeError as error:
+            # pathlib used RuntimeError for symlink loops before Python 3.13.
+            raise ValueError(str(error)) from error
+        if path.suffix.lower() != ".stl" or target.suffix.lower() != ".stl":
+            raise ValueError("--stl-asset requires an STL file")
+        if self.project.snapshot is not None:
+            self.project.snapshot.lookup((path,), target)
+        if local not in self.stl_assets:
+            self.stl_assets[local] = self.snapshot_asset(self.project.root, local, "import")
+
+    def stl_table(self, origin):
+        # Include shares a translation unit in 2021.01, use starts a new
+        # one. Construct the exact spellings for this unit only. No lookup
+        # depends on an expression evaluated by the model.
+        result = {}
+        for path, key in self.stl_assets.items():
+            name = Path(os.path.relpath(path, Path(origin).parent)).as_posix()
+            result[name] = result["./" + name] = key
+        return result
 
     def native_version(self):
         if not hasattr(self, "_version"):
@@ -2541,8 +2569,10 @@ class SourceCompiler(Compiler):
             return ["if", value[1], *(self.geometry_asset(n, origin, name, v) for v in value[2:])]
         if self.machine.ideal_csg and n.name.name == "import" and value[0] != "lit":
             # Evaluate in the caller, including assertions and dynamic bindings.
-            # The resulting name describes an unknown operand, never a host lookup.
-            return ["computed_import", value, self.span.position(n)]
+            node = ["computed_import", value, self.span.position(n)]
+            if self.machine.stl_assets:
+                node.append(self.machine.stl_table(origin))
+            return node
         if value[0] != "lit" or not isinstance(value[1], str):
             return self.fail(n, "Symbolic geometry requires a constant filename on each branch")
         filename = value[1]
@@ -2811,7 +2841,7 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
                    continuous=False, observe_echo=False, inspect_faces=False, inspect_complexity=False, suggest_probes=False,
                    track_probes=False, track_signed_slots=False, radial_probes=False, ideal_z=False, ideal_csg=False,
                    diagnose_use_errors=False, check_primitive_arguments=False, check_operands=None,
-                   snapshot=None, preset_keys=()):
+                   snapshot=None, preset_keys=(), stl_assets=()):
     """Build a machine query from an OpenSCAD model or named library entry point."""
     if sum(entry is not None for entry in (function, module, contract)) > 1:
         raise ValueError("Select one function, module, or contract")
@@ -2830,6 +2860,18 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
         raise ValueError("Ideal Z coverage requires a bounds contract")
     if ideal_csg and (geometry is None or ideal_z):
         raise ValueError("Expected one ideal CSG contract")
+    stl_assets = tuple(stl_assets)
+    if stl_assets:
+        import scad_profile
+        if not ideal_csg or scad_profile.standard() != "2021.01" or scad_profile.backend() != "CGAL":
+            raise ValueError("--stl-asset requires ideal-csg and OpenSCAD 2021.01 with CGAL")
+        if len(stl_assets) > 256:
+            raise ValueError("At most 256 --stl-asset files are supported")
+        if "USVM_OPENSCAD_PROFILE_ID" not in os.environ:
+            scad_profile.select_profile("2021.01")
+        if snapshot is None:
+            from source_series import SourceSnapshot
+            snapshot = SourceSnapshot()
     ideal_key = "idealCsgContract" if ideal_csg else "idealZContract" if ideal_z else None
     build_csg = geometry is not None or observation is not None
     if (build_csg or check_primitive_arguments) and (function is not None or contract is not None):
@@ -2849,7 +2891,10 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
         try:
             program = _lower_project(project, source, domains, function, module, contract, geometry,
                                      observe_echo, observation, ideal_key, build_csg, preset_keys,
-                                     check_primitive_arguments, check_operands, track_signed_slots, continuous)
+                                     check_primitive_arguments, check_operands, track_signed_slots, continuous, stl_assets)
+            if stl_assets:
+                snapshot.check()
+                program["nativeProfileId"] = os.environ["USVM_OPENSCAD_PROFILE_ID"]
             if project.invalid_strings:
                 _lower_invalid_strings(program)
             if radial_probes:
@@ -2863,7 +2908,7 @@ def compile_source(source, domains, *, libraries=(), function=None, module=None,
 
 def _lower_project(project, source, domains, function, module, contract, geometry,
                    observe_echo, observation, ideal_key, build_csg, preset_keys,
-                   check_primitive_arguments, check_operands, track_signed_slots, continuous):
+                   check_primitive_arguments, check_operands, track_signed_slots, continuous, stl_assets):
     scope = project.scope(project.root)
     name = next((item for item in (function, module, contract) if item is not None), None)
     # Capture command-line inputs in dynamic machine bindings so a formal with
@@ -2873,6 +2918,9 @@ def _lower_project(project, source, domains, function, module, contract, geometr
                             ideal_csg=ideal_key == "idealCsgContract", preset_keys=preset_keys,
                             track_probes=observation == "track_probes", track_signed_slots=track_signed_slots,
                             check_primitive_arguments=check_primitive_arguments, check_operands=check_operands)
+    for filename in stl_assets:
+        machine.register_stl(filename)
+
     def postcondition(shapes):
         if observation or ideal_key:
             return shapes
