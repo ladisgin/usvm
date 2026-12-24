@@ -119,9 +119,41 @@ class IdealDRealTest(unittest.TestCase):
             with self.subTest(answer=answer):
                 self.check(answer, "unknown")
 
+    def test_record_both_centering_offsets_before_querying_the_cavity(self):
+        body = """width = 4 - x;
+            difference() {
+                cube([2, 2, 4]);
+                translate([0, 0, width/2 + (-width/2)]) cube([2, 2, width]);
+            }"""
+        analysis, smt = self.execute(delta("1.75, 1.75"), body=body)
+        self.assertIn("(/ ", smt)
+        self.assertEqual({"x": 1.75}, analysis["idealSolver"]["witness"])
+        self.assertEqual(1, analysis["idealSolver"]["checks"])
+        self.assertEqual(0, analysis["metrics"]["geometryEvaluations"])
+
+        baseline, _ = self.execute(None, body=body, options=())
+        for extra in (0, 1):
+            with self.subTest(extra=extra):
+                steps = baseline["metrics"]["steps"] + extra
+                limited, smt = self.execute(delta("1.75, 1.75"), body=body,
+                                            options=(*SELECT, "--max-steps", str(steps)))
+                self.assertIsNone(smt)
+                self.assertEqual(baseline["idealCoverage"], limited["idealCoverage"])
+                solver = limited["idealSolver"]
+                self.assertEqual("unknown", solver["status"])
+                self.assertIn("Budget exhausted", solver["reason"])
+                self.assertEqual(0, solver["checks"])
+                self.assertNotIn("witness", solver)
+
+    def test_prune_a_box_that_cannot_reach_the_probe(self):
+        report, smt = self.check(delta("1.5, 1.5"), "delta-sat", 1,
+                                 body="union() {" + BODY + " translate([5,0,0]) cube(1); }")
+        self.assertEqual({"x": 1.5}, report["witness"])
+        self.assertNotIn("5.0", smt)
+
     def test_unsupported_group_is_not_reduced_to_its_first_child(self):
         self.check(delta("1.5, 1.5"), "unsupported",
-                   body="union() {" + BODY + " translate([5,0,0]) cube(1); }")
+                   body="union() {" + BODY + " translate([5,0,0]) cylinder(h=1, r=1, $fn=8); }")
 
     def test_no_solver_by_default(self):
         analysis, smt = self.execute(delta("1.5, 1.5"), options=())

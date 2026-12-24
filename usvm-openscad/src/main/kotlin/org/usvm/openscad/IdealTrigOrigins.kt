@@ -5,6 +5,9 @@ import org.usvm.approximation.RealInterval
 // Keep the source expression in the diagram leaf. Equal enclosures of
 // different waves must stay distinct even after tracking has ended.
 internal sealed class IdealTrigOrigin(val size: Int) : ScalarOrigin {
+    // A length can combine two separately rounded paths of the same input,
+    // e.g. an offset from a grid origin plus the half-width of a cell.
+    data class Motion(val value: RoundedMotion) : IdealTrigOrigin(1)
     data class Wave(val angle: RoundedMotion, val sine: Boolean) : IdealTrigOrigin(1)
     data class Transform(val source: IdealTrigOrigin, val op: String, val k: Double) :
         IdealTrigOrigin(source.size + 1)
@@ -45,8 +48,15 @@ internal object IdealTrigOrigins {
     }
 
     fun linear(op: String, first: Any?, second: Any?): IdealTrigOrigin? {
-        val a = (first as? AffineValue)?.origin as? IdealTrigOrigin
-        val b = (second as? AffineValue)?.origin as? IdealTrigOrigin
+        val sum = (op == "+" || op == "-") && first is AffineValue && second is AffineValue
+        fun source(value: Any?): IdealTrigOrigin? {
+            if (value !is AffineValue) return null
+            (value.origin as? IdealTrigOrigin)?.let { return it }
+            if (!sum || tracking.get() != true) return null
+            return value.motion?.let { IdealTrigOrigin.Motion(it) }
+        }
+        val a = source(first)
+        val b = source(second)
         return when {
             a != null && b != null && (op == "+" || op == "-") &&
                 a.size + b.size < IdealTrigOrigin.MAX_SIZE -> IdealTrigOrigin.Sum(a, b, op == "-")

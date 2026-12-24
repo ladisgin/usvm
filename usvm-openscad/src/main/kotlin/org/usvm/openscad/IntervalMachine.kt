@@ -128,8 +128,9 @@ internal fun analyzeIntervals(
         val solver = program.getAsJsonObject("idealSolver")
         val solverName = solver?.get("solver")?.asString
         var tree: IdealSolverTree? = null
-        // Capture only the unsplit input domain. A child region can follow
-        // a different control-flow path and cannot describe its siblings.
+        val paths = if (solverName in setOf("cvc5", "z3", "dreal")) IdealSolverRegions() else null
+        // dReal can reuse a single tree for the entire domain. Child trees
+        // are reconstructed separately with their own parameter bounds.
         val coverage = coverIdealDomain(bounds, maxBoxes, hasSteps = { steps < maxSteps },
             spatial = program.has("idealCsgContract"), resolution = program["idealResolution"]?.asDouble) { box ->
             if (solverName == "dreal" && boxes == 0 && box == bounds) {
@@ -137,7 +138,9 @@ internal fun analyzeIntervals(
             }
             try {
                 val observed = evaluate(box.mapValues { (name, span) -> AffineValue.input(name, span) }, true).report
-                if (geometry.onIdealTree != null && observed["status"].asString != "ideal_observed") tree = null
+                val status = observed["status"].asString
+                if (geometry.onIdealTree != null && status != "ideal_observed") tree = null
+                paths?.observe(box == bounds, box.values.single(), status)
                 observed
             } finally {
                 geometry.onIdealTree = null
@@ -149,31 +152,43 @@ internal fun analyzeIntervals(
             val (name, domain) = bounds.entries.single()
             fun replay(point: Double) =
                 if (steps >= maxSteps) null else evaluate(mapOf(name to point), false).report
-            if (solverName != "dreal") {
-                // Keeping trigonometric provenance can distinguish diagram leaves with
-                // equal enclosures. Record it separately so coverage stays unchanged.
+            fun query(span: RealInterval, pathBudget: IdealSolverBudget? = null): JsonObject {
+                val guarded = pathBudget != null
+                val dreal = solverName == "dreal"
+                fun replayInRegion(point: Double) =
+                    if (point in span.lower..span.upper) replay(point) else null
+                if (dreal && !guarded) {
+                    // The ordinary tree suffices for simple expressions. If
+                    // provenance was lost, try one tracked pass before giving up.
+                    val direct = checkIdealSolver(tree, name, span, solver["precision"].asDouble, null,
+                        exhausted = tree == null && steps >= maxSteps, ::replayInRegion)
+                    if (tree == null || direct["status"].asString != "unsupported") return direct
+                }
+                var selected: IdealSolverTree? = null
                 var exhausted = steps >= maxSteps
                 if (!exhausted) {
-                    geometry.onIdealTree = { roots, contract -> tree = IdealSolverTree(roots, contract) }
+                    // Trigonometric provenance can distinguish diagram leaves with
+                    // equal enclosures. Record it separately to preserve coverage.
+                    geometry.onIdealTree = { roots, contract -> selected = IdealSolverTree(roots, contract) }
                     try {
-                        val observed = IdealTrigOrigins.withTracking {
-                            evaluate(mapOf(name to AffineValue.input(name, domain)), true, solverBox = true).report
-                        }
+                        fun record() = evaluate(mapOf(name to AffineValue.input(name, span)), true, solverBox = true).report
+                        val observed = IdealTrigOrigins.withTracking { record() }
                         exhausted = observed["status"].asString == "budget_exhausted"
-                        if (observed["status"].asString != "ideal_observed") tree = null
+                        if (observed["status"].asString != "ideal_observed") selected = null
                     } finally {
                         geometry.onIdealTree = null
                     }
                 }
-                val answer = if (solverName == "mathsat") {
-                    checkIdealMathSat(tree, name, domain, exhausted, ::replay)
-                } else {
-                    checkIdealRealSolver(requireNotNull(solverName), tree, name, domain, exhausted, ::replay)
+                return when (solverName) {
+                    "dreal" -> checkIdealSolver(selected, name, span, solver["precision"].asDouble,
+                        pathBudget, exhausted, ::replayInRegion)
+                    "mathsat" -> checkIdealMathSat(selected, name, span, exhausted, ::replayInRegion)
+                    else -> checkIdealRealSolver(requireNotNull(solverName), selected, name, span, exhausted,
+                        pathBudget, ::replayInRegion)
                 }
-                coverage.add("idealSolver", answer)
-            } else {
-                coverage.add("idealSolver", checkIdealSolver(tree, name, domain, solver["precision"].asDouble, ::replay))
             }
+            val answer = paths?.search(solver, name, { steps < maxSteps }, ::query) ?: query(domain)
+            coverage.add("idealSolver", answer)
         }
         coverage
     } else try {

@@ -13,7 +13,6 @@ import java.math.BigDecimal
 import java.math.MathContext
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.Duration.Companion.nanoseconds
 import kotlin.time.Duration.Companion.seconds
 
 internal fun openRealSolver(ctx: KContext, name: String, executable: String): KRealSmtSolver = when (name) {
@@ -87,7 +86,7 @@ private fun KContext.radianCandidate(
 
 internal fun checkIdealRealSolver(
     solverName: String, tree: IdealSolverTree?, name: String, domain: RealInterval, exhausted: Boolean,
-    evaluate: (Double) -> JsonObject?,
+    pathBudget: IdealSolverBudget?, evaluate: (Double) -> JsonObject?,
 ): JsonObject {
     val report = JsonObject().apply {
         addProperty("solver", solverName)
@@ -102,20 +101,22 @@ internal fun checkIdealRealSolver(
     if (tree == null) return answer("unsupported", "No single CSG tree for the input domain")
     val executable = System.getenv("USVM_${solverName.uppercase()}") ?: solverName
     if (executable.isBlank()) return answer("unknown", "Missing $solverName executable")
-    val start = System.nanoTime()
-    fun remaining() = 5.seconds - (System.nanoTime() - start).nanoseconds
+    val budget = pathBudget ?: IdealSolverBudget()
+    fun remaining() = budget.remaining()
     var checks = 0
     fun count() = report.addProperty("checks", ++checks)
 
     val candidate = KContext(simplificationMode = KContext.SimplificationMode.NO_SIMPLIFY).use { ctx ->
         openRealSolver(ctx, solverName, executable).use solving@{ solver ->
             val x = ctx.mkConst("parameter", ctx.realSort)
-            val violation = idealSmtViolation(ctx, x, name, domain, tree.roots, tree.contract) { sine, degrees ->
+            val violation = idealSmtViolation(ctx, x, name, domain, tree.roots, tree.contract,
+                allowConstant = pathBudget != null) { sine, degrees ->
                 if (sine) solver.trig.sinDegrees(degrees) else solver.trig.cosDegrees(degrees)
             } ?: return answer("unsupported", "Unsupported placement, size or CSG operation")
             solver.assert(ctx.mkArithLe(ctx.idealSmtNumber(domain.lower), x))
             solver.assert(ctx.mkArithLe(x, ctx.idealSmtNumber(domain.upper)))
             solver.assert(violation)
+            if (!remaining().isPositive()) return answer("unknown", "Solver budget exhausted")
             count()
             val full = solver.check(minOf(remaining(), 2.seconds))
             val raw = solver.rawStatus

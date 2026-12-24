@@ -13,30 +13,36 @@ internal data class IdealSolverTree(val roots: List<BoundsNode>, val contract: I
 
 internal fun checkIdealSolver(
     tree: IdealSolverTree?, name: String, domain: RealInterval, precision: Double,
-    evaluate: (Double) -> JsonObject?,
+    pathBudget: IdealSolverBudget?, exhausted: Boolean, evaluate: (Double) -> JsonObject?,
 ): JsonObject {
     val result = JsonObject().apply {
         addProperty("solver", "dreal")
         addProperty("precision", precision)
         addProperty("parameter", name)
+        addProperty("checks", 0)
     }
     fun answer(status: String, reason: String) = result.apply {
         addProperty("status", status)
         addProperty("reason", reason)
     }
+    if (exhausted) return answer("unknown", "Budget exhausted while recording CSG expressions")
     if (tree == null) return answer("unsupported", "No single CSG tree for the input domain")
     val executable = System.getenv("USVM_DREAL") ?: "dreal"
     if (executable.isBlank()) return answer("unknown", "Missing dReal executable")
     val interval = KContext(simplificationMode = KContext.SimplificationMode.NO_SIMPLIFY).use { ctx ->
         val variable = ctx.mkConst("parameter", ctx.realSort)
-        val violation = idealSmtViolation(ctx, variable, name, domain, tree.roots, tree.contract)
+        val violation = idealSmtViolation(ctx, variable, name, domain, tree.roots, tree.contract,
+            allowConstant = pathBudget != null)
             ?: return answer("unsupported", "Unsupported placement, size or CSG operation")
         KDRealSolver(ctx, executable, ::KZ3Solver).use { solver ->
             solver.configure { this.precision = precision }
             solver.assert(ctx.mkArithLe(ctx.idealSmtNumber(domain.lower), variable))
             solver.assert(ctx.mkArithLe(variable, ctx.idealSmtNumber(domain.upper)))
             solver.assert(violation)
-            when (val response = solver.checkInterval(5.seconds)) {
+            val remaining = pathBudget?.remaining() ?: 5.seconds
+            if (!remaining.isPositive()) return answer("unknown", "Solver budget exhausted")
+            result.addProperty("checks", 1)
+            when (val response = solver.checkInterval(remaining)) {
                 KDRealResult.Unsat -> return answer("unsat", "Real violation excluded by dReal and Z3")
                 KDRealResult.UnverifiedUnsat -> return answer("unknown", "Unverified dReal unsat")
                 is KDRealResult.Unknown -> return answer("unknown", response.reason)

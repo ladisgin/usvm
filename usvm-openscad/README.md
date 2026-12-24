@@ -972,11 +972,30 @@ usvm-openscad analyze height.scad --module part --inputs '{"x":{"real":[1,2]}}' 
   --ideal-solver dreal --geometry '{"kind":"disjoint_box","min":[0.25,0.25,2],"max":[1,1,2.5]}'
 ```
 
-The query uses the original unsplit domain and requires one execution path.
-It supports a single positive cube or square, centering, translations and
-single-child unions. Coordinates can include the parameter, its square and
-representable affine terms with known provenance. Other shapes and lost
-dependencies produce `analysis.idealSolver.status = unsupported`.
+The box query supports positive cubes or squares, centering, translations,
+multiple roots and nested `union`, `intersection` and `difference`. Coordinates
+can include the parameter, its square, representable affine terms and recorded
+scalar operations. The encoder checks for positive area or volume inside
+the probe. Contact alone does not count. For `contains_box` it looks for
+an uncovered region, including in the space between operands of a union.
+Known bounds on the real coordinates allow it to discard irrelevant faces.
+Unsupported shapes and lost dependencies stop encoding of the entire tree.
+
+The encoder admits up to 4096 nodes and depth 48 (root at depth zero).
+Expansion stops at 512 regions, 8192 face copies in conjunction products
+or 2048 face comparisons. Exceeding a limit returns `unsupported` for
+that tree. No partial formula is submitted.
+
+For dReal, cvc5 and Z3 the first choice is a single tree for the whole
+input interval. If execution requires subdivision, USVM reuses the spans
+where coverage found one execution path. Each such tree is rebuilt and
+queried with the exact bounds of its own span. The first confirmed witness
+stops the search. `analysis.idealSolver.regionsAvailable` counts eligible
+spans and `regions` holds the attempted queries with their `domain`.
+The searches share a five-second budget and the remaining execution steps.
+Without a confirmed witness the aggregate result is `unknown`, even if
+every local query is UNSAT. Adjacent binary64 spans can leave gaps over
+the reals. The original coverage result remains independent.
 
 The reported interval is a candidate for the delta-weakened real formula.
 USVM intersects it with the input domain and re-executes the program at the
@@ -1023,12 +1042,12 @@ usvm-openscad analyze bounds.scad --contract ok --inputs '{"a":{"real":[-180,180
   input with `--trig-mode interval`. It accepts the dReal fragment above
   plus sine and cosine of a parameter transformed by up to 16 scalar steps,
   sums and differences of waves, and operations with constants (up to 32
-  nodes). Nested waves, tangent in geometry, branching into different trees
-  and arbitrary rotations are outside this fragment. A separate execution
-  of the unsplit domain records these expressions after computing coverage.
-  It consumes steps and increments `metrics.solverBoxChecks`.
+  nodes). Nested waves, tangent in geometry and arbitrary rotations are
+  outside this fragment. Additional executions after coverage record these
+  expressions and the operands of sums of dependent offsets. Each execution
+  consumes steps and increments `metrics.solverBoxChecks`.
 
-In `analysis.idealSolver`, `status` and `domainStatus` preserve the initial
+For a single tree or a region, `status` and `domainStatus` preserve the initial
 degree query's result. `rawDomainStatus` records the response before KSMT
 applies its trust policy. A transcendental SAT from Z3 becomes UNKNOWN.
 USVM may request one rational candidate using `get-value`. After a timeout

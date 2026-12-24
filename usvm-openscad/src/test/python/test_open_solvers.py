@@ -36,7 +36,8 @@ def probe(start):
 @unittest.skipUnless(os.name == "posix", "requires an executable shell fixture")
 class OpenSolversTest(unittest.TestCase):
     def run_cli(self, solver, *, scalar=False, geometry=None, answer="unsat", value="90",
-                flags=(), expected=(3, "budget_exhausted"), shift="sin(a), 0", bounds=(0, 180)):
+                flags=(), expected=(3, "budget_exhausted"), shift="sin(a), 0", bounds=(0, 180),
+                body=None, boxes=1):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             model = root / "angle.scad"
@@ -44,7 +45,8 @@ class OpenSolversTest(unittest.TestCase):
                 model.write_text("function ok(a) = sin(a) <= 1;")
                 entry = ["--contract", "ok", "--trig-check", solver]
             else:
-                model.write_text("module part(a) { translate([" + shift + "]) square(1); }")
+                body = body or "translate([" + shift + "]) square(1);"
+                model.write_text("module part(a) {" + body + "}")
                 entry = ["--module", "part", "--geometry-engine", "ideal-csg",
                          "--geometry", json.dumps(geometry or probe(1.5))]
                 if solver:
@@ -60,7 +62,7 @@ class OpenSolversTest(unittest.TestCase):
             proc = subprocess.run([
                 os.environ["USVM_OPENSCAD_TEST_CLI"], "analyze", model, *entry,
                 "--inputs", json.dumps({"a": {"real": bounds}}), "--trig-mode", "interval",
-                "--interval-max-boxes", "1", *flags,
+                "--interval-max-boxes", str(boxes), *flags,
             ], env=env, capture_output=True, text=True, timeout=60)
             result = json.loads(proc.stdout)
             self.assertEqual(expected, (proc.returncode, result["status"]), result)
@@ -95,6 +97,45 @@ class OpenSolversTest(unittest.TestCase):
                 self.assertEqual("violated", report["observation"]["relation"])
                 self.assertEqual(1, result["metrics"]["pointsChecked"])
                 self.assertEqual(0, result["metrics"]["geometryEvaluations"])
+
+    def test_path_bounds_constrain_even_constant_geometry(self):
+        # The fixture offers a=1.5 to both branches. The first must reject
+        # this out-of-region point even though a global replay would violate.
+        args = dict(body="if(a < 1.5) square(1); else translate([1,0]) square(1);",
+                    bounds=(1, 2), boxes=6, expected=(1, "ideal_mixed"))
+        baseline, _ = self.run_cli(None, **args)
+        for solver in SOLVERS:
+            with self.subTest(solver=solver):
+                result, smt = self.run_cli(solver, **args, answer="sat", value="(/ 3 2)")
+                self.assertEqual(baseline["idealCoverage"], result["idealCoverage"])
+                report = result["idealSolver"]
+                left, contact = report["regions"]
+                self.assertLess(left["domain"][1], 1.5)
+                self.assertEqual("Model outside the input domain", left["reason"])
+                self.assertNotIn("point", left)
+                self.assertEqual([1.5, 1.5], contact["domain"])
+                self.assertEqual({"a": 1.5}, contact["witness"])
+                self.assertEqual(contact["witness"], report["witness"])
+                self.assertEqual(1, result["metrics"]["pointsChecked"])
+                self.assertEqual(2, result["metrics"]["solverBoxChecks"])
+                self.assertIn("(<= v0 (/ 6755399441055743 4503599627370496))", smt)
+                self.assertIn("(<= (/ 3 2) v0)", smt)
+
+    def test_partial_path_unsat_does_not_prove_other_paths(self):
+        result, _ = self.run_cli("cvc5", body="if(a < 1.5) square(a); else square(3);",
+                                 bounds=(1, 2), boxes=3)
+        self.assertFalse(result["idealCoverage"]["complete"])
+        self.assertEqual("unknown", result["idealSolver"]["status"])
+        regions = result["idealSolver"]["regions"]
+        self.assertEqual(["unsat"], [r["status"] for r in regions])
+        self.assertNotIn("witness", result["idealSolver"])
+
+    def test_mixed_wave_and_two_offsets_cannot_use_radian_substitution(self):
+        result, smt = self.run_cli("cvc5", shift="sin(a) + ((a+1) - (a/2)), 0",
+                                   answer="retry", bounds=(.125, 60))
+        self.assertIn("(sin ", smt)
+        self.assertNotIn("(sin v0)", smt)
+        self.assertNotIn("radianStatus", result["idealSolver"])
 
     def test_contact_is_not_a_witness(self):
         for solver in SOLVERS:
