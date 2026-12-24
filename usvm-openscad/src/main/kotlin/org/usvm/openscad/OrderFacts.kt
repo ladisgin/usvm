@@ -1,6 +1,7 @@
 package org.usvm.openscad
 
 import org.usvm.approximation.RealInterval
+import org.usvm.approximation.RealPathTerm
 
 // Bits encode less, equal, greater, respectively. A branch intersects the remaining orders.
 private const val LESS = 1
@@ -18,7 +19,9 @@ private fun compose(first: Int, second: Int): Int {
     return if (directions == (LESS or GREATER)) ALL else directions or (first and second and EQUAL)
 }
 
-internal class OrderSplit(val left: Any, val right: Any, val mask: Int) : RuntimeException(null, null, false, false) {
+internal class OrderSplit(
+    val left: Any, val right: Any, val mask: Int, val numeric: NumericSplit? = null,
+) : RuntimeException(null, null, false, false) {
     // The order graph retains strict endpoints in its closed bounds. If
     // only equality changes the branch, separate that endpoint from the
     // rest of the input box. Never use a path-narrowed domain for the cut.
@@ -48,6 +51,7 @@ internal class OrderSplit(val left: Any, val right: Any, val mask: Int) : Runtim
 internal class OrderFacts(
     private val orders: Map<Any, Map<Any, Int>> = emptyMap(),
     private val domains: Map<RealInput, RealInterval> = emptyMap(),
+    val numericPath: NumericPath? = null,
 ) {
     fun domain(input: RealInput) = domains[input] ?: input.domain
 
@@ -89,7 +93,7 @@ internal class OrderFacts(
 
     fun compare(op: String, a: Any?, b: Any?, split: Boolean = true): Boolean? {
         fun operand(value: Any?): Any? = when (value) {
-            is AffineValue -> value.input
+            is AffineValue -> value.input ?: value.pathTerm
             is Number -> value.toDouble().let { if (it == 0.0) 0.0 else it }
             else -> null
         }
@@ -118,7 +122,11 @@ internal class OrderFacts(
         }
         val direct = if (left == right) EQUAL else orders[left]?.get(right) ?: ALL
         val answer = decide(direct) ?: decide(implied(left, right))
-        if (answer != null || difference != null || !split) return answer
+        if (answer != null || !split) return answer
+        val simple = difference == null && left !is RealPathTerm && right !is RealPathTerm
+        numericPath?.compare(op, left, right, mask, simple)?.let { return it }
+        // On an unsupported or inconclusive query keep the original refinement policy.
+        if (!simple) return null
         throw OrderSplit(left, right, mask)
     }
 
@@ -181,6 +189,6 @@ internal class OrderFacts(
                 narrow(neighbour, via, reverse(relation))
             }
         }
-        return OrderFacts(nextOrders, nextDomains)
+        return OrderFacts(nextOrders, nextDomains, numericPath?.follow(split.numeric, truth))
     }
 }

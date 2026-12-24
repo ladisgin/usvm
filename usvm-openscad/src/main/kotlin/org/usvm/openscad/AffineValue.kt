@@ -1,6 +1,7 @@
 package org.usvm.openscad
 
 import org.usvm.approximation.RealInterval
+import org.usvm.approximation.RealPathTerm
 import java.math.BigDecimal
 import kotlin.math.abs
 
@@ -18,6 +19,7 @@ internal data class AffineValue(
     // unrelated inputs, or to different computations on one input.
     val origin: ScalarOrigin? = null,
     val motion: RoundedMotion? = input?.let(::RoundedMotion),
+    val pathTerm: RealPathTerm? = null,
 ) {
     companion object {
         fun input(name: String, bounds: RealInterval): AffineValue {
@@ -46,7 +48,7 @@ internal data class AffineValue(
 
     fun subtractForm(other: AffineValue): AffineValue = copy(coefficients = combine(other, true),
         offset = offset - other.offset, error = error + other.error, input = null, roundedOnce = false,
-        origin = null, motion = null)
+        origin = null, motion = null, pathTerm = null)
 
     fun sameRoundedValue(other: AffineValue): Boolean =
         roundedOnce && other.roundedOnce && coefficients == other.coefficients && offset.compareTo(other.offset) == 0
@@ -90,7 +92,7 @@ internal data class AffineValue(
         // including subnormals. Cap symbolic storage and fall back to the interval.
         val roundoff = BigDecimal(Math.ulp(maxOf(abs(interval.lower), abs(interval.upper))))
         val rounded = form.copy(bounds = interval, error = form.error + roundoff, input = null,
-            roundedOnce = form.error.signum() == 0, origin = null, motion = null)
+            roundedOnce = form.error.signum() == 0, origin = null, motion = null, pathTerm = null)
         return rounded.bounded(facts)
     }
 
@@ -126,7 +128,7 @@ internal data class AffineValue(
 
     private fun scaled(factor: BigDecimal): AffineValue = copy(
         coefficients = coefficients.mapValues { (_, coefficient) -> coefficient * factor },
-        offset = offset * factor, error = error * factor.abs(), input = null, origin = null, motion = null,
+        offset = offset * factor, error = error * factor.abs(), input = null, origin = null, motion = null, pathTerm = null,
     )
 
     fun negated(): AffineValue = scaled(-BigDecimal.ONE).copy(

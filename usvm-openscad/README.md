@@ -365,6 +365,53 @@ Continuous vectors support negation, dot products and rectangular matrix product
 
 Continuous scalar inputs retain their identities through addition, subtraction and multiplication by a constant. The interpreter keeps exact coefficients and an allowance for binary64 rounding at each arithmetic operation. Thus a contract such as `let(outer=hole+2) outer-hole > 1.99` can pass on the initial box for `hole` from 1 to 100. Comparisons of two input variables, or one input and a constant, can fork the current state with an order assumption. Later comparisons and dimension bounds on that path can reuse it. Other expressions, including products of two unknowns, use interval bounds and may require subdivision. The same rules apply with either continuous trig backend.
 
+#### SMT checks before a path split
+
+Use `--path-solver cvc5`, `--path-solver z3` or `--path-solver dreal` with
+`--trig-mode interval` and at least one continuous input. Set `USVM_CVC5`,
+`USVM_Z3` or `USVM_DREAL` to select the executable. The option is off by default.
+For example, from the repository root run the following command with the installed CLI.
+
+```sh
+"$cli" analyze usvm-openscad/src/test/resources/path-solver.scad \
+  --contract conditioned --inputs '{"x":{"real":[0,1]}}' \
+  --trig-mode interval --interval-max-boxes 1 --path-solver z3
+```
+
+When interval bounds, affine forms and ordering facts leave a scalar comparison
+undecided, the interpreter checks the input domain, preceding guards and the
+negated comparison together. If necessary it also checks the positive branch.
+It removes a branch only after local Z3 verifies the external UNSAT result on
+the same KSMT terms. A missing solver, an unverified response or a timeout
+leaves the branch open. The ordinary order split or interval refinement then
+applies. Both feasible branches carry their own guards. In the example the
+machine can discharge both return expressions in one box.
+
+`RealPathOracle.checkPath` in `usvm-core` encodes binary64 literals exactly
+and bounds intermediate rounding for addition, subtraction, multiplication
+and division by a nonzero constant. Degree sine and cosine use their interval
+bounds and a relaxed unit circle constraint for identical arguments. This
+retains a relation between the two results while leaving the precise dependence
+on the angle unspecified. Wave tracking requires the built-in interval backend.
+Other instructions can lose the expression and fall back to interval analysis.
+
+For an ordinary interval search a SAT model or a dReal delta box can suggest
+one extra point. The machine runs the program again at that point. The source
+CLI also requires an OpenSCAD replay to report `confirmed`. In `ideal-csg`
+the option checks numeric guards before building a tree. It never promotes a
+tree from one of several remaining paths to coverage of the whole input box.
+The separate `--ideal-solver` option still controls geometry queries.
+
+The machine IR field is `pathSolver`. The report in `analysis.pathSolver`
+counts logical attempts (`checks`), verified exclusions (`pruned`), `sat`,
+`deltaSat` and `unknown`. One logical check can involve multiple processes.
+The limit is 48 expression nodes per operand and 32 comparisons per query.
+Up to 64 attempts share a five-second solver budget per analysis, with up to
+two seconds per attempt. `budgetExhausted` records skipped attempts under
+the time or attempt limit. The CLI carries `remainingChecks` and
+`remainingMillis` over to retries after rejected candidates. The CLI timeout
+still applies to the entire analysis.
+
 #### Searching several columns
 
 When the column parameter of `search` spans multiple indices, the interval

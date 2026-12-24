@@ -142,6 +142,13 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
             "idealDefaultMirror requires an ideal CSG contract and a matching OpenSCAD 2021.01 CGAL profile"
         }
     }
+    program["pathSolver"]?.let {
+        require(name(it, "pathSolver") in setOf("cvc5", "dreal", "z3") &&
+            program.has("continuousInputs") &&
+            (!program.has("trigMode") || name(program["trigMode"], "trigMode") == "interval")) {
+            "pathSolver requires cvc5, dreal or z3 and continuous inputs in interval mode"
+        }
+    }
     program["idealSolver"]?.let {
         val option = obj(it, "idealSolver")
         val delta = option["precision"]
@@ -242,6 +249,14 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
     }
     program["limits"]?.let { value ->
         for ((key, limit) in obj(value, "limits").entrySet()) {
+            if (key == "maxPathChecks" || key == "maxPathMillis") {
+                val max = if (key == "maxPathChecks") PathSolverSession.MAX_CHECKS else PathSolverSession.MAX_MILLIS
+                require(program.has("pathSolver") && limit.isJsonPrimitive && limit.asJsonPrimitive.isNumber &&
+                    limit.asString.toIntOrNull()?.let { it in 0..max } == true) {
+                    "limits.$key requires pathSolver and an integer between 0 and $max"
+                }
+                continue
+            }
             require(key in setOf("maxSteps", "maxNodes", "maxCallDepth", "maxGeometryEvaluations", "maxEchoRecords")) { "limits.$key: unknown budget" }
             require(limit.isJsonPrimitive && limit.asJsonPrimitive.isNumber &&
                 limit.asString.toIntOrNull()?.let { it > 0 } == true) { "limits.$key: expected a positive integer" }

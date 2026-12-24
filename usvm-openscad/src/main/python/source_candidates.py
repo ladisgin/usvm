@@ -92,6 +92,12 @@ def search_candidates(program, run, confirm, timeout):
                 budget[name] = limits.get(name, default) - totals[metric]
                 if budget[name] <= 0:
                     return finish("Exhausted " + name)
+        if "pathSolver" in program:
+            # Only the remaining SMT allowance can cross a native rejection.
+            # With zero allowance the next machine run still explores intervals.
+            solver = analysis.get("pathSolver", {})
+            budget["maxPathChecks"] = solver.get("remainingChecks", 0)
+            budget["maxPathMillis"] = solver.get("remainingMillis", 0)
         current = program | {"limits": budget, "excludedInputs": excluded.copy()}
         if continuous:
             current["intervalMaxBoxes"] = program.get("intervalMaxBoxes", 1024) - totals["boxesChecked"]

@@ -177,8 +177,12 @@ private fun square(x: RealInterval, unroundedProduct: Boolean): RealInterval {
 
 /** Keep structural operations that are independent of scalar contents. Every other
  * interval-bearing operation must opt in explicitly, including operations on nested lists. */
-internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheoryBackend, facts: OrderFacts): Any? =
-    intervalOperation(op, args, backend, facts, unroundedProduct = false).also { DiscreteRangeHints.record(op, args, it) }
+internal fun intervalOperation(op: String, args: List<Any?>, backend: RealTheoryBackend, facts: OrderFacts): Any? {
+    val result = intervalOperation(op, args, backend, facts, unroundedProduct = false)
+    val value = if (facts.numericPath == null) result else trackPathTerm(op, args, backend, result)
+    DiscreteRangeHints.record(op, args, value)
+    return value
+}
 
 private fun intervalOperation(
     op: String, args: List<Any?>, backend: RealTheoryBackend, facts: OrderFacts, unroundedProduct: Boolean,

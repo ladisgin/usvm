@@ -237,6 +237,8 @@ def make_parser():
                          help="nonzero terms in each sine/cosine series, from 1 to 12 (default: 5)")
     analyze.add_argument("--trig-check", choices=("cvc5", "dreal", "mathsat", "z3"),
                          help="require an external solver to certify forward-trigonometric intervals")
+    analyze.add_argument("--path-solver", choices=("cvc5", "dreal", "z3"),
+                         help="check unresolved numeric path conditions through KSMT in interval mode")
     analyze.add_argument("--interval-max-boxes", type=positive_int,
                          help="maximum number of boxes assessed over continuous inputs")
     analyze.add_argument("--interval-trace", type=positive_int, metavar="N",
@@ -474,6 +476,8 @@ def execute(args, *, series=None, specs=None):
         raise InputError("--taylor-terms requires --trig-mode taylor and an integer from 1 to 12")
     if args.trig_check and not continuous:
         raise InputError("--trig-check requires --trig-mode interval or taylor")
+    if args.path_solver and (not continuous or args.trig_mode != "interval"):
+        raise InputError("--path-solver requires --trig-mode interval and a real input")
     if args.interval_max_boxes and not continuous:
         raise InputError("--interval-max-boxes requires --trig-mode interval or taylor")
     if args.interval_trace and not continuous:
@@ -521,6 +525,8 @@ def execute(args, *, series=None, specs=None):
             report["taylorTerms"] = args.taylor_terms if args.taylor_terms is not None else 5
         if args.trig_check:
             report["trigCheck"] = args.trig_check
+        if args.path_solver:
+            report["pathSolver"] = args.path_solver
     if args.check_operands:
         if continuous or args.diagnose_use_errors:
             raise InputError("--check-operands requires finite inputs without --diagnose-use-errors")
@@ -690,6 +696,8 @@ def execute(args, *, series=None, specs=None):
             program["taylorTerms"] = report["taylorTerms"]
         if args.trig_check:
             program["trigCheck"] = args.trig_check
+        if args.path_solver:
+            program["pathSolver"] = args.path_solver
         if args.interval_max_boxes:
             program["intervalMaxBoxes"] = args.interval_max_boxes
         if args.interval_trace:

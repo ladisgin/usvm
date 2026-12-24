@@ -107,10 +107,14 @@ object CorpusMachine {
             "intervalTraceLimit requires continuousInputs"
         }
         if (!program.has("continuousInputs")) return Executor(program, axisOrder = axisOrder, coverage = coverage).run()
+        val session = program["pathSolver"]?.let { PathSolverSession(it.asString, program.getAsJsonObject("limits")) }
         return analyzeIntervals(program) { values, intervalEvaluation, steps, geometry ->
-            val executor = Executor(program, values, if (intervalEvaluation) backend else null, steps, geometry)
+            val executor = Executor(program, values, if (intervalEvaluation) backend else null, steps, geometry,
+                numericPath = if (intervalEvaluation) session?.let { NumericPath(it) } else null)
             val report = executor.run()
             IntervalRun(report, executor.candidateBounds)
+        }.apply {
+            if (session != null) add("pathSolver", session.report())
         }
     }
 }
@@ -333,6 +337,7 @@ private class Executor(
     sharedGeometry: GeometryExecution? = null,
     private val axisOrder: IntArray? = null,
     private val coverage: AssertionCoverage? = null,
+    private val numericPath: NumericPath? = null,
 ) : UInterpreter<MachineState>() {
     private val limits = program.getAsJsonObject("limits") ?: JsonObject()
     private fun limit(key: String, default: Int): Int {
@@ -447,7 +452,7 @@ private class Executor(
             }
         }
         var spatialSplit: IntervalSplitHint? = null
-        val initial = MachineState(path, globals)
+        val initial = MachineState(path, globals, orderFacts = OrderFacts(numericPath = numericPath))
         initial.todo.addLast { state ->
             val result = state.pop()
             if (idealContract != null || spatialContract != null) {
@@ -701,7 +706,8 @@ private class Executor(
         if (intervalBackend != null) {
             // Order facts overapproximate this path. Only concrete re-execution
             // can decide whether the suggested input really violates the goal.
-            candidateBounds = state.orderFacts.probeBounds()
+            candidateBounds = state.orderFacts.numericPath?.probe(overrides, state.orderFacts)
+                ?: state.orderFacts.probeBounds()
         }
         return model
     }
