@@ -917,7 +917,7 @@ usvm-openscad analyze stock.scad --inputs '{}' --geometry-engine ideal-csg \
 The finite result is in `analysis.idealCsg`. A failed assertion, unsupported
 tree or missing proof leaves the question open. No replay or mesh is requested.
 
-For coverage use `--geometry-engine ideal-csg --trig-mode interval` with one real parameter,
+For coverage use `--geometry-engine ideal-csg --trig-mode interval` with one or two real parameters,
 singleton finite parameters and a model or module. This mode checks the CSG
 tree returned by the program before native meshing. The ordinary symbolic
 engine retains its checks for degenerate facets. Taylor mode and external
@@ -931,6 +931,24 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   --geometry-engine ideal-csg --trig-mode interval \
   --geometry '{"kind":"contains_box","min":[-0.1,-0.1,1],"max":[0.1,0.1,1.2]}'
 ```
+
+Two continuous inputs describe a Cartesian product. In this example the
+solid contains the probe box exactly when `x >= 2` and `y >= 4`.
+
+```sh
+# plate.scad contains x=1; y=3; cube([x,y,2]);
+usvm-openscad analyze plate.scad --inputs '{"x":{"real":[1,3]},"y":{"real":[3,5]}}' \
+  --geometry-engine ideal-csg --trig-mode interval \
+  --geometry '{"kind":"contains_box","min":[0.25,0.5,0.5],"max":[2,4,1.5]}'
+```
+
+The result is `ideal_mixed`. Each leaf records both input intervals and
+the relation proved on that region. A guard or contact may suggest a cut along one
+axis. Otherwise the machine bisects the axis with the largest remaining
+fraction of its initial width. Every child starts a fresh execution.
+A cut at `t` places `t` on the left and begins the right interval at the
+next greater binary64 value. The external solver checks and `ideal-csg-z`
+currently require a single real parameter.
 
 ### Querying a continuous box through KSMT and dReal
 
@@ -1330,8 +1348,9 @@ On a continuous input the status applies to the entire binary64 domain. Inspect
 region. Complete results are `ideal_satisfied` (exit 0), `ideal_violated`
 or `ideal_mixed` (exit 1). No native mesh or witness replay is used.
 Supply `--ideal-resolution WIDTH` to continue beyond uncertain regions
-when locating contacts. Each undecided region reaching that input width
-is retained in `unresolved`. Any remaining gap prevents a complete result
+when locating contacts. An undecided region is retained in `unresolved`
+once its width on every axis is at most `WIDTH`, in each input's own units.
+Any remaining gap prevents a complete result
 (exit 3). A budget limit can leave larger regions unassessed.
 
 ### Checking ideal Z bounds over a binary64 domain

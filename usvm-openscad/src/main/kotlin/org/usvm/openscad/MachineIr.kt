@@ -117,9 +117,11 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
             "Ideal CSG requires a standalone contract and singleton finite inputs"
         }
         if (program.has("continuousInputs") || program.has("idealZContract")) {
-            require(program["continuousInputs"]?.isJsonObject == true &&
-                program.getAsJsonObject("continuousInputs").size() == 1) {
-                "Ideal CSG coverage requires one real input"
+            val count = obj(program["continuousInputs"], "continuousInputs").size()
+            if (program.has("idealZContract") || program.has("idealSolver")) {
+                require(count == 1) { "Ideal Z coverage and external solvers require one real input" }
+            } else {
+                require(count in 1..2) { "Ideal CSG coverage requires one or two real inputs" }
             }
         }
         program["idealZContract"]?.let(::readIdealZContract)

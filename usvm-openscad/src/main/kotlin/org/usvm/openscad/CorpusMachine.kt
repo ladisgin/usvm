@@ -390,7 +390,7 @@ private class Executor(
     private val modules = if (finiteIdeal && legacy && reclaimCalls && axes.isEmpty() && echoEvents == null)
         ModuleCache() else null
     private var idealObservation: JsonObject? = null
-    private var idealEndpoint: IntervalSplitHint? = null
+    private var idealPathSplit: IntervalSplitHint? = null
     private var candidate: Outcome? = null
     private var needsGeometryReplay = false
     private var sawOuterBoundsMiss = false
@@ -419,7 +419,7 @@ private class Executor(
         report(Outcome(status, e.message ?: "Undecided interval condition", refinementSource, null)).apply {
             // A nested expression can request refinement before the path
             // returns. Prefer its own hint, then the earlier branch boundary.
-            addSplit(e.split ?: idealEndpoint)
+            addSplit(e.split ?: idealPathSplit)
         }
     } catch (e: DiagramBudgetExceeded) {
         report(Outcome("budget_exhausted", e.message ?: "Decision diagram budget exceeded", null, null))
@@ -810,8 +810,8 @@ private class Executor(
         } catch (split: OrderSplit) {
             // Only guide the next subdivision. Both children must still
             // execute from scratch and prove their own ideal CSG observation.
-            if (idealEndpoint == null && (idealContract != null || spatialContract != null))
-                idealEndpoint = split.endpointHint()
+            if (idealPathSplit == null && (idealContract != null || spatialContract != null))
+                idealPathSplit = split.endpointHint(includeInterior = overrides.size > 1)
             // Finite diagram leaves can disagree about which comparison to evaluate.
             // Retry from the same evaluated operands under each exhaustive real-order assumption.
             val resume: Action = { applyOperation(it, name, args, terminal, typeTest) }

@@ -242,11 +242,11 @@ def make_parser():
     analyze.add_argument("--interval-trace", type=positive_int, metavar="N",
                          help="report the first N interval assessments and point probes in execution order")
     analyze.add_argument("--ideal-solver", choices=("dreal", "mathsat"),
-                         help="seek and recheck a violation of a continuous ideal-csg box through KSMT")
+                         help="seek and recheck a violation of an ideal-csg box with one real input through KSMT")
     analyze.add_argument("--dreal-precision", type=float, metavar="DELTA",
                          help="positive precision for --ideal-solver dreal (default: 1e-6)")
     analyze.add_argument("--ideal-resolution", type=float, metavar="WIDTH",
-                         help="retain unresolved ideal-csg boxes at this input width and continue with their neighbours")
+                         help="retain unresolved ideal-csg boxes once every input interval is at most WIDTH wide")
     analyze.add_argument("--stl-asset", action="append", type=Path, default=[], metavar="FILE",
                          help="embed a file for computed import names in ideal-csg with 2021.01 CGAL (repeatable)")
     analyze.add_argument("--ideal-default-mirror", action="store_true",
@@ -255,7 +255,8 @@ def make_parser():
                          help="suggest up to eight loop range transitions per ideal-csg-z refinement")
     inputs = analyze.add_mutually_exclusive_group()
     inputs.add_argument("--inputs", metavar="JSON|@FILE",
-                         help='finite choices, e.g. \'{"x":[1,2],"y":{"min":1,"max":10}}\'')
+                         help='finite choices such as \'{"x":[1,2],"y":{"min":1,"max":10}}\' or intervals such as '
+                              '\'{"x":{"real":[1,2]}}\' (ideal-csg accepts one or two real inputs)')
     inputs.add_argument("--series", metavar="JSON|@FILE", help="array of finite input domain objects")
     analyze.add_argument("--reuse-ir", action="store_true", help="compile the source once per series")
     analyze.add_argument("--reuse-jvm", action="store_true", help="keep the machine JVM alive during a series")
@@ -577,8 +578,8 @@ def execute(args, *, series=None, specs=None):
     if args.dreal_precision is not None and (args.ideal_solver != "dreal"
             or not math.isfinite(args.dreal_precision) or args.dreal_precision <= 0):
         raise InputError("--dreal-precision requires --ideal-solver dreal and a positive finite value")
-    if args.ideal_solver and not (ideal_csg and continuous and args.geometry is not None):
-        raise InputError("--ideal-solver requires continuous ideal-csg and a box probe")
+    if args.ideal_solver and not (ideal_csg and len(continuous) == 1 and args.geometry is not None):
+        raise InputError("--ideal-solver requires ideal-csg with one real input and a box probe")
     if args.ideal_resolution is not None:
         if not ideal_csg or not continuous or not math.isfinite(args.ideal_resolution) or args.ideal_resolution <= 0:
             raise InputError("--ideal-resolution requires continuous ideal-csg and a positive finite input width")
@@ -588,8 +589,11 @@ def execute(args, *, series=None, specs=None):
     if finite_ideal:
         if args.geometry is None or any(len(v) != 1 for v in domains.values()):
             raise InputError("Finite ideal-csg requires --geometry and one input configuration")
-    elif (ideal_z or ideal_csg) and (args.geometry is None or len(continuous) != 1 or any(len(v) != 1 for v in domains.values())):
-        raise InputError(f"{args.geometry_engine} requires --geometry, one real input, and singleton finite inputs")
+    elif ideal_z or ideal_csg:
+        max_real = 2 if ideal_csg else 1
+        if args.geometry is None or not 1 <= len(continuous) <= max_real or any(len(v) != 1 for v in domains.values()):
+            count = "one or two real inputs" if ideal_csg else "one real input"
+            raise InputError(f"{args.geometry_engine} requires --geometry, {count}, and singleton finite inputs")
     hybrid = args.geometry_engine == "hybrid"
     if hybrid and (args.geometry is None or continuous):
         raise InputError("hybrid requires --geometry and finite inputs")

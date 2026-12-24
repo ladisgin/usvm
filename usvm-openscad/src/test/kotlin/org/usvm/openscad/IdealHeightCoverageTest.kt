@@ -9,6 +9,14 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
+// Exercise the single height axis through the same partitioner as spatial queries.
+internal fun coverIdealHeight(
+    input: String, domain: RealInterval, maxBoxes: Int, hasSteps: () -> Boolean,
+    evaluate: (RealInterval) -> JsonObject,
+): JsonObject = coverIdealDomain(mapOf(input to domain), maxBoxes, hasSteps, false, null) {
+    evaluate(it.getValue(input))
+}
+
 class IdealHeightCoverageTest {
     private fun observation(relation: String) = JsonObject().apply {
         addProperty("status", "ideal_observed")

@@ -22,19 +22,23 @@ internal class OrderSplit(val left: Any, val right: Any, val mask: Int) : Runtim
     // The order graph retains strict endpoints in its closed bounds. If
     // only equality changes the branch, separate that endpoint from the
     // rest of the input box. Never use a path-narrowed domain for the cut.
-    fun endpointHint(): IntervalSplitHint? = when {
-        left is RealInput && right is Double -> endpointHint(left, right, mask)
-        right is RealInput && left is Double -> endpointHint(right, left, reverse(mask))
+    fun endpointHint(includeInterior: Boolean = false): IntervalSplitHint? = when {
+        left is RealInput && right is Double -> boundary(left, right, mask, includeInterior)
+        right is RealInput && left is Double -> boundary(right, left, reverse(mask), includeInterior)
         else -> null
     }
 
-    private fun endpointHint(input: RealInput, edge: Double, order: Int): IntervalSplitHint? {
+    private fun boundary(input: RealInput, edge: Double, order: Int, includeInterior: Boolean): IntervalSplitHint? {
         val domain = input.domain
         if (!edge.isFinite() || domain.lower >= domain.upper) return null
         fun accepts(relation: Int) = order and relation != 0
         val cut = when {
             edge == domain.lower && accepts(EQUAL) != accepts(GREATER) -> domain.lower
             edge == domain.upper && accepts(EQUAL) != accepts(LESS) -> Math.nextDown(domain.upper)
+            // In a product, bisecting an unrelated coordinate can duplicate
+            // the same pending branch. Cut on the guard's own axis instead.
+            includeInterior && domain.lower < edge && edge < domain.upper ->
+                if (accepts(LESS) != accepts(EQUAL)) Math.nextDown(edge) else edge
             else -> return null
         }
         return IntervalSplitHint(input.name, cut)

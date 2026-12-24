@@ -125,19 +125,18 @@ internal fun analyzeIntervals(
     }
 
     val result = if (ideal) {
-        val (name, domain) = bounds.entries.single()
         val solver = program.getAsJsonObject("idealSolver")
         val mathSat = solver?.get("solver")?.asString == "mathsat"
         var tree: IdealSolverTree? = null
         // Capture only the unsplit input domain. A child region can follow
         // a different control-flow path and cannot describe its siblings.
-        val coverage = coverIdealHeight(name, domain, maxBoxes, hasSteps = { steps < maxSteps },
+        val coverage = coverIdealDomain(bounds, maxBoxes, hasSteps = { steps < maxSteps },
             spatial = program.has("idealCsgContract"), resolution = program["idealResolution"]?.asDouble) { box ->
-            if (solver != null && !mathSat && boxes == 0 && box == domain) {
+            if (solver != null && !mathSat && boxes == 0 && box == bounds) {
                 geometry.onIdealTree = { roots, contract -> tree = IdealSolverTree(roots, contract) }
             }
             try {
-                val observed = evaluate(mapOf(name to AffineValue.input(name, box)), true).report
+                val observed = evaluate(box.mapValues { (name, span) -> AffineValue.input(name, span) }, true).report
                 if (geometry.onIdealTree != null && observed["status"].asString != "ideal_observed") tree = null
                 observed
             } finally {
@@ -147,6 +146,7 @@ internal fun analyzeIntervals(
         // The real formula omits intermediate rounding. Keep its result
         // separate from coverage, even on a verified real UNSAT answer.
         if (solver != null) {
+            val (name, domain) = bounds.entries.single()
             fun replay(point: Double) =
                 if (steps >= maxSteps) null else evaluate(mapOf(name to point), false).report
             if (mathSat) {

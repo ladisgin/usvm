@@ -59,22 +59,38 @@ internal data class RegularColumn(
             (radius * (a - half).cosDegrees()).upper <= clearance.lower
     }
 
-    // On a hole normal the nearest pin normal is at distance d or more
-    // throughout this sector. Use the common radial gap only to propose
-    // boxes. Each box still requires strict membership in the entire CSG.
+    // Use the common radial gap only to propose boxes. Each box still
+    // requires strict membership in the entire CSG.
     fun candidates(hole: RegularColumn): Sequence<VolumeAxes> = sequence {
-        val d = minOf(angle.lower, 360.0 / n - angle.upper)
-        if (d < 0) return@sequence
+        val left = angle.lower
+        val right = 360.0 / n - angle.upper
+        if (left < 0 || right < 0) return@sequence
         val half = Math.PI / n
-        val lo = hole.radius.upper * cos(half)
-        val hi = radius.lower * cos(half) / cos(Math.toRadians(d))
+        val holeApothem = hole.radius.upper * cos(half)
+        val pinApothem = radius.lower * cos(half)
+        // Try the hole normal first. The closest pin normal stays at
+        // least min(left, right) degrees away throughout the arc.
+        val d = Math.toRadians(minOf(left, right))
+        yieldAll(radialBoxes(half, 0.0, holeApothem, pinApothem / cos(d)))
+
+        // The two adjacent pin normals at the limiting rotations are
+        // -right and +left degrees from the hole normal. Their bisector
+        // points to the rotating vertex at mid-arc. Along this ray both
+        // limiting facets give the same radius, even for a skewed arc.
+        if (left == right) return@sequence
+        val offset = Math.toRadians((left - right) / 2)
+        val distance = Math.toRadians((left + right) / 2)
+        yieldAll(radialBoxes(half, offset, holeApothem / cos(offset), pinApothem / cos(distance)))
+    }
+
+    private fun radialBoxes(half: Double, offset: Double, lo: Double, hi: Double): Sequence<VolumeAxes> = sequence {
         if (hi <= lo) return@sequence
         val mid = (hi + lo) / 2
         val zMid = (bottom + top).divide(two).toDouble()
         val width = minOf((hi - lo) / 8, height / 8)
         for (i in 0 until minOf(n, 8)) {
-            val normal = (2 * i + 1) * half
-            val centre = listOf(x.toDouble() + sx * mid * cos(normal), y.toDouble() + sy * mid * sin(normal), zMid)
+            val ray = (2 * i + 1) * half + offset
+            val centre = listOf(x.toDouble() + sx * mid * cos(ray), y.toDouble() + sy * mid * sin(ray), zMid)
             if (centre.all { it.isFinite() && it - width < it + width })
                 yield(centre.map { RealInterval(it - width, it + width) })
         }
