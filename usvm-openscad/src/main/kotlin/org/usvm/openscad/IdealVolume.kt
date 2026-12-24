@@ -52,6 +52,10 @@ private class VolumeProof(
     private var hasPolygonPrism = false
     private var hasSvgSweep = false
     private var hasFacet = false
+    private var columns = 0
+    private var hasIntersection = false
+    private var mayRefineRotation = false
+    private var refineRotation = false
     private var hasRectangle = false
     private var refineCap = false
     private val capHints = IdealCapHints()
@@ -98,6 +102,7 @@ private class VolumeProof(
                 ?: return Solid(op, 3, null, empty = true)
             if (primitive.movingCap != null && dimension == 3) mayRefineCap = true
             if (primitive.facet != null && dimension == 3) hasFacet = true
+            if (primitive.column != null) columns++
             return Solid(op, 3, primitive.outer, primitive = primitive)
         }
         // An unverified drawing might contribute no contour. Do not
@@ -177,6 +182,7 @@ private class VolumeProof(
                     else -> box
                 }
                 if (op == "hull" && dim == 3) hasHull = true
+                if (op == "intersection" && dim == 3 && parts.size == 2) hasIntersection = true
                 val proof = when (op) {
                     "hull" -> idealVolumeHull(n, bound, ::charge)
                     "minkowski" -> if (bound != null && probing)
@@ -274,6 +280,7 @@ private class VolumeProof(
     private fun proves(
         s: Solid, p: VolumeAxes, inside: Boolean, z: IdealProbeZ? = null, cap: IdealCapProbe? = null,
         openInterior: Boolean = false, frame: IdealPrismFrame? = null,
+        rotated: RotatedProbe? = null, columnProbe: Boolean = false,
     ): Boolean {
         charge()
         if (s.empty) return !inside
@@ -309,6 +316,19 @@ private class VolumeProof(
                 movingCap != null && cap != null && cap.motion == null -> movingCap(p, cap, openInterior)
                 else -> classify(p)
             }
+            val column = s.primitive?.column
+            if (relation == BoxRelation.UNKNOWN && column != null && (columnProbe || rotated != null)) {
+                val axis = requireNotNull(s.primitive.axis)
+                val axial = slab(p[2], axis.first, axis.second, 0.0)
+                if (inside && axial != BoxRelation.INSIDE) return false
+                if (!columnProbe && !refineRotation) {
+                    mayRefineRotation = true
+                    return false
+                }
+                val radial = classifyRotatedSection(rotated?.box ?: p, column.radius, column.n,
+                    rotated?.degrees ?: RealInterval(0.0, 0.0), ::charge)
+                return intersectRelations(listOf(axial, radial)) == if (inside) BoxRelation.INSIDE else BoxRelation.OUTSIDE
+            }
             return relation == if (inside) BoxRelation.INSIDE else BoxRelation.OUTSIDE
         }
         if (s.parts.isEmpty()) {
@@ -322,7 +342,13 @@ private class VolumeProof(
             else IdealProbeZ.through(z, p[2], s.map.translationZ)
         val localCap = if (s.map == null) cap else cap?.through(s.map.translationZ, refineMotion)
         val localFrame = if (frame == null || s.map == null) frame else s.map.prismInverse?.invoke(frame)
-        fun child(part: Solid, required: Boolean) = proves(part, q, required, localZ, localCap, openInterior, localFrame)
+        val localRotation = when {
+            s.map == null -> rotated
+            probing || columnProbe -> s.map.planarAngle?.let { RotatedProbe(p, it) }
+            else -> null
+        }
+        fun child(part: Solid, required: Boolean) =
+            proves(part, q, required, localZ, localCap, openInterior, localFrame, localRotation, columnProbe)
         return when (s.op) {
             "difference" -> if (inside) {
                 child(s.parts.first(), true) && (1 until s.parts.size).all { child(s.parts[it], false) }
@@ -565,6 +591,12 @@ private class VolumeProof(
                 optionalProof { projectedProbe(root, query) }?.let { return it }
             }
         }
+        // A second pass over the supporting planes must not consume
+        // the visits needed for an inexpensive proof in another branch.
+        if (mayRefineRotation && remaining > 0) {
+            refineRotation = true
+            retry(root, query)?.let { return it }
+        }
         capHints.split?.let(onSplit)
         return unresolved(root)
     }
@@ -680,6 +712,47 @@ private class VolumeProof(
         return null
     }
 
+    // Only a pin may be bounded from above by ignoring material removed
+    // from it. A cutter must be the entire prism, including its centre.
+    private fun column(s: Solid, upper: Boolean): RegularColumn? {
+        charge()
+        s.primitive?.let { return it.column }
+        if (upper && s.op == "difference") return s.parts.firstOrNull()?.let { column(it, true) }
+        val child = s.parts.singleOrNull() ?: return null
+        val map = s.map
+        if (map == null) return if (s.op == "union" || s.op == "difference") column(child, upper) else null
+        val local = column(child, upper) ?: return null
+        return if (map.planarAngle != null) local.rotate(map.planarAngle) else map.placeColumn?.invoke(local)
+    }
+
+    private fun unwrap(s: Solid): Solid {
+        var body = s
+        while (body.op == "union" && body.parts.size == 1) {
+            charge()
+            body = body.parts.single()
+        }
+        return body
+    }
+
+    private fun coaxial(root: Solid): Pair<RegularColumn, RegularColumn>? {
+        val body = unwrap(root)
+        if (body.op != "intersection" || body.parts.size != 2) return null
+        var candidate: Pair<RegularColumn, RegularColumn>? = null
+        for (i in 0..1) {
+            val stock = unwrap(body.parts[i])
+            if (stock.op != "difference" || stock.parts.size < 2) continue
+            val pin = column(body.parts[1 - i], true) ?: continue
+            for (j in 1 until stock.parts.size) {
+                val hole = column(stock.parts[j], false) ?: continue
+                if (!pin.matches(hole)) continue
+                if (pin.fits(hole)) return pin to hole
+                // A later concentric cut may contain the whole pin.
+                if (candidate == null || hole.radius.upper > candidate.second.radius.upper) candidate = pin to hole
+            }
+        }
+        return candidate
+    }
+
     fun check(roots: List<BoundsNode>, result: JsonObject): Boolean? {
         val root = union(roots)
         // A file with no top-level invocation supplies no tree. Do not
@@ -689,7 +762,23 @@ private class VolumeProof(
             return false
         }
         if (root.dim != dimension) rejectVolume("no ${dimension}D body")
-        val axes = witness(root) ?: return unresolved(root)
+        // Keep the original traversal budget for inexpensive witnesses.
+        // Only spend spare visits on orientation-dependent candidates.
+        var found = witness(root)
+        if (found == null && remaining > 0 && dimension == 3 && columns >= 2 &&
+            hasIntersection && root.missing == null && !opaqueMirror) {
+            val contained = optionalProof {
+                val (pin, hole) = coaxial(root) ?: return@optionalProof null
+                if (pin.fits(hole)) return@optionalProof true
+                found = pin.candidates(hole).firstOrNull { proves(root, it, true, columnProbe = true) }
+                false
+            }
+            if (contained == true) {
+                result.addProperty("emptyProof", "coaxial_prism_containment")
+                return false
+            }
+        }
+        val axes = found ?: return unresolved(root)
         result.add("witnessBox", JsonObject().apply {
             add("min", JsonArray().apply { axes.forEach { add(it.lower) } })
             add("max", JsonArray().apply { axes.forEach { add(it.upper) } })

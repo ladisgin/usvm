@@ -61,6 +61,7 @@ internal fun idealSpatialObservation(
     var canClip = false
     fun classify(
         node: BoundsNode, box: GeometryBox, translated: Boolean = false, limiting: Boolean = roots.size == 1,
+        rotated: Boolean = false,
     ): BoxRelation {
         visits++
         if (limiting && node.operator == "cube") canClip = true
@@ -74,9 +75,12 @@ internal fun idealSpatialObservation(
             }
         }
         if (!movingCap && node.operator == "cylinder") movingCap = hasMovingCylinderCap(node)
-        if (!canCheckFacet && node.operator == "cylinder") canCheckFacet = needsIdealFacets(node, vertexTest = true)
+        if (!canCheckFacet && node.operator == "cylinder")
+            canCheckFacet = rotated || needsIdealFacets(node, vertexTest = true)
         return classifyGeometry(node.operator, node.labels, node.values, node.children.size, box,
-            allowEmptyCylinder = true, ideal = true) { index, local -> classify(node.children[index], local, moving, passLimit) }
+            allowEmptyCylinder = true, ideal = true) { index, local ->
+            classify(node.children[index], local, moving, passLimit, rotated || node.operator == "rotate")
+        }
     }
     val result = JsonObject()
     val probe = contract.probe

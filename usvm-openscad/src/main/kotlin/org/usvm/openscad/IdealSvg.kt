@@ -9,8 +9,8 @@ private val half = RealInterval(.5, .5)
 private fun span(points: List<VolumeAxes>, i: Int) =
     RealInterval(points.minOf { it[i].lower }, points.maxOf { it[i].upper })
 
-// A cubic and every chord between samples lie in the convex hull of its
-// controls. If that hull stays to the left of the probe, net crossings
+// A cubic lies in its control hull, an arc in its enclosing box. These
+// convex sets include every chord between samples. To the left of a probe, net crossings
 // of a leftward ray depend only on the two endpoints, even at a turn.
 private class SvgEdge(private val points: List<VolumeAxes>) {
     val a = points.first()
@@ -22,8 +22,8 @@ private class SvgEdge(private val points: List<VolumeAxes>) {
         if (y.upper < py.lower || y.lower > py.upper || x.lower > px.upper) return 0
         val left = x.upper < px.lower
         val cross = if (left) null else {
-            // Only contract a cubic to its chord when its entire control
-            // hull misses the box. A separating axis is the chord normal.
+            // Only contract a curve to its chord when the entire enclosure
+            // misses the box. A separating axis is the chord normal.
             val dx = b[0] - a[0]
             val dy = b[1] - a[1]
             fun project(x: RealInterval, y: RealInterval) = dx * (y - a[1]) - dy * (x - a[0])

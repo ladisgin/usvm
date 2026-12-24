@@ -9,7 +9,8 @@ import javax.xml.stream.XMLStreamException
 import javax.xml.stream.XMLStreamReader
 
 /** One shape in millimetres, before reflecting Y. A line has two points,
- * a cubic four. Each end is an exclusive index in the segment list. */
+ * a cubic four. An arc has its entire bounding box between its endpoints.
+ * Each end is an exclusive index in the segment list. */
 internal class IdealSvgPath(
     val height: RealInterval, val segments: List<List<VolumeAxes>>, val ends: List<Int>,
 )
@@ -62,13 +63,40 @@ private fun XMLStreamReader.viewport(): SvgViewport? {
     return SvgViewport(mm, mm / v[3])
 }
 
+private class SvgArc(val rx: RealInterval, val ry: RealInterval, val large: Boolean) {
+    fun enclosure(a: VolumeAxes, b: VolumeAxes): VolumeAxes? {
+        val delta = List(2) { i -> b[i] - a[i] }
+        // In 2021.01 nearly equal endpoint directions can round to the
+        // same angle and turn a short arc into a complete revolution.
+        // Decline ill-conditioned chords below a relative length guard.
+        val guard = maxOf(rx.upper, ry.upper) * 1e-6
+        if (delta.all { it.lower <= guard && it.upper >= -guard }) return null
+        fun magnitude(x: RealInterval) = RealInterval(0.0, maxOf(-x.lower, x.upper))
+        val chord = magnitude(delta[0]) + magnitude(delta[1])
+        val radius = RealInterval(minOf(rx.lower, ry.lower), maxOf(rx.upper, ry.upper))
+        // Map the ellipse to a unit circle. A minor arc lies in the disk
+        // with its chord as diameter. Mapping back costs at most rMax/rMin,
+        // independent of rotation, sweep and SVG's uniform radius correction.
+        val diameter = (chord * radius / radius).upper
+        if (!large) {
+            val half = RealInterval(.5, .5)
+            return List(2) { i -> (a[i] + b[i] + RealInterval(-diameter, diameter)) * half }
+        }
+        // A major arc is within a full ellipse diameter of its start.
+        // If the supplied radii were too small, SVG enlarges them until
+        // the normalized chord is a diameter, bounded as above.
+        val reach = maxOf(2 * radius.upper, diameter)
+        return List(2) { i -> a[i] + RealInterval(-reach, reach) }
+    }
+}
+
 private fun contour(text: String, viewport: SvgViewport, polygon: Boolean, charge: () -> Unit): IdealSvgPath? {
     var index = 0
     var canFollowWithDot = false
     fun space() {
         while (index < text.length && text[index].isWhitespace()) index++
     }
-    fun coordinate(afterCommand: Boolean): RealInterval? {
+    fun coordinate(afterCommand: Boolean, flag: Boolean = false): RealInterval? {
         val start = index
         space()
         if (!afterCommand) {
@@ -87,6 +115,7 @@ private fun contour(text: String, viewport: SvgViewport, polygon: Boolean, charg
             }
         }
         val token = decimal.matchAt(text, index)?.value ?: return null
+        if (flag && token != "0" && token != "1") return null
         // In a path the native importer treats the minus after uppercase
         // E as the start of another coordinate.
         if (!polygon && "E-" in token) return null
@@ -99,6 +128,7 @@ private fun contour(text: String, viewport: SvgViewport, polygon: Boolean, charg
     val ends = mutableListOf<Int>()
     var current: VolumeAxes = emptyList()
     var start: VolumeAxes? = null
+    var previousControl: VolumeAxes? = null
     var command = ' '
     while (segments.size < 512) {
         val before = index
@@ -112,7 +142,8 @@ private fun contour(text: String, viewport: SvgViewport, polygon: Boolean, charg
         val move = command == 'M' || command == 'm'
         val count = when (command) {
             'M', 'm' -> if (start == null) 1 else return null
-            'L', 'l' -> if (start != null) 1 else return null
+            'L', 'l', 'A', 'a' -> if (start != null) 1 else return null
+            'S', 's' -> if (start != null) 2 else return null
             'C', 'c' -> if (start != null) 3 else return null
             'Z', 'z' -> {
                 val origin = start ?: return null
@@ -132,22 +163,40 @@ private fun contour(text: String, viewport: SvgViewport, polygon: Boolean, charg
                 // subpath's origin, without a connecting edge.
                 current = origin
                 start = null
+                previousControl = null
                 command = ' '
                 continue
             }
             else -> return null
         }
         val points = mutableListOf(current)
+        if (command == 'S' || command == 's') {
+            charge()
+            val previous = previousControl
+            points.add(if (previous == null) current else List(2) { i -> current[i] + (current[i] - previous[i]) })
+        }
+        val arc = if (command == 'A' || command == 'a') {
+            repeat(3) { charge() }
+            val rx = coordinate(explicit) ?: return null
+            val ry = coordinate(false) ?: return null
+            if (rx.lower <= 0 || ry.lower <= 0) return null
+            coordinate(false) ?: return null // x-axis rotation
+            val large = coordinate(false, flag = true) ?: return null
+            coordinate(false, flag = true) ?: return null // sweep
+            SvgArc(rx, ry, large.lower == 1.0)
+        } else null
         for (p in 0 until count) {
             charge()
             // All relative control points refer to the previous endpoint.
             val point = List(2) { axis ->
-                val x = coordinate(explicit && p == 0 && axis == 0) ?: return null
+                val x = coordinate(arc == null && explicit && p == 0 && axis == 0) ?: return null
                 if (current.isEmpty() || command.isUpperCase()) x else current[axis] + x
             }
-            if (point.any { it.lower < -4096 || it.upper > 4096 }) return null
             points.add(point)
         }
+        if (arc != null) points.add(1, arc.enclosure(current, points.last()) ?: return null)
+        if (points.any { point -> point.any { it.lower < -4096 || it.upper > 4096 } }) return null
+        previousControl = if (points.size == 4) points[2] else null
         if (move) start = points.last() else segments.add(points)
         current = points.last()
         if (command == 'M') command = 'L'
@@ -241,6 +290,7 @@ private fun XMLStreamReader.readContour(charge: () -> Unit): IdealSvgPath? {
                         path = if (polygon) "M${raw}Z" else raw
                     }
                     "g" -> Unit
+                    "title" -> if (stack.last() != "svg" || attributeCount != 0) return null
                     "defs", "namedview" -> if (stack.last() != "svg") return null
                     else -> return null
                 }
@@ -251,7 +301,7 @@ private fun XMLStreamReader.readContour(charge: () -> Unit): IdealSvgPath? {
             stack.add(tag)
         }
         XMLStreamConstants.END_ELEMENT -> stack.removeAt(stack.lastIndex)
-        XMLStreamConstants.CHARACTERS -> if (!isWhiteSpace) return null
+        XMLStreamConstants.CHARACTERS -> if (!isWhiteSpace && stack.lastOrNull() != "title") return null
         XMLStreamConstants.END_DOCUMENT -> break
         else -> return null
     }

@@ -22,6 +22,8 @@ internal class VolumeMap(
     val inverse: ((VolumeAxes) -> VolumeAxes)?,
     val translationZ: AffineValue? = null,
     val prismInverse: ((IdealPrismFrame) -> IdealPrismFrame?)? = null,
+    val planarAngle: RealInterval? = null,
+    val placeColumn: ((RegularColumn) -> RegularColumn?)? = null,
 )
 
 // The determinant is the product of the pivots. Each pivot must
@@ -70,6 +72,7 @@ internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap {
             { p -> List(dim) { p[it] * scale[it] + shift[it] } },
             { p -> List(dim) { (p[it] - shift[it]) / scale[it] } },
             translationZ, { it.inverse(scale, shift, rawShift) },
+            placeColumn = if (rawShift != null && dim == 3) ({ it.translate(shift) }) else null,
         )
     }
     fun arg(key: String) = geometryArguments(node.labels, node.values, listOf(key))[key]
@@ -142,7 +145,8 @@ internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap {
                 q.take(dim)
             }, { p -> inverseEuler(padded(p), angles).take(dim) },
                 if (angles[0] == zero && angles[1] == zero) unchangedZ else null,
-                prismInverse = { it.unrotate(angles) })
+                prismInverse = { it.unrotate(angles) },
+                planarAngle = angles[2].takeIf { dim == 3 && angles[0] == zero && angles[1] == zero })
         }
         else -> rejectVolume("unsupported transform")
     }
@@ -164,6 +168,7 @@ internal class VolumePrimitive(
     val prism: IdealPrismMotion? = null,
     val facet: IdealFacetMotion? = null,
     val rectangle: ((IdealPrismFrame, Boolean) -> BoxRelation)? = null,
+    val column: RegularColumn? = null,
     val classify: (VolumeAxes) -> BoxRelation,
 )
 
@@ -315,8 +320,9 @@ internal fun volumePrimitive(node: BoundsNode, chargeFacet: (() -> Unit)? = null
     val z = height?.let { span(it, centered) }
     // Only a fixed, explicit fragment count identifies the supporting planes.
     // Below the tiny-radius cutoff OpenSCAD may use a triangle regardless of fn.
-    val section = if (chargeFacet != null && ends.size == 1 && minRadius >= .001 &&
-        fn != null && fn in 3.0..256.0 && fn == Math.rint(fn)) sections[fn.toInt()] else null
+    val sides = if (ends.size == 1 && minRadius >= .001 && fn != null &&
+        fn in 3.0..256.0 && fn == Math.rint(fn)) fn.toInt() else null
+    val section = if (chargeFacet != null && sides != null) sections[sides] else null
     val kernel = if (section != null && requireNotNull(fn).toInt() % 2 == 0) {
         val halfHeight = height?.times(half)
         val centre = listOf(zero, zero, if (centered) zero else halfHeight ?: zero)
@@ -352,7 +358,11 @@ internal fun volumePrimitive(node: BoundsNode, chargeFacet: (() -> Unit)? = null
         IdealFacetMotion(fn.toInt(), number(raw), "d" in radii, (raw as? AffineValue)?.motion,
             requireNotNull(z).first, z.second, requireNotNull(chargeFacet))
     } else null
-    return VolumePrimitive(bounds, kernel, axis = z, movingCap = moving, facet = facet) { p ->
+    val column = if (sides != null && height != null && height.lower > minGuardedCylinderHeight &&
+        height.lower == height.upper && (radii == setOf("r") || radii == setOf("d"))) {
+        RegularColumn(sides, ends.single(), number(a[radii.single()]), "d" in radii, height.lower, centered)
+    } else null
+    return VolumePrimitive(bounds, kernel, axis = z, movingCap = moving, facet = facet, column = column) { p ->
         relation(p, if (z == null) BoxRelation.INSIDE else slab(p[2], z.first, z.second, 0.0))
     }
 }

@@ -24,12 +24,11 @@ internal fun idealVolumeMirror(node: BoundsNode, dim: Int, number: (Any?) -> Rea
     }
     // A reflection normal to one planar axis merely changes its sign.
     // Oblique mirrors keep only the ordinary interval map.
-    if (dim == 2) {
-        val axis = normal.indices.singleOrNull { normal[it].lower != 0.0 || normal[it].upper != 0.0 }
-        if (axis != null) {
-            val scale = List(dim) { if (it == axis) -one else one }
-            return VolumeMap(::reflect, ::reflect, prismInverse = { it.inverse(scale, List(dim) { zero }, null) })
-        }
+    val axis = normal.indices.singleOrNull { normal[it].lower != 0.0 || normal[it].upper != 0.0 }
+    if (dim == 2 && axis != null) {
+        val scale = List(dim) { if (it == axis) -one else one }
+        return VolumeMap(::reflect, ::reflect, prismInverse = { it.inverse(scale, List(dim) { zero }, null) })
     }
-    return VolumeMap(::reflect, ::reflect)
+    return VolumeMap(::reflect, ::reflect,
+        placeColumn = if (dim == 3 && axis != null && axis < 2) ({ it.reflect(axis) }) else null)
 }
