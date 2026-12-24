@@ -2,6 +2,7 @@ package org.usvm.openscad
 
 import io.ksmt.KContext
 import io.ksmt.expr.KExpr
+import io.ksmt.solver.mathsat.KMathSatTrig
 import io.ksmt.sort.KBoolSort
 import io.ksmt.sort.KRealSort
 import org.usvm.approximation.RealInterval
@@ -27,6 +28,36 @@ private fun BoundsNode.smtArguments(vararg names: String): Map<String, Any?>? {
     }
 }
 
+private fun KContext.trigTerm(
+    origin: IdealTrigOrigin, input: RealInput, variable: KExpr<KRealSort>, trig: KMathSatTrig,
+): KExpr<KRealSort>? {
+    fun step(x: KExpr<KRealSort>, op: String, value: Double): KExpr<KRealSort> {
+        val k = idealSmtNumber(value)
+        return when (op) {
+            "+" -> x + k
+            "-" -> x - k
+            "reverseMinus" -> k - x
+            "*" -> x * k
+            "/" -> x / k
+            else -> error("Unknown scalar transformation")
+        }
+    }
+    return when (origin) {
+        is IdealTrigOrigin.Wave -> {
+            if (origin.angle.input != input) return null
+            val degrees = origin.angle.fold(variable, ::step)
+            if (origin.sine) trig.sinDegrees(degrees) else trig.cosDegrees(degrees)
+        }
+        is IdealTrigOrigin.Transform ->
+            step(trigTerm(origin.source, input, variable, trig) ?: return null, origin.op, origin.k)
+        is IdealTrigOrigin.Sum -> {
+            val left = trigTerm(origin.left, input, variable, trig) ?: return null
+            val right = trigTerm(origin.right, input, variable, trig) ?: return null
+            if (origin.subtract) left - right else left + right
+        }
+    }
+}
+
 /**
  * Look for a violating placement of one axis-aligned box over the reals.
  * The caller bounds the input. Real multiplication and affine operations
@@ -35,7 +66,7 @@ private fun BoundsNode.smtArguments(vararg names: String): Map<String, Any?>? {
  */
 internal fun idealSmtViolation(
     ctx: KContext, variable: KExpr<KRealSort>, name: String, domain: RealInterval,
-    roots: List<BoundsNode>, contract: IdealSpatialContract,
+    roots: List<BoundsNode>, contract: IdealSpatialContract, trig: KMathSatTrig? = null,
 ): KExpr<KBoolSort>? = with(ctx) {
     val dim = contract.dimension
     val probe = contract.probe?.box?.axes ?: return null
@@ -51,6 +82,8 @@ internal fun idealSmtViolation(
         val expression = when {
             value.input == input -> variable
             value.origin == ScalarOrigin.Square(input) -> variable * variable
+            value.origin is IdealTrigOrigin ->
+                trigTerm(value.origin, input, variable, trig ?: return null) ?: return null
             value.roundedOnce || value.error.signum() == 0 -> {
                 val slope = value.coefficients[input]?.takeIf { value.coefficients.size == 1 } ?: return null
                 fun exactDouble(n: BigDecimal) =

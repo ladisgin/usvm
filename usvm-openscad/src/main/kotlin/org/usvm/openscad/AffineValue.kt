@@ -131,7 +131,11 @@ internal data class AffineValue(
 
     fun negated(): AffineValue = scaled(-BigDecimal.ONE).copy(
         bounds = -bounds, input = null, motion = motion?.append("*", -1.0),
-        origin = if (origin is DiscreteInput) origin.copy(negated = !origin.negated) else null,
+        origin = when (origin) {
+            is DiscreteInput -> origin.copy(negated = !origin.negated)
+            is IdealTrigOrigin -> origin.transform("*", -1.0)
+            else -> null
+        },
     )
 
     fun enclose(facts: OrderFacts, interval: RealInterval): RealInterval {

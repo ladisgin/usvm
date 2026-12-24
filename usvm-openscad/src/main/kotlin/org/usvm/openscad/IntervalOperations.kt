@@ -370,7 +370,8 @@ private fun intervalOperation(
             first is Number -> right.motion?.append(op, first.toDouble(), constantFirst = true)
             else -> null
         }
-        return if (origin == null && motion == null) result else result.copy(origin = origin, motion = motion)
+        val tracked = origin ?: IdealTrigOrigins.linear(op, first, second)
+        return if (tracked == null && motion == null) result else result.copy(origin = tracked, motion = motion)
     }
 
     return try {
@@ -474,7 +475,8 @@ private fun intervalOperation(
                 val angle = a()
                 val range = backend.enclose(TrigonometricFunction.valueOf(op.uppercase()), AngleUnit.DEGREES, angle)
                 if (backend === IntervalRealTheory && first is AffineValue && op != "tan") {
-                    first.periodic(op == "sin", angle, range, facts)
+                    val sine = op == "sin"
+                    IdealTrigOrigins.wave(first, sine, first.periodic(sine, angle, range, facts))
                 } else range
             }
             "exp" -> IntervalFunctions.exponential(a())

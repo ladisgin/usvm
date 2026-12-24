@@ -968,6 +968,52 @@ Use `-PksmtDrealJar=/absolute/path/to/ksmt-dreal-0.5.26.jar` to build with the
 module from a separate KSMT checkout. Set `USVM_TEST_DREAL` to run the native
 integration test with the installed CLI.
 
+### Checking symbolic angles through KSMT and MathSAT 5
+
+Set `USVM_MATHSAT` to a MathSAT 5 executable or put `mathsat` on PATH. The
+[adapter](vendor/ksmt-mathsat/README.md) uses SMT-LIB over stdin. The binary
+is a separate dependency under the MathSAT research and evaluation license.
+Use `-PksmtMathSatJar=/absolute/path/to/ksmt-mathsat-0.5.26.jar` to build
+against a local KSMT module. Set `USVM_TEST_MATHSAT` for native CLI tests.
+
+* For continuous assertions, `--trig-check mathsat` checks each interval
+  or Taylor enclosure. It quantifies over the corresponding radian interval
+  with exact rational endpoints scaled by π/180 for degrees. The query uses
+  `sin` and `pi`, represents cos(t) as sin(π/2 − t), and tests both signs
+  of the denominator for tangent. A pole prevents certification. As with
+  the other oracles, only UNSAT certifies the real enclosure. See
+  `analysis.theoryUnknownReasons` for counts by diagnostic, including timeouts.
+* For ideal CSG box properties, use `--ideal-solver mathsat`. The solver
+  checks existence of a violation over the original real parameter domain.
+  The same box primitives as for dReal are available, with additional
+  support for sine and cosine of a parameter transformed by up to 16 scalar
+  operations. The waves may be added, subtracted and transformed by constants
+  (up to 32 expression nodes). Nested trigonometry, tangent in the geometry
+  formula and arbitrary rotations are outside this fragment.
+
+```sh
+# angle.scad contains module part(a) { translate([sin(a),0]) square(1); }
+usvm-openscad analyze angle.scad --module part --inputs '{"a":{"real":[0,180]}}' \
+  --geometry-engine ideal-csg --trig-mode interval --ideal-solver mathsat \
+  --geometry '{"kind":"disjoint_box","min":[1.5,0.25],"max":[2.5,0.75]}'
+```
+
+The additional interval execution records trigonometric expressions after
+the coverage pass. It consumes the remaining step budget and is counted by
+`solverBoxChecks` and traced as `solver_box`. The original coverage and exit
+code retain their meaning. The overall `--timeout` includes this work.
+
+`analysis.idealSolver.domainStatus` records the initial two-second query.
+MathSAT 5.6.20 cannot extract transcendental models. After SAT the adapter
+checks point equalities and narrows the parameter interval using satisfiable
+subqueries. After a domain timeout it tries one independent equality at the
+midpoint. Other errors yield unknown. Each subquery gets up to 400 ms with
+a total budget of five seconds and 24 checks including the domain query.
+A satisfiable equality establishes existence for the real formula, recorded
+in `status`. A `witness` additionally requires a violated observation on the
+original program at the same point. Neither a real answer nor an individual
+point classifies the full binary64 domain.
+
 ### Supported ideal CSG queries
 
 * For a planar model, `{"kind":"nonempty","dimension":2}` asks for

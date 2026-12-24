@@ -67,20 +67,28 @@ object CorpusMachine {
         require(program.has("continuousInputs") && selection.isJsonPrimitive && selection.asJsonPrimitive.isString) {
             "trigCheck requires continuousInputs and a solver name"
         }
-        val solver = when (selection.asString) {
-            "cvc5" -> TrigSolver.CVC5
-            "dreal" -> TrigSolver.DREAL
+        val reasons = JsonObject()
+        val oracle = when (selection.asString) {
+            "mathsat" -> MathSatTrigOracle { reason ->
+                reasons.addProperty(reason, (reasons[reason]?.asLong ?: 0L) + 1)
+            }
+            "cvc5", "dreal" -> {
+                val solver = TrigSolver.valueOf(selection.asString.uppercase())
+                val executable = System.getenv("USVM_" + solver.name) ?: selection.asString
+                SmtLibTrigOracle(solver, executable, timeoutMillis = 5000)
+            }
             else -> throw IllegalArgumentException("Unknown trigCheck solver")
         }
-        val executable = System.getenv("USVM_" + solver.name) ?: selection.asString
-        val oracle = SmtLibTrigOracle(solver, executable, timeoutMillis = 5000)
         val answers = JsonObject()
         val backend = SolverCheckedRealTheory(base = base, oracle = { query ->
             oracle.check(query).also { answer ->
                 answers.addProperty(answer.name, (answers[answer.name]?.asLong ?: 0L) + 1)
             }
         })
-        return analyzeWithBackend(program, backend).apply { add("theoryAnswers", answers) }
+        return analyzeWithBackend(program, backend).apply {
+            add("theoryAnswers", answers)
+            if (reasons.size() != 0) add("theoryUnknownReasons", reasons)
+        }
     }
 
     fun analyze(program: JsonObject, backend: RealTheoryBackend): JsonObject {

@@ -143,11 +143,15 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
     program["idealSolver"]?.let {
         val option = obj(it, "idealSolver")
         val delta = option["precision"]
-        require(option.keySet() == setOf("solver", "precision") && name(option["solver"], "solver") == "dreal" &&
-            delta.isJsonPrimitive && delta.asJsonPrimitive.isNumber && delta.asDouble.isFinite() && delta.asDouble > 0 &&
-            program.has("continuousInputs") && program.has("idealCsgContract") &&
+        val configured = when (name(option["solver"], "solver")) {
+            "dreal" -> option.keySet() == setOf("solver", "precision") && delta.isJsonPrimitive &&
+                delta.asJsonPrimitive.isNumber && delta.asDouble.isFinite() && delta.asDouble > 0
+            "mathsat" -> option.keySet() == setOf("solver")
+            else -> false
+        }
+        require(configured && program.has("continuousInputs") && program.has("idealCsgContract") &&
             readIdealCsgContract(program["idealCsgContract"]).probe != null) {
-            "Expected a continuous ideal CSG box and positive dReal precision"
+            "Expected a continuous ideal CSG box and MathSAT or dReal with a positive precision"
         }
     }
     program["idealResolution"]?.let {

@@ -18,8 +18,14 @@ if (ksmtDRealJar == null) {
     kotlin.sourceSets.getByName("main").kotlin.srcDir("vendor/ksmt-dreal")
 }
 
+val ksmtMathSatJar = providers.gradleProperty("ksmtMathSatJar").orNull
+if (ksmtMathSatJar == null) {
+    kotlin.sourceSets.getByName("main").kotlin.srcDir("vendor/ksmt-mathsat")
+}
+
 dependencies {
     if (ksmtDRealJar != null) implementation(files(ksmtDRealJar))
+    if (ksmtMathSatJar != null) implementation(files(ksmtMathSatJar))
     implementation(project(":usvm-core"))
     implementation(Libs.gson)
 }

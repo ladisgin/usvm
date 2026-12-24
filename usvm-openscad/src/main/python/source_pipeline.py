@@ -235,13 +235,13 @@ def make_parser():
                          help="use finite choices, interval bounds or Taylor series bounds")
     analyze.add_argument("--taylor-terms", type=int,
                          help="nonzero terms in each sine/cosine series, from 1 to 12 (default: 5)")
-    analyze.add_argument("--trig-check", choices=("cvc5", "dreal"),
+    analyze.add_argument("--trig-check", choices=("cvc5", "dreal", "mathsat"),
                          help="require an external solver to certify forward-trigonometric intervals")
     analyze.add_argument("--interval-max-boxes", type=positive_int,
                          help="maximum number of boxes assessed over continuous inputs")
     analyze.add_argument("--interval-trace", type=positive_int, metavar="N",
                          help="report the first N interval assessments and point probes in execution order")
-    analyze.add_argument("--ideal-solver", choices=("dreal",),
+    analyze.add_argument("--ideal-solver", choices=("dreal", "mathsat"),
                          help="seek and recheck a violation of a continuous ideal-csg box through KSMT")
     analyze.add_argument("--dreal-precision", type=float, metavar="DELTA",
                          help="positive precision for --ideal-solver dreal (default: 1e-6)")
@@ -668,7 +668,9 @@ def execute(args, *, series=None, specs=None):
     if hybrid:
         program["hybridGeometry"] = True
     if args.ideal_solver:
-        program["idealSolver"] = dict(solver=args.ideal_solver, precision=args.dreal_precision or 1e-6)
+        program["idealSolver"] = dict(solver=args.ideal_solver)
+        if args.ideal_solver == "dreal":
+            program["idealSolver"]["precision"] = args.dreal_precision or 1e-6
     if args.ideal_resolution is not None:
         program["idealResolution"] = args.ideal_resolution
     if args.batch_splits:

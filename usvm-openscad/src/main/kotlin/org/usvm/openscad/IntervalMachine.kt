@@ -74,16 +74,17 @@ internal fun analyzeIntervals(
     var peakDepth = 0
     var boxes = 0
     var points = 0L
+    var solverBoxes = 0
     var unresolved: JsonObject? = null
 
     // Neither the affine abstraction nor midpoint arithmetic preserves signed
     // zero. Only replace axes fixed at zero in the original input domain.
     val fixedZeros = bounds.filterValues { it.lower == 0.0 && it.upper == 0.0 }.mapValues { it.value.lower }
 
-    fun evaluate(region: Map<String, Any>, intervalEvaluation: Boolean): IntervalRun {
+    fun evaluate(region: Map<String, Any>, intervalEvaluation: Boolean, solverBox: Boolean = false): IntervalRun {
         val values = if (ideal || fixedZeros.isEmpty()) region else region + fixedZeros
         if (steps >= maxSteps) throw IntervalStepLimit()
-        if (intervalEvaluation) boxes++ else points++
+        if (solverBox) solverBoxes++ else if (intervalEvaluation) boxes++ else points++
         var idealZ: JsonObject? = null
         if (!ideal && trace.size() < traceLimit) geometry.onUnresolvedZ = { if (idealZ == null) idealZ = it }
         val run = try {
@@ -96,7 +97,7 @@ internal fun analyzeIntervals(
         val report = run.report
         val metrics = report.getAsJsonObject("metrics")
         if (trace.size() < traceLimit) trace.add(JsonObject().apply {
-            addProperty("kind", if (intervalEvaluation) "box" else "point")
+            addProperty("kind", if (solverBox) "solver_box" else if (intervalEvaluation) "box" else "point")
             add("inputs", JsonObject().apply {
                 val traceInputs = if (intervalEvaluation) region else values
                 for ((name, value) in traceInputs) {
@@ -126,12 +127,13 @@ internal fun analyzeIntervals(
     val result = if (ideal) {
         val (name, domain) = bounds.entries.single()
         val solver = program.getAsJsonObject("idealSolver")
+        val mathSat = solver?.get("solver")?.asString == "mathsat"
         var tree: IdealSolverTree? = null
         // Capture only the unsplit input domain. A child region can follow
         // a different control-flow path and cannot describe its siblings.
         val coverage = coverIdealHeight(name, domain, maxBoxes, hasSteps = { steps < maxSteps },
             spatial = program.has("idealCsgContract"), resolution = program["idealResolution"]?.asDouble) { box ->
-            if (solver != null && boxes == 0 && box == domain) {
+            if (solver != null && !mathSat && boxes == 0 && box == domain) {
                 geometry.onIdealTree = { roots, contract -> tree = IdealSolverTree(roots, contract) }
             }
             try {
@@ -145,9 +147,28 @@ internal fun analyzeIntervals(
         // The real formula omits intermediate rounding. Keep its result
         // separate from coverage, even on a verified real UNSAT answer.
         if (solver != null) {
-            coverage.add("idealSolver", checkIdealSolver(tree, name, domain, solver["precision"].asDouble) { point ->
+            fun replay(point: Double) =
                 if (steps >= maxSteps) null else evaluate(mapOf(name to point), false).report
-            })
+            if (mathSat) {
+                // Keeping trigonometric provenance can distinguish diagram leaves with
+                // equal enclosures. Record it separately so coverage stays unchanged.
+                var exhausted = steps >= maxSteps
+                if (!exhausted) {
+                    geometry.onIdealTree = { roots, contract -> tree = IdealSolverTree(roots, contract) }
+                    try {
+                        val observed = IdealTrigOrigins.withTracking {
+                            evaluate(mapOf(name to AffineValue.input(name, domain)), true, solverBox = true).report
+                        }
+                        exhausted = observed["status"].asString == "budget_exhausted"
+                        if (observed["status"].asString != "ideal_observed") tree = null
+                    } finally {
+                        geometry.onIdealTree = null
+                    }
+                }
+                coverage.add("idealSolver", checkIdealMathSat(tree, name, domain, exhausted, ::replay))
+            } else {
+                coverage.add("idealSolver", checkIdealSolver(tree, name, domain, solver["precision"].asDouble, ::replay))
+            }
         }
         coverage
     } else try {
@@ -179,6 +200,7 @@ internal fun analyzeIntervals(
     if (traceLimit > 0) result.add("intervalTrace", trace)
     result.add("metrics", JsonObject().apply {
         addProperty("boxesChecked", boxes)
+        if (solverBoxes > 0) addProperty("solverBoxChecks", solverBoxes)
         addProperty("pointsChecked", points)
         addProperty("steps", steps)
         addProperty("forks", forks)

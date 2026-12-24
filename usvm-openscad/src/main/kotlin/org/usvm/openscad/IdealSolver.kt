@@ -51,13 +51,26 @@ internal fun checkIdealSolver(
     val point = if (lo == hi) {
         if (domain.lower == domain.upper) domain.lower else lo
     } else (lo * 0.5 + hi * 0.5).coerceIn(lo, hi)
-    val checked = evaluate(point) ?: return answer("delta-sat", "No steps left to check a point")
+    return confirmIdealPoint(result, "delta-sat", name, point, evaluate)
+}
+
+internal fun confirmIdealPoint(
+    result: JsonObject, status: String, name: String, point: Double, evaluate: (Double) -> JsonObject?,
+): JsonObject {
+    fun answer(reason: String) = result.apply {
+        addProperty("status", status)
+        addProperty("reason", reason)
+    }
+    val checked = evaluate(point) ?: return answer("No steps left to check a point")
     result.addProperty("point", point)
+    if (checked["status"].asString == "budget_exhausted") {
+        return answer("Budget exhausted while checking the point on the original program")
+    }
     if (checked["status"].asString != "ideal_observed" ||
         checked.getAsJsonObject("idealCsg")?.get("relation")?.asString != "violated") {
-        return answer("delta-sat", "The original program did not confirm the violation")
+        return answer("The original program did not confirm the violation")
     }
     result.add("witness", JsonObject().apply { addProperty(name, point) })
     result.add("observation", checked["idealCsg"])
-    return answer("delta-sat", "Violation confirmed on the original ideal CSG program")
+    return answer("Violation confirmed on the original ideal CSG program")
 }

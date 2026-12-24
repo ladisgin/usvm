@@ -94,6 +94,10 @@ internal data class RoundedMotion private constructor(
 
     fun at(x: Double): Double = steps.fold(x) { value, step -> step.apply(value) }
 
+    // Replay the argument of a trigonometric function in real arithmetic.
+    fun <T> fold(initial: T, combine: (T, String, Double) -> T): T =
+        steps.fold(initial) { value, step -> combine(value, step.op, step.k) }
+
     fun append(op: String, k: Double, constantFirst: Boolean = false): RoundedMotion? {
         if (steps.size >= 16 || !k.isFinite()) return null
         val operation = when (op) {
