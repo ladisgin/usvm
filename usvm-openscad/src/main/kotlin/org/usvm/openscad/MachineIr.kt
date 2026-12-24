@@ -140,6 +140,16 @@ internal fun validateMachineIr(program: JsonObject, assertionLocations: MutableS
             "idealDefaultMirror requires an ideal CSG contract and a matching OpenSCAD 2021.01 CGAL profile"
         }
     }
+    program["idealSolver"]?.let {
+        val option = obj(it, "idealSolver")
+        val delta = option["precision"]
+        require(option.keySet() == setOf("solver", "precision") && name(option["solver"], "solver") == "dreal" &&
+            delta.isJsonPrimitive && delta.asJsonPrimitive.isNumber && delta.asDouble.isFinite() && delta.asDouble > 0 &&
+            program.has("continuousInputs") && program.has("idealCsgContract") &&
+            readIdealCsgContract(program["idealCsgContract"]).probe != null) {
+            "Expected a continuous ideal CSG box and positive dReal precision"
+        }
+    }
     program["idealResolution"]?.let {
         require(program.has("idealCsgContract") && program.has("continuousInputs") &&
             it.isJsonPrimitive && it.asJsonPrimitive.isNumber && it.asDouble.isFinite() && it.asDouble > 0.0) {

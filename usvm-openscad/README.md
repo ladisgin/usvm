@@ -932,6 +932,44 @@ usvm-openscad analyze cut.scad --inputs '{"d":{"real":[-0.01,0.01]}}' \
   --geometry '{"kind":"contains_box","min":[-0.1,-0.1,1],"max":[0.1,0.1,1.2]}'
 ```
 
+### Querying a continuous box through KSMT and dReal
+
+Add `--ideal-solver dreal` to seek a violation of a box property.
+Set `USVM_DREAL` to an executable path or put `dreal` on PATH.
+The optional `--dreal-precision` defaults to `1e-6`.
+
+```sh
+# height.scad contains module part(x) { cube([2, 2, x*x]); }
+usvm-openscad analyze height.scad --module part --inputs '{"x":{"real":[1,2]}}' \
+  --geometry-engine ideal-csg --trig-mode interval --interval-max-boxes 1 \
+  --ideal-solver dreal --geometry '{"kind":"disjoint_box","min":[0.25,0.25,2],"max":[1,1,2.5]}'
+```
+
+The query uses the original unsplit domain and requires one execution path.
+It supports a single positive cube or square, centering, translations and
+single-child unions. Coordinates can include the parameter, its square and
+representable affine terms with known provenance. Other shapes and lost
+dependencies produce `analysis.idealSolver.status = unsupported`.
+
+The reported interval is a candidate for the delta-weakened real formula.
+USVM intersects it with the input domain and re-executes the program at the
+midpoint. Only a violated ideal CSG observation supplies `idealSolver.witness`.
+This point is counted in `pointsChecked`. A five-second solver budget includes
+independent confirmation of a negative dReal answer with Z3 on the original
+KSMT terms. A disagreement or unavailable solver gives `unknown`.
+The real formula omits intermediate binary64 rounding. For a completed run
+the solver report leaves `idealCoverage` and the coverage exit code unchanged.
+The overall `--timeout` includes the solver and may interrupt the machine
+before it returns either report. The example can return a verified violating
+point alongside incomplete coverage.
+
+The standalone build includes the source of [ksmt-dreal](vendor/ksmt-dreal/README.md).
+Use `-PksmtDrealJar=/absolute/path/to/ksmt-dreal-0.5.26.jar` to build with the
+module from a separate KSMT checkout. Set `USVM_TEST_DREAL` to run the native
+integration test with the installed CLI.
+
+### Supported ideal CSG queries
+
 * For a planar model, `{"kind":"nonempty","dimension":2}` asks for
   positive area. A two-axis `witnessBox` proves the claim and refutes
   `empty`. Use two coordinates per endpoint for a planar probe, e.g.

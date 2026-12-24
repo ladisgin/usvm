@@ -11,7 +11,15 @@ application {
     }
 }
 
+// Use the matching source snapshot for standalone builds. A local KSMT
+// build can supply its module jar to exercise the published API directly.
+val ksmtDRealJar = providers.gradleProperty("ksmtDrealJar").orNull
+if (ksmtDRealJar == null) {
+    kotlin.sourceSets.getByName("main").kotlin.srcDir("vendor/ksmt-dreal")
+}
+
 dependencies {
+    if (ksmtDRealJar != null) implementation(files(ksmtDRealJar))
     implementation(project(":usvm-core"))
     implementation(Libs.gson)
 }

@@ -241,6 +241,10 @@ def make_parser():
                          help="maximum number of boxes assessed over continuous inputs")
     analyze.add_argument("--interval-trace", type=positive_int, metavar="N",
                          help="report the first N interval assessments and point probes in execution order")
+    analyze.add_argument("--ideal-solver", choices=("dreal",),
+                         help="seek and recheck a violation of a continuous ideal-csg box through KSMT")
+    analyze.add_argument("--dreal-precision", type=float, metavar="DELTA",
+                         help="positive precision for --ideal-solver dreal (default: 1e-6)")
     analyze.add_argument("--ideal-resolution", type=float, metavar="WIDTH",
                          help="retain unresolved ideal-csg boxes at this input width and continue with their neighbours")
     analyze.add_argument("--stl-asset", action="append", type=Path, default=[], metavar="FILE",
@@ -570,6 +574,11 @@ def execute(args, *, series=None, specs=None):
         if not ideal_csg or scad_profile.standard() != "2021.01" or scad_profile.backend() != "CGAL":
             raise InputError("--ideal-default-mirror requires ideal-csg and OpenSCAD 2021.01 with CGAL")
         report["idealDefaultMirror"] = True
+    if args.dreal_precision is not None and (args.ideal_solver != "dreal"
+            or not math.isfinite(args.dreal_precision) or args.dreal_precision <= 0):
+        raise InputError("--dreal-precision requires --ideal-solver dreal and a positive finite value")
+    if args.ideal_solver and not (ideal_csg and continuous and args.geometry is not None):
+        raise InputError("--ideal-solver requires continuous ideal-csg and a box probe")
     if args.ideal_resolution is not None:
         if not ideal_csg or not continuous or not math.isfinite(args.ideal_resolution) or args.ideal_resolution <= 0:
             raise InputError("--ideal-resolution requires continuous ideal-csg and a positive finite input width")
@@ -595,6 +604,8 @@ def execute(args, *, series=None, specs=None):
         if mode not in ("model", "module"):
             raise InputError("--geometry requires a model or --module")
         geometry = validate_query(read_json_argument(args.geometry), allow_planar_probe=ideal_csg)
+        if args.ideal_solver and geometry["kind"] not in ("contains_box", "disjoint_box", "intersects_box"):
+            raise InputError("--ideal-solver requires a box probe")
         def contains_genus(check):
             return check["kind"] == "genus" or any(map(contains_genus, check.get("checks", ())))
         if continuous and not ideal_csg and contains_genus(geometry):
@@ -656,6 +667,8 @@ def execute(args, *, series=None, specs=None):
         program["nativeProfileId"] = os.environ["USVM_OPENSCAD_PROFILE_ID"]
     if hybrid:
         program["hybridGeometry"] = True
+    if args.ideal_solver:
+        program["idealSolver"] = dict(solver=args.ideal_solver, precision=args.dreal_precision or 1e-6)
     if args.ideal_resolution is not None:
         program["idealResolution"] = args.ideal_resolution
     if args.batch_splits:

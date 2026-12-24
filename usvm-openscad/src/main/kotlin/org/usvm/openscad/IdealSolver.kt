@@ -1,0 +1,63 @@
+package org.usvm.openscad
+
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import io.ksmt.KContext
+import io.ksmt.solver.dreal.KDRealResult
+import io.ksmt.solver.dreal.KDRealSolver
+import io.ksmt.solver.z3.KZ3Solver
+import org.usvm.approximation.RealInterval
+import kotlin.time.Duration.Companion.seconds
+
+internal data class IdealSolverTree(val roots: List<BoundsNode>, val contract: IdealSpatialContract)
+
+internal fun checkIdealSolver(
+    tree: IdealSolverTree?, name: String, domain: RealInterval, precision: Double,
+    evaluate: (Double) -> JsonObject?,
+): JsonObject {
+    val result = JsonObject().apply {
+        addProperty("solver", "dreal")
+        addProperty("precision", precision)
+        addProperty("parameter", name)
+    }
+    fun answer(status: String, reason: String) = result.apply {
+        addProperty("status", status)
+        addProperty("reason", reason)
+    }
+    if (tree == null) return answer("unsupported", "No single CSG tree for the input domain")
+    val executable = System.getenv("USVM_DREAL") ?: "dreal"
+    if (executable.isBlank()) return answer("unknown", "Missing dReal executable")
+    val interval = KContext(simplificationMode = KContext.SimplificationMode.NO_SIMPLIFY).use { ctx ->
+        val variable = ctx.mkConst("parameter", ctx.realSort)
+        val violation = idealSmtViolation(ctx, variable, name, domain, tree.roots, tree.contract)
+            ?: return answer("unsupported", "Unsupported placement, size or CSG operation")
+        KDRealSolver(ctx, executable, ::KZ3Solver).use { solver ->
+            solver.configure { this.precision = precision }
+            solver.assert(ctx.mkArithLe(ctx.idealSmtNumber(domain.lower), variable))
+            solver.assert(ctx.mkArithLe(variable, ctx.idealSmtNumber(domain.upper)))
+            solver.assert(violation)
+            when (val response = solver.checkInterval(5.seconds)) {
+                KDRealResult.Unsat -> return answer("unsat", "Real violation excluded by dReal and Z3")
+                KDRealResult.UnverifiedUnsat -> return answer("unknown", "Unverified dReal unsat")
+                is KDRealResult.Unknown -> return answer("unknown", response.reason)
+                is KDRealResult.DeltaSat -> response.intervals.getValue(variable.decl)
+            }
+        }
+    }
+    result.add("interval", JsonArray().apply { add(interval.lower); add(interval.upper) })
+    val lo = maxOf(domain.lower, interval.lower)
+    val hi = minOf(domain.upper, interval.upper)
+    if (lo > hi) return answer("delta-sat", "No candidate in the input domain")
+    val point = if (lo == hi) {
+        if (domain.lower == domain.upper) domain.lower else lo
+    } else (lo * 0.5 + hi * 0.5).coerceIn(lo, hi)
+    val checked = evaluate(point) ?: return answer("delta-sat", "No steps left to check a point")
+    result.addProperty("point", point)
+    if (checked["status"].asString != "ideal_observed" ||
+        checked.getAsJsonObject("idealCsg")?.get("relation")?.asString != "violated") {
+        return answer("delta-sat", "The original program did not confirm the violation")
+    }
+    result.add("witness", JsonObject().apply { addProperty(name, point) })
+    result.add("observation", checked["idealCsg"])
+    return answer("delta-sat", "Violation confirmed on the original ideal CSG program")
+}

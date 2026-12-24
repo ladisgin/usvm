@@ -109,6 +109,7 @@ internal class GeometryExecution(
     // Set only for one traced box/point assessment. The observation is scoped to
     // a single evaluated tree, which can represent one of several program paths.
     var onUnresolvedZ: ((JsonObject) -> Unit)? = null
+    var onIdealTree: ((List<BoundsNode>, IdealSpatialContract) -> Unit)? = null
 
     val nodeCount get() = nodes.size
     var evaluations = 0
@@ -461,7 +462,9 @@ internal class GeometryExecution(
             onMissing = { if (it.dimension == null || contract.genus != null) throw ActiveMissingImport(it) }) { ++visits }
         return idealSpatialObservation(roots, contract, maxNodes,
             if (legacyCgal) assets else emptyMap(), defaultMirror, approvedFont = { approvedFont },
-            onDeferred = { deferredImports.add(it) }, onSplit = onSplit)
+            onDeferred = { deferredImports.add(it) }, onSplit = onSplit).also {
+            onIdealTree?.invoke(roots, contract)
+        }
     }
 
     fun idealHeight(value: Any?, contract: IntervalGeometryCheck.AxisBounds): JsonObject {
