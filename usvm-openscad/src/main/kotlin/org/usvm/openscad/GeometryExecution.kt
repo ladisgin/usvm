@@ -89,6 +89,11 @@ internal class GeometryExecution(
 
     private val nodes = mutableListOf<Node>()
     private val deferredImports = linkedSetOf<MissingImport>()
+    // Only the selected tree can trigger this diagnostic. Multiple
+    // occurrences and interval subdivisions share the same warning.
+    private var ignored3D = false
+    private val onIgnored3D: (() -> Unit)? =
+        if (legacyCgal && profileId != null) ({ ignored3D = true }) else null
     private val handles = mutableMapOf<Node, Shape>()
     private val results = mutableMapOf<Query, Boolean>()
     // Terminal point checks can refute a spatial contract on a sub-box.
@@ -445,11 +450,12 @@ internal class GeometryExecution(
 
     fun reportIdealWarnings(result: JsonObject, defaultMirror: Boolean) {
         if (deferredImports.isNotEmpty()) result.add("deferredImports", Gson().toJsonTree(deferredImports))
+        val warnings = com.google.gson.JsonArray()
         if (defaultMirror && nodes.any { it.operator == "mirror" && it.labels.isEmpty() }) {
-            result.add("idealWarnings", com.google.gson.JsonArray().apply {
-                add("WARNING: Unable to convert mirror(undef) parameter to a vec3 or vec2 of numbers")
-            })
+            warnings.add("WARNING: Unable to convert mirror(undef) parameter to a vec3 or vec2 of numbers")
         }
+        if (ignored3D) warnings.add("WARNING: Ignoring 3D child object for 2D operation")
+        if (warnings.size() > 0) result.add("idealWarnings", warnings)
     }
 
     fun idealSpatial(
@@ -462,7 +468,7 @@ internal class GeometryExecution(
             onMissing = { if (it.dimension == null || contract.genus != null) throw ActiveMissingImport(it) }) { ++visits }
         return idealSpatialObservation(roots, contract, maxNodes,
             if (legacyCgal) assets else emptyMap(), defaultMirror, approvedFont = { approvedFont },
-            onDeferred = { deferredImports.add(it) }, onSplit = onSplit).also {
+            onIgnored3D = onIgnored3D, onDeferred = { deferredImports.add(it) }, onSplit = onSplit).also {
             onIdealTree?.invoke(roots, contract)
         }
     }

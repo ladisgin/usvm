@@ -17,6 +17,7 @@ private class Solid(
     val text: IdealText? = null,
     val operand: RoundOperand? = primitive?.operand,
     val innerSum: ((VolumeAxes) -> Boolean)? = null,
+    val planarOffset: BoundsNode? = null,
     val offsetProfile: Boolean = op == "offset" || dim == 2 && parts.any { it.offsetProfile },
     val missing: MissingImport? = parts.firstNotNullOfOrNull { it.missing },
 )
@@ -36,6 +37,7 @@ private class VolumeProof(
     private var remaining: Int, assets: Map<String, ByteArray>, private val defaultMirror: Boolean,
     private val dimension: Int, private val probing: Boolean = false,
     private val approvedFont: () -> String?,
+    private val onIgnored3D: (() -> Unit)?,
     private val onDeferred: (MissingImport) -> Unit,
 ) {
     private val imports = IdealSvgImports(assets, ::charge)
@@ -89,6 +91,18 @@ private class VolumeProof(
         if (--remaining < 0) throw DiagramBudgetExceeded("Ideal volume traversal budget exceeded")
     }
 
+    // dim=3 also covers opaque sweeps. In 2021.01 an extrusion with
+    // no profile need not produce an object (or an offset warning).
+    // Require a spatial source before assigning the legacy behaviour.
+    private fun hasSpatialSource(s: Solid): Boolean {
+        charge()
+        return when (s.op) {
+            "cube", "sphere", "cylinder" -> true
+            "difference" -> s.parts.firstOrNull()?.let(::hasSpatialSource) == true
+            else -> s.parts.any(::hasSpatialSource)
+        }
+    }
+
     private fun compile(
         n: BoundsNode, allowOpaqueDxf: Boolean = true, movingParent: Boolean = false, additive: Boolean = probing,
     ): Solid {
@@ -117,6 +131,26 @@ private class VolumeProof(
         val children = n.children.mapIndexed { i, child ->
             compile(child, allowOpaqueDxf && op != "intersection" && !(op == "difference" && i == 0),
                 moving, additiveChildren)
+        }
+        // OpenSCAD 2021.01 ignores direct spatial children of offset.
+        // With ONE such child the empty result still participates in
+        // Boolean operations. Several ignored children can instead
+        // establish a 2D result, changing which later operands survive.
+        if (op == "offset" && onIgnored3D != null && children.any { it.dim == 3 } &&
+            children.none { it.missing != null }) {
+            if (children.any { it.dim == 3 && !hasSpatialSource(it) })
+                rejectVolume("cannot establish spatial offset operand")
+            onIgnored3D()
+            if (children.size == 1 && dimension == 3) {
+                varyingGeometry = varyingBefore
+                return Solid(op, 3, null, empty = true)
+            }
+            val planar = children.indices.filter { children[it].dim == 2 }
+            if (planar.isEmpty()) rejectVolume("ambiguous offset result dimension")
+            // Do not flatten a mixed inner union: its operand order matters.
+            val filtered = n.copy(children = planar.map { n.children[it] })
+            val base = envelope(planar.map { children[it] })
+            return Solid(op, 2, idealProfileEnvelope(filtered, base, ::charge), planarOffset = filtered)
         }
         val parts = children.filter { it.dim != 0 }
         val dim = parts.firstOrNull()?.dim ?: 0
@@ -233,6 +267,8 @@ private class VolumeProof(
             }
             "text" -> Solid(op, 2, null, text = IdealText.of(n, approvedFont, ::charge))
             "linear_extrude" -> {
+                if (children.size == 1 && children.single().op == "offset" && children.single().empty)
+                    return Solid(op, 3, null, empty = true)
                 // With no active profile we can still prove material in a
                 // sibling. Keep this operand opaque, including as a cutter.
                 if (dim == 0) return Solid(op, 3, null)
@@ -253,7 +289,9 @@ private class VolumeProof(
                     if (sweep != null) hasSvgSweep = true
                     return Solid(op, 3, outer, height = height, sweep = sweep)
                 }
-                val primitive = idealVolumeExtrusion(n, outer, profileCovers, ::charge)
+                val extrusion = children.singleOrNull()?.planarOffset?.let { n.copy(children = listOf(it)) } ?: n
+                val primitive = idealVolumeExtrusion(extrusion, outer, profileCovers, ::charge)
+                    ?: scaledHullSweep(extrusion, outer, ::charge)
                 if (primitive?.prism != null) hasPolygonPrism = true
                 if (primitive?.movingCap != null && dimension == 3) {
                     hasPrismCap = true
@@ -921,11 +959,12 @@ internal fun idealVolumeProbe(
     assets: Map<String, ByteArray>, defaultMirror: Boolean, afterGuarded: Boolean = false,
     result: JsonObject? = null,
     approvedFont: () -> String? = { null },
+    onIgnored3D: (() -> Unit)? = null,
     onDeferred: (MissingImport) -> Unit = {},
     onSplit: (IntervalSplitHint) -> Unit = {},
 ): Boolean? = try {
     val proof = VolumeProof(maxNodes, assets, defaultMirror, query.box.axes.size, probing = true,
-        approvedFont = approvedFont, onDeferred = onDeferred)
+        approvedFont = approvedFont, onIgnored3D = onIgnored3D, onDeferred = onDeferred)
     proof.probe(roots, query, afterGuarded, onSplit).also { if (result != null) proof.report(result) }
 } catch (_: ArithmeticException) {
     rejectVolume("cannot enclose transformed coordinates")
@@ -935,11 +974,12 @@ internal fun idealVolumeProbe(
  * Failure to find a box alone is always inconclusive. */
 internal fun idealVolume(
     roots: List<BoundsNode>, maxNodes: Int, result: JsonObject, assets: Map<String, ByteArray>, defaultMirror: Boolean,
-    dimension: Int = 3, approvedFont: () -> String? = { null }, onDeferred: (MissingImport) -> Unit = {},
+    dimension: Int = 3, approvedFont: () -> String? = { null },
+    onIgnored3D: (() -> Unit)? = null, onDeferred: (MissingImport) -> Unit = {},
 ): Boolean? {
     return try {
         val proof = VolumeProof(maxNodes, assets, defaultMirror, dimension, approvedFont = approvedFont,
-            onDeferred = onDeferred)
+            onIgnored3D = onIgnored3D, onDeferred = onDeferred)
         proof.check(roots, result).also { proof.report(result) }
     } catch (_: ArithmeticException) {
         rejectVolume("cannot enclose transformed coordinates")

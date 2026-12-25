@@ -91,6 +91,41 @@ private fun extrusion(profile: ProfileEnvelope, args: Map<String, Any?>): Profil
     return xy + height
 }
 
+// For a convex polygon containing a disk (c,r), every supporting
+// line is at distance >= r from c. Dilation about c by 1 + d/r
+// moves each line by at least d, enclosing even acute miter tips.
+// Only use a rectangle known to be a member of the hull. Its
+// bounding box alone would not establish an inscribed disk.
+private fun expandedHull(
+    offset: BoundsNode, bounds: ProfileEnvelope, delta: RealInterval, charge: () -> Unit,
+): ProfileEnvelope? {
+    var hull = offset.children.singleOrNull() ?: return null
+    while (hull.operator == "union" && hull.labels.isEmpty()) {
+        charge()
+        hull = hull.children.singleOrNull() ?: return null
+    }
+    if (hull.operator != "hull" || hull.labels.isNotEmpty()) return null
+    fun rectangle(node: BoundsNode): ProfileEnvelope? {
+        charge()
+        if (node.operator == "union" && node.labels.isEmpty()) return node.children.firstNotNullOfOrNull(::rectangle)
+        val square = if (node.operator == "translate") node.children.singleOrNull() ?: return null else node
+        if (square.operator != "square" || square.children.isNotEmpty()) return null
+        val args = geometryArguments(square.labels, square.values, listOf("size", "center"))
+        val size = pair(args.getOrDefault("size", 1)) ?: return null
+        val radius = (size.minBy { it.lower } * halfSize).lower
+        if (radius <= 0.0 || delta.upper > radius * profileLimit) return null
+        val middle = when (args.getOrDefault("center", false)) {
+            true -> List(2) { RealInterval(0.0, 0.0) }
+            false -> size.map { it * halfSize }
+            else -> return null
+        }
+        val center = if (square === node) middle else volumeMap(node, 2).forward(middle)
+        val growth = RealInterval(0.0, delta.upper) / RealInterval(radius, radius)
+        return bounds.zip(center) { axis, c -> axis + (axis - c) * growth }
+    }
+    return hull.children.firstNotNullOfOrNull(::rectangle)
+}
+
 /** Outer bounds only, in the local coordinates of the ideal CSG before meshing.
  * [child] must enclose *all* children of the operation, or be null if unknown.
  * An overlap with this box can never establish positive volume. */
@@ -137,8 +172,9 @@ internal fun idealProfileEnvelope(
             val a = args("r", extra = fragmentOptions + setOf("delta", "chamfer"))
             if (a.getOrDefault("chamfer", false) !is Boolean) return null
             if ("delta" in a) {
-                if ("r" in a || (dimension(a["delta"]) ?: return null).upper > 0) return null
-                child
+                if ("r" in a) return null
+                val delta = dimension(a["delta"]) ?: return null
+                if (delta.upper <= 0) child else expandedHull(node, child, delta, charge) ?: return null
             } else {
                 val radius = dimension(a["r"]) ?: return null
                 if (radius.upper <= 0.0) child

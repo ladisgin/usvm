@@ -172,8 +172,13 @@ private fun section(n: BoundsNode, covers: IdealProfileCovers, charge: () -> Uni
             // Outward rounding retains the core. Its outer envelope above
             // must still include the added rim, including in a difference.
             val radius = numeric(args["r"]) ?: return null
-            if (radius.lower < 0.0) return null
-            null
+            when {
+                radius.lower >= 0.0 -> null
+                // An inward disk offset of a rectangle retains the
+                // probe if its entire radius-neighbourhood fits.
+                radius.upper <= 0.0 && child.operator == "square" -> RealInterval(radius.lower, -radius.lower)
+                else -> return null
+            }
         }
         return Section(bounds) { p ->
             charge()
@@ -219,7 +224,7 @@ internal data class Sweep(
     val low: RealInterval, val high: RealInterval, val angle: Double, val height: Any?, val centered: Boolean,
 )
 
-private fun sweepArguments(n: BoundsNode) = geometryArguments(n.labels, n.values, listOf("height"),
+internal fun sweepArguments(n: BoundsNode) = geometryArguments(n.labels, n.values, listOf("height"),
     fragments + setOf("center", "convexity", "twist", "slices", "scale"))
 
 internal fun unscaledSweep(n: BoundsNode): Sweep? {
@@ -230,7 +235,7 @@ internal fun unscaledSweep(n: BoundsNode): Sweep? {
     return sweepExtent(args)
 }
 
-private fun sweepExtent(args: Map<String, Any?>): Sweep? {
+internal fun sweepExtent(args: Map<String, Any?>): Sweep? {
     val height = args.getOrDefault("height", 100)
     val h = numeric(height) ?: return null
     if (h.lower <= 0) return null

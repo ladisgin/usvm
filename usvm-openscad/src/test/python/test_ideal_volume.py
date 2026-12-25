@@ -47,6 +47,83 @@ class IdealVolumeTests(unittest.TestCase):
             self.assertTrue(math.isfinite(lo) and math.isfinite(hi))
             self.assertTrue(0 <= lo < hi <= limit, box)
 
+    def test_offset_warns_once_per_analysis_and_only_for_selected_geometry(self):
+        ignored = "offset(-3) sphere(10);"
+        yes = (0, "ideal_satisfied")
+        offset_warning = "WARNING: Ignoring 3D child object for 2D operation"
+        mirror_warning = "WARNING: Unable to convert mirror(undef) parameter to a vec3 or vec2 of numbers"
+        model = "t=2; cube(t);" + ignored + ignored
+        result = self.analyze(model, yes)
+        self.assertEqual([offset_warning], result["idealWarnings"])
+        probe = dict(kind="contains_box", min=[.25, .25, .25], max=[.75, .75, .75])
+        result = self.analyze(model + "mirror() cube(1);", yes, query=probe, inputs={"t": {"real": [2, 3]}},
+                              flags=("--ideal-default-mirror", "--trig-mode", "interval", "--interval-max-boxes", "1"))
+        self.assertEqual([mirror_warning, offset_warning], result["idealWarnings"])
+        self.assertEqual(0, result["metrics"]["pointsChecked"])
+        for source in (ignored + "!cube(2);", "%" + ignored + "cube(2);", "if(false)" + ignored + "cube(2);"):
+            with self.subTest(source=source):
+                self.assertNotIn("idealWarnings", self.analyze(source, yes))
+        for absent in ("rotate_extrude(){}", "translate([1,0,0]) linear_extrude(1){}", "rotate_extrude() square(0);"):
+            with self.subTest(absent=absent):
+                source = "union(){offset(1)" + absent + "cube(2);}"
+                self.assertNotIn("idealWarnings", self.analyze(source, (3, "inconclusive")))
+
+    def test_ignored_offset_is_an_empty_operand_in_either_order(self):
+        cube = "cube(2);"
+        ignored = "offset(-3) sphere(10);"
+        for op in ("union", "difference", "intersection"):
+            for first, second in ((cube, ignored), (ignored, cube)):
+                present = op == "union" or (op == "difference" and first == cube)
+                with self.subTest(op=op, first=first):
+                    expected = (0, "ideal_satisfied") if present else (1, "ideal_violated")
+                    result = self.analyze(op + "(){" + first + second + "}", expected)
+                    self.assertEqual(["WARNING: Ignoring 3D child object for 2D operation"], result["idealWarnings"])
+                    if present:
+                        self.check_box(result["idealCsg"], (2, 2, 2))
+                    else:
+                        self.assertEqual("empty_operands", result["idealCsg"]["emptyProof"])
+        self.analyze("intersection(){ cube(2); if(false) sphere(10); }", (0, "ideal_satisfied"))
+        # In 2021.01 multiple ignored children can establish a 2D result.
+        for other in ("sphere(10);", "union(){}"):
+            self.analyze("union(){offset(-3){cube(2);" + other + "} cube(2);}", (3, "inconclusive"))
+
+    def test_only_direct_spatial_children_are_ignored_by_a_planar_offset(self):
+        for parts in ("square(10); sphere(10);", "sphere(10); square(10);"):
+            body = "linear_extrude(1) offset(-3) {" + parts + "}"
+            result = self.analyze(body, (0, "ideal_satisfied"))
+            self.assertEqual(["WARNING: Ignoring 3D child object for 2D operation"], result["idealWarnings"])
+            self.check_box(result["idealCsg"], (7, 7, 1))
+            self.assertTrue(all(x > 3 for x in result["idealCsg"]["witnessBox"]["min"][:2]))
+            grouped = "linear_extrude(1) offset(-3) union() {" + parts + "}"
+            self.analyze(grouped, (3, "inconclusive"))
+
+    def test_scaled_inset_hull_and_expanded_handle_leave_a_common_layer(self):
+        body = """w=1;
+            intersection() {
+                difference() {
+                    linear_extrude(8,scale=[.5,1.5]) offset(delta=-1) hull() {
+                        for(x=[-4,8],y=[1,9]) translate([x,y]) circle(.2);
+                    }
+                    linear_extrude(8,scale=[1.1,.8]) offset(delta=1) hull() {
+                        translate([18,2]) square([4,6], center=true);
+                        translate([20,8]) circle(1);
+                    }
+                }
+                translate([0,5,4]) cube([w,1,1],center=true);
+            }"""
+        flags = ("--trig-mode", "interval", "--interval-max-boxes", "1")
+        result = self.analyze(body, (0, "ideal_satisfied"), inputs={"w": {"real": [.8, 1.2]}}, flags=flags)
+        self.assertEqual(0, result["metrics"]["pointsChecked"])
+        leaf, = result["idealCoverage"]["leaves"]
+        box = leaf["idealCsg"]["witnessBox"]
+        for lo, hi, center, margin in zip(box["min"], box["max"], (0, 5, 4), (.4, .5, .5), strict=True):
+            self.assertTrue(center - margin < lo < hi < center + margin, box)
+        # With the handle in the middle, even the narrow cube is cut away.
+        covered = body.replace("[18,2]", "[0,5]").replace("[20,8]", "[2,8]")
+        blocked = self.analyze(covered, (3, "inconclusive"), inputs={"w": {"real": [.8, 1.2]}},
+                               flags=(*flags, "--ideal-resolution", ".5"))
+        self.assertEqual([], blocked["idealCoverage"]["leaves"])
+
     def test_default_input_and_opposite_query(self):
         for kind, expected, relation in [
             ("nonempty", (0, "ideal_satisfied"), "satisfied"),

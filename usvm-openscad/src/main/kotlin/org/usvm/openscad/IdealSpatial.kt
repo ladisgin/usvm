@@ -52,6 +52,7 @@ internal fun idealSpatialObservation(
     roots: List<BoundsNode>, contract: IdealSpatialContract, maxNodes: Int,
     assets: Map<String, ByteArray> = emptyMap(), defaultMirror: Boolean = false,
     approvedFont: () -> String? = { null },
+    onIgnored3D: (() -> Unit)? = null,
     onDeferred: (MissingImport) -> Unit = {},
     onSplit: (IntervalSplitHint) -> Unit = {},
 ): JsonObject {
@@ -99,7 +100,8 @@ internal fun idealSpatialObservation(
     } else if (probe != null && (contract.dimension == 2 || roots.any(::needsVolumeProof) ||
             roots.any(::hasShortFacets))) {
         idealVolumeProbe(roots, probe, maxNodes, assets, defaultMirror,
-            result = result, approvedFont = approvedFont, onDeferred = onDeferred, onSplit = { preferredSplit = it })
+            result = result, approvedFont = approvedFont, onIgnored3D = onIgnored3D, onDeferred = onDeferred,
+            onSplit = { preferredSplit = it })
     } else if (probe != null) {
         fun relationAt(box: GeometryBox) = unionRelations(roots.map { classify(it, box) })
         when (val relation = relationAt(probe.box)) {
@@ -121,7 +123,8 @@ internal fun idealSpatialObservation(
                 val refine = movingCap || canClip || canCheckFacet
                 if (stripResult != null || !refine || maxNodes - visits <= cost) stripResult else try {
                     idealVolumeProbe(roots, probe, maxNodes - visits, assets, defaultMirror,
-                        afterGuarded = true, onDeferred = onDeferred, onSplit = { preferredSplit = it })
+                        afterGuarded = true, onIgnored3D = onIgnored3D, onDeferred = onDeferred,
+                        onSplit = { preferredSplit = it })
                 } catch (_: DiagramBudgetExceeded) {
                     null
                 } catch (_: UnsupportedOperationException) {
@@ -134,7 +137,8 @@ internal fun idealSpatialObservation(
         // Preserve the pairwise separation proof for intersections of
         // polygonal prisms. Other trees can have an interior without being a pair.
         val present = if (contract.dimension == 3 && isPrismPair(roots)) idealPrismIntersection(roots, maxNodes, result)
-            else idealVolume(roots, maxNodes, result, assets, defaultMirror, contract.dimension, approvedFont, onDeferred)
+            else idealVolume(roots, maxNodes, result, assets, defaultMirror, contract.dimension, approvedFont,
+                onIgnored3D = onIgnored3D, onDeferred = onDeferred)
         present?.let { it == (contract.kind == "nonempty") }
     }
     if (passed == null) (preferredSplit ?: boxHints.split)?.let(onSplit)
