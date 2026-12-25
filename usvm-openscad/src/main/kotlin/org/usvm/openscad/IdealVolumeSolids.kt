@@ -169,6 +169,7 @@ internal class VolumePrimitive(
     val facet: IdealFacetMotion? = null,
     val rectangle: ((IdealPrismFrame, Boolean) -> BoxRelation)? = null,
     val column: RegularColumn? = null,
+    val deferredSeed: Boolean = false,
     val classify: (VolumeAxes) -> BoxRelation,
 )
 

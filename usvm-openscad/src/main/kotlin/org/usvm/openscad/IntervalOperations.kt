@@ -160,6 +160,23 @@ private fun scaleBinary64(x: RealInterval, k: Double, divide: Boolean): RealInte
     return RealInterval(minOf(a, b), maxOf(a, b))
 }
 
+// Outward rounding can make a discrete operation straddle a jump even
+// after a loop has split precisely at the last input before the jump.
+// RoundedMotion retains only a monotone chain of scalar instructions on
+// one input, with the original binary64 rounding at every step. A range
+// split suggestion alone is not a certificate of monotonicity.
+private fun discreteArgument(value: Any?, facts: OrderFacts): RealInterval {
+    val bounds = intervalNumber(value, facts)
+    if (value !is AffineValue || value.input != null) return bounds
+    val motion = value.motion ?: return bounds
+    val domain = facts.domain(motion.input)
+    val a = motion.at(domain.lower)
+    val b = motion.at(domain.upper)
+    val low = maxOf(bounds.lower, minOf(a, b))
+    val high = minOf(bounds.upper, maxOf(a, b))
+    return if (low <= high) RealInterval(low, high) else bounds
+}
+
 /** Squaring is monotone on nonnegative magnitudes. Standalone binary64
  * multiplication rounds once. A fused accumulation can use the exact product. */
 private fun square(x: RealInterval, unroundedProduct: Boolean): RealInterval {
@@ -535,7 +552,7 @@ private fun intervalOperation(
             }
             "round", "sign" -> {
                 val discrete = (first as? AffineValue)?.input?.let { DiscreteInput(op, it) }
-                val v = discrete?.argument(facts) ?: a()
+                val v = discrete?.argument(facts) ?: discreteArgument(first, facts)
                 val lo = ValueOperations.apply(op, listOf(v.lower)) as Double
                 val hi = ValueOperations.apply(op, listOf(v.upper)) as Double
                 // sign returns +0 for both zeros. round preserves the sign
@@ -545,7 +562,7 @@ private fun intervalOperation(
                 discrete?.enclose(range) ?: range
             }
             "floor", "ceil" -> {
-                val v = a()
+                val v = discreteArgument(first, facts)
                 val lo = ValueOperations.apply(op, listOf(v.lower)) as Double
                 // OrderFacts keeps endpoints closed. A strict upper bound
                 // excludes the integer at a floor discontinuity. Only a

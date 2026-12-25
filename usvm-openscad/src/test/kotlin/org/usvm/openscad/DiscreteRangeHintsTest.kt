@@ -55,6 +55,37 @@ class DiscreteRangeHintsTest {
     }
 
     @Test
+    fun quantizedLoopCountsAreFixedOnEitherSideOfARoundedThreshold() {
+        fun argument(lo: Double, hi: Double) =
+            op("/", op("-", AffineValue.input("width", RealInterval(lo, hi)), 6), 15)
+        val left = argument(99.0, Math.nextDown(111.0))
+        val right = argument(111.0, 121.0)
+        assertEquals(6.0, op("floor", left))
+        assertEquals(7.0, op("floor", right))
+        assertEquals(-6.0, op("ceil", op("-", left)))
+        assertEquals(-7.0, op("ceil", op("-", right)))
+        val both = op("floor", argument(Math.nextDown(111.0), 111.0))
+        assertEquals(RealInterval(6.0, 7.0), intervalBoundsOrNull(both))
+        assertFailsWith<IntervalRefinement> { op("range", 0, op("-", both, 1)) }
+    }
+
+    @Test
+    fun scalarReplayHonoursCancellationAndLeavesAmbiguousZeroUnresolved() {
+        val x = AffineValue.input("x", RealInterval(1.0, 1.0))
+        val large = Math.scalb(1.0, 53)
+        // The first addition rounds down to large before the subtraction.
+        val zero = op("-", op("+", x, large), large)
+        assertEquals(0.0, op("sign", zero))
+        assertEquals(1.0, op("round", op("+", zero, 0.5)))
+        assertEquals(-1.0, op("round", op("-", zero, 0.5)))
+        val tiny = AffineValue.input("y", RealInterval(-Double.MIN_VALUE, Double.MIN_VALUE))
+        for (operation in listOf("floor", "ceil", "round")) {
+            val ambiguous = op(operation, op("/", tiny, 2.0))
+            assertFailsWith<IntervalRefinement> { op("range", 1, ambiguous) }
+        }
+    }
+
+    @Test
     fun skipsMissingProvenanceAndRestoresTrackingAfterExit() {
         val r = AffineValue.input("a", RealInterval(-0.5, 2.0))
         val s = AffineValue.input("b", RealInterval(-1.0, 1.0))

@@ -30,6 +30,8 @@ private fun envelope(parts: List<Solid>): VolumeAxes? {
 private fun disjoint(a: VolumeAxes, b: VolumeAxes) =
     a.indices.any { i -> a[i].upper < b[i].lower || a[i].lower > b[i].upper }
 
+private const val maxFaceSeeds = 8
+
 private class VolumeProof(
     private var remaining: Int, assets: Map<String, ByteArray>, private val defaultMirror: Boolean,
     private val dimension: Int, private val probing: Boolean = false,
@@ -41,6 +43,7 @@ private class VolumeProof(
     private val drawings = IdealDxfOperands(assets, ::charge)
     private val profileCovers = IdealProfileCovers(remaining)
     private var hasRoundedBox = false
+    private var hasSum = false
     private var mayRefineZ = false
     private var refineZ = false
     private var mayRefineHull = false
@@ -182,6 +185,7 @@ private class VolumeProof(
                     else -> box
                 }
                 if (op == "hull" && dim == 3) hasHull = true
+                if (op == "minkowski" && dim == 3) hasSum = true
                 if (op == "intersection" && dim == 3 && parts.size == 2) hasIntersection = true
                 val proof = when (op) {
                     "hull" -> idealVolumeHull(n, bound, ::charge)
@@ -454,17 +458,21 @@ private class VolumeProof(
         return refineSum && contains(p)
     }
 
-    // Pick an interior point in every summand except one. If the entire
-    // translated probe lies in the remaining summand, it lies in the sum.
-    // No outer box or failed centre test can stand in for membership.
-    private fun sumContains(s: Solid, p: VolumeAxes): Boolean {
-        if (s.outer == null || s.parts.size !in 2..8) return false
-        val centers = s.parts.map { child ->
+    private fun sumCenters(s: Solid): List<VolumeAxes>? {
+        if (s.outer == null || s.parts.size !in 2..8) return null
+        return s.parts.map { child ->
             requireNotNull(child.outer).map { span ->
                 val mid = span.lower * .5 + span.upper * .5
                 RealInterval(mid, mid)
             }
         }
+    }
+
+    // Pick an interior point in every summand except one. If the entire
+    // translated probe lies in the remaining summand, it lies in the sum.
+    // No outer box or failed centre test can stand in for membership.
+    private fun sumContains(s: Solid, p: VolumeAxes): Boolean {
+        val centers = sumCenters(s) ?: return false
         return s.parts.indices.any { free ->
             var local = p
             for (i in s.parts.indices) if (i != free) {
@@ -478,24 +486,28 @@ private class VolumeProof(
     private class Seed(
         val extent: VolumeAxes, val cuts: Int, val imported: Boolean, val offsetProfile: Boolean,
         val columns: Sequence<VolumeAxes>? = null,
+        val deferred: Boolean = false,
     )
 
     // Candidate locations only. Neither a primitive's envelope nor a
     // positive occurrence alone suffices to certify the final object.
-    private fun seeds(root: Solid): List<Seed> {
+    private fun seeds(root: Solid, expandSums: Boolean = false): List<Seed> {
         val found = mutableListOf<Seed>()
-        val maps = mutableListOf<VolumeMap>()
+        val maps = mutableListOf<(VolumeAxes) -> VolumeAxes>()
         fun visit(s: Solid, cuts: Int) {
+            // The extra pass feeds only betweenFaces. Keep one excess
+            // seed so it rejects an oversized tree instead of truncating it.
+            if (expandSums && found.size > maxFaceSeeds) return
             charge()
             val profile = s.svg?.takeIf { s.parts.isEmpty() }
             val candidate = s.sweep?.seed ?: profile?.bounds ?: s.text?.boxes?.first() ?: s.outer
             val imported = s.sweep != null || profile != null || s.stl != null
             if (candidate != null && (imported || s.text != null || s.primitive != null || s.op == "minkowski")) {
-                fun world(p: VolumeAxes, path: List<VolumeMap>): VolumeAxes {
+                fun world(p: VolumeAxes, path: List<(VolumeAxes) -> VolumeAxes>): VolumeAxes {
                     var box = p
                     for (map in path.asReversed()) {
                         charge()
-                        box = map.forward(box)
+                        box = map(box)
                     }
                     return box
                 }
@@ -503,14 +515,32 @@ private class VolumeProof(
                     val path = maps.toList()
                     mesh.seeds().take(32).map { world(it, path) }
                 }
-                found.add(Seed(world(candidate, maps), cuts, imported, s.offsetProfile && !imported, columns))
+                found.add(Seed(world(candidate, maps), cuts, imported, s.offsetProfile && !imported, columns,
+                    deferred = s.primitive?.deferredSeed == true))
                 for (box in s.text?.boxes?.drop(1).orEmpty()) {
+                    if (expandSums && found.size > maxFaceSeeds) return
                     charge()
                     found.add(Seed(world(box, maps), cuts, imported = false, offsetProfile = false))
                 }
             }
-            if (s.op == "minkowski") return
-            if (s.map != null) maps.add(s.map)
+            if (s.op == "minkowski") {
+                if (!expandSums) return
+                val centers = sumCenters(s) ?: return
+                // A thin wall in one summand may be hidden by the envelope
+                // of the sum. Lift its faces into the same frame used by
+                // sumContains. These centres need not be in the solids:
+                // only proves() on the complete root can accept a box.
+                for (i in s.parts.indices) {
+                    val shift = centers.filterIndexed { j, _ -> j != i }.reduce { a, b ->
+                        a.zip(b) { x, y -> x + y }
+                    }
+                    maps.add { p -> p.zip(shift) { a, b -> a + b } }
+                    visit(s.parts[i], cuts)
+                    maps.removeAt(maps.lastIndex)
+                }
+                return
+            }
+            if (s.map != null) maps.add(s.map.forward)
             for ((i, child) in s.parts.withIndex()) {
                 visit(child, if (s.op == "difference" && i > 0) cuts + 1 else cuts)
             }
@@ -524,7 +554,7 @@ private class VolumeProof(
     // both faces of each primitive's enclosure, including negative occurrences.
     // The cells only guide the search (rotated and curved faces can cross them).
     private fun betweenFaces(root: Solid, seeds: List<Seed>): VolumeAxes? {
-        if (seeds.size !in 2..8) return null
+        if (seeds.size !in 2..maxFaceSeeds) return null
         val regions = List(dimension) { i ->
             val faces = seeds.flatMap { listOf(it.extent[i].lower, it.extent[i].upper) }.distinct().sorted()
             val spans = faces.zipWithNext().mapNotNull { (a, b) ->
@@ -657,7 +687,7 @@ private class VolumeProof(
     private fun retry(root: Solid, query: IntervalGeometryCheck.Probe): Boolean? =
         optionalProof { search(root, query) }
 
-    private inline fun optionalProof(check: () -> Boolean?): Boolean? =
+    private inline fun <T> optionalProof(check: () -> T?): T? =
         try {
             check()
         } catch (e: DiagramBudgetExceeded) {
@@ -764,7 +794,11 @@ private class VolumeProof(
         if (root.dim != dimension) rejectVolume("no ${dimension}D body")
         // Keep the original traversal budget for inexpensive witnesses.
         // Only spend spare visits on orientation-dependent candidates.
-        var found = witness(root)
+        // A newly recognized extrusion must not push an existing thin
+        // web beyond the face search limit, even in the offset pass.
+        val allSeeds = seeds(root)
+        val (deferred, primary) = allSeeds.partition { it.deferred }
+        var found = witness(root, primary)
         if (found == null && remaining > 0 && dimension == 3 && columns >= 2 &&
             hasIntersection && root.missing == null && !opaqueMirror) {
             val contained = optionalProof {
@@ -778,6 +812,12 @@ private class VolumeProof(
                 return false
             }
         }
+        if (found == null && deferred.isNotEmpty() && remaining > 0) {
+            found = optionalProof { betweenFaces(root, allSeeds) ?: aroundSeeds(root, deferred) }
+        }
+        if (found == null && hasSum && dimension == 3 && remaining > 0) {
+            found = optionalProof { betweenFaces(root, seeds(root, expandSums = true)) }
+        }
         val axes = found ?: return unresolved(root)
         result.add("witnessBox", JsonObject().apply {
             add("min", JsonArray().apply { axes.forEach { add(it.lower) } })
@@ -786,8 +826,7 @@ private class VolumeProof(
         return true
     }
 
-    private fun witness(root: Solid): VolumeAxes? {
-        val seeds = seeds(root)
+    private fun witness(root: Solid, seeds: List<Seed>): VolumeAxes? {
         for (seed in seeds) {
             val columns = seed.columns ?: continue
             for (box in columns) {

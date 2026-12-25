@@ -101,6 +101,84 @@ class IdealVolumeTests(unittest.TestCase):
         self.assertEqual({"x": [6, 7]}, leaf["inputs"])
         self.check_box(leaf["idealCsg"], (6, 8, 8))
 
+    def test_a_tapered_triangle_proves_volume_for_the_whole_height_range(self):
+        source = """h=9;
+            linear_extrude(height=h,scale=0)
+                polygon([[-h,-h],[h,-h],[0,h]]);"""
+        analysis = self.analyze(source, (0, "ideal_satisfied"), inputs={"h": {"real": [8, 10]}},
+                                flags=("--trig-mode", "interval", "--interval-max-boxes", "1"))
+        leaf, = analysis["idealCoverage"]["leaves"]
+        self.assertEqual([8, 10], leaf["inputs"]["h"])
+        box = leaf["idealCsg"]["witnessBox"]
+        # At height z the triangle has vertices (+/- (h-z), -(h-z)), (0, h-z).
+        for lo, hi in zip(box["min"], box["max"], strict=True):
+            self.assertLess(lo, hi)
+        x, y, z = (max(abs(lo), abs(hi)) for lo, hi in zip(box["min"], box["max"], strict=True))
+        self.assertGreater(box["min"][2], 0)
+        self.assertLess(2 * x + y + z, 8)
+
+    def test_a_distant_pyramid_preserves_the_eight_face_seed_search(self):
+        source = """difference() {
+            cube(2);
+            translate([-1,0,0]) cube(2);
+            translate([1.00001,0,0]) cube(2);
+            for(i=[1:5]) translate([10*i,0,0]) cube(2);
+            translate([100,0,0]) linear_extrude(height=2,scale=0) polygon([[0,0],[2,0],[0,2]]);
+        }"""
+        analysis = self.analyze(source, (0, "ideal_satisfied"))
+        self.check_box(analysis["idealCsg"], (1.00001, 2, 2))
+        self.assertGreater(analysis["idealCsg"]["witnessBox"]["min"][0], 1)
+
+    def test_sum_faces_guide_a_witness_below_the_cut_in_the_complete_tree(self):
+        source = """r=15;
+            difference() {
+                minkowski() {
+                    difference() {
+                        cylinder(h=10,r1=r,r2=r-2,$fn=40);
+                        translate([0,0,2]) cylinder(h=10,r1=r-2,r2=r-4,$fn=40);
+                    }
+                    translate([40,0,0]) sphere(1,$fn=10);
+                }
+                translate([20,-20,-10]) cube([40,40,10]);
+            }"""
+        for kind, expected in [("nonempty", (0, "ideal_satisfied")), ("empty", (1, "ideal_violated"))]:
+            analysis = self.analyze(source, expected, inputs={"r": {"real": [13.5, 16.5]}},
+                                    query=dict(NONEMPTY, kind=kind),
+                                    flags=("--trig-mode", "interval", "--interval-max-boxes", "1"))
+            leaf, = analysis["idealCoverage"]["leaves"]
+            self.assertEqual([13.5, 16.5], leaf["inputs"]["r"])
+            box = leaf["idealCsg"]["witnessBox"]
+            self.assertGreater(box["min"][2], 0)
+            self.assertLess(box["max"][2], 2)
+            for lo, hi in zip(box["min"], box["max"], strict=True):
+                self.assertLess(lo, hi)
+            dx = max(abs(box[end][0] - 40) for end in ("min", "max"))
+            dy = max(abs(box[end][1]) for end in ("min", "max"))
+            self.assertLess(math.hypot(dx, dy), 11)
+
+    def test_sum_candidates_require_the_whole_tree_and_valid_summands(self):
+        # The outer cut removes everything in the first model. In the
+        # second an empty summand may be skipped by OpenSCAD, but its
+        # envelope does not certify a point in that summand.
+        for body in (
+            "difference(){minkowski(){cube(6); sphere(1);} translate([-2,-2,-2]) cube(10);}",
+            "minkowski(){difference(){cube(4); cube(8);} sphere(1);}",
+        ):
+            analysis = self.analyze(body, (3, "inconclusive"))
+            self.assertNotIn("witnessBox", analysis.get("idealCsg", {}))
+
+    def test_the_last_float_before_a_change_in_loop_count_is_covered(self):
+        source = """w=110;
+            n = floor((w-6)/15);
+            for(i=[0:n-1]) translate([i,0,0]) cube(1);"""
+        probe = dict(kind="disjoint_box", min=[6.25, .25, .25], max=[6.75, .75, .75])
+        analysis = self.analyze(source, (1, "ideal_mixed"), inputs={"w": {"real": [99, 121]}}, query=probe,
+                                flags=("--trig-mode", "interval", "--interval-max-boxes", "3"))
+        leaves = analysis["idealCoverage"]["leaves"]
+        self.assertEqual([([99, math.nextafter(111, -math.inf)], "satisfied"), ([111, 121], "violated")],
+                         sorted((leaf["inputs"]["w"], leaf["idealCsg"]["relation"]) for leaf in leaves))
+        self.assertEqual(0, analysis["metrics"]["pointsChecked"])
+
     def test_finite_cli_rejects_incompatible_requests(self):
         for options in ({"inputs": {"x": [0, 6]}}, {"flags": ("--ideal-resolution", "1")},
                         {"query": dict(NONEMPTY, dimension=1)}, {"query": {"kind": "genus", "value": 0}}):

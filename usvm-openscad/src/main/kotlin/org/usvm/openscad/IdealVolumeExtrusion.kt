@@ -219,12 +219,18 @@ internal data class Sweep(
     val low: RealInterval, val high: RealInterval, val angle: Double, val height: Any?, val centered: Boolean,
 )
 
+private fun sweepArguments(n: BoundsNode) = geometryArguments(n.labels, n.values, listOf("height"),
+    fragments + setOf("center", "convexity", "twist", "slices", "scale"))
+
 internal fun unscaledSweep(n: BoundsNode): Sweep? {
-    val args = geometryArguments(n.labels, n.values, listOf("height"),
-        fragments + setOf("center", "convexity", "twist", "slices", "scale"))
+    val args = sweepArguments(n)
     val scale = args["scale"] ?: 1
     val factors = if (scale is List<*>) scale else listOf(scale, scale)
     if (factors.size != 2 || factors.any { (it as? Number)?.toDouble() != 1.0 }) return null
+    return sweepExtent(args)
+}
+
+private fun sweepExtent(args: Map<String, Any?>): Sweep? {
     val height = args.getOrDefault("height", 100)
     val h = numeric(height) ?: return null
     if (h.lower <= 0) return null
@@ -269,6 +275,45 @@ internal fun extrudedCore(node: BoundsNode, charge: () -> Unit): RoundStock? {
     return RoundStock(faces.map { it.first } + low, faces.map { it.second } + high)
 }
 
+// A triangle swept without twist and with one scale factor has a
+// triangular section at every interior height, even for a zero top.
+// Scale the vertices instead of dividing by a possibly tiny section.
+// Strict equal edge signs certify the interior in either winding and
+// exclude degenerate triangles for every parameter in the input box.
+private fun triangularSweep(n: BoundsNode, outer: VolumeAxes, charge: () -> Unit): VolumePrimitive? {
+    var profile = n.children.singleOrNull() ?: return null
+    while (profile.operator == "union" && profile.labels.isEmpty() && profile.values.isEmpty()) {
+        charge()
+        profile = profile.children.singleOrNull() ?: return null
+    }
+    if (profile.operator != "polygon" || profile.children.isNotEmpty()) return null
+    val polygon = geometryArguments(profile.labels, profile.values, listOf("points", "paths", "convexity"))
+    val points = polygon["points"] as? List<*> ?: return null
+    if (polygon["paths"] != null || points.size != 3) return null
+    val vertices = points.map { point ->
+        charge()
+        if (point !is List<*> || point.size != 2) return null
+        point.map { numeric(it) ?: return null }
+    }
+    val args = sweepArguments(n)
+    val (low, high, angle, rawHeight, centered) = sweepExtent(args) ?: return null
+    val height = numeric(rawHeight) ?: return null
+    val scale = numeric(args.getOrDefault("scale", 1)) ?: return null
+    if (scale.lower < 0.0 || angle != 0.0) return null
+    val one = RealInterval(1.0, 1.0)
+    return VolumePrimitive(outer, deferredSeed = true) { p ->
+        val axial = slab(p[2], low, high, 0.0)
+        if (axial != BoxRelation.INSIDE) return@VolumePrimitive axial
+        val t = if (centered) p[2] / height + half else p[2] / height
+        val factor = one + t * (scale - one)
+        if (factor.lower <= 0.0) return@VolumePrimitive BoxRelation.UNKNOWN
+        val section = vertices.map { v -> v.map { it * factor } }
+        val winding = side(section[0], section[1], p)
+        if (winding != 0 && side(section[1], section[2], p) == winding &&
+            side(section[2], section[0], p) == winding) BoxRelation.INSIDE else BoxRelation.UNKNOWN
+    }
+}
+
 /** Strict interior for an unscaled straight prism, and strict exterior
  * from the swept envelopes of separate planar operands even with twist.
  * A union distributes over the sweep. A hull or difference must stay whole. */
@@ -276,7 +321,7 @@ internal fun idealVolumeExtrusion(
     n: BoundsNode, outer: VolumeAxes?, covers: IdealProfileCovers = IdealProfileCovers(), charge: () -> Unit,
 ): VolumePrimitive? {
     if (n.operator != "linear_extrude" || outer?.size != 3 || n.children.isEmpty()) return null
-    val (low, high, angle, height, centered) = unscaledSweep(n) ?: return null
+    val (low, high, angle, height, centered) = unscaledSweep(n) ?: return triangularSweep(n, outer, charge)
     val parts = mutableListOf<Section>()
     fun add(child: BoundsNode): Boolean {
         if (child.operator == "union" && child.labels.isEmpty()) {
@@ -286,7 +331,7 @@ internal fun idealVolumeExtrusion(
         parts.add(section(child, covers, charge) ?: return false)
         return true
     }
-    if (!n.children.all(::add) || parts.isEmpty()) return null
+    if (!n.children.all(::add) || parts.isEmpty()) return triangularSweep(n, outer, charge)
     val contains = joined(parts, n.children, covers)
     // Include both twist conventions, all intermediate angles and the
     // straight chords between successive positions of the same component.
