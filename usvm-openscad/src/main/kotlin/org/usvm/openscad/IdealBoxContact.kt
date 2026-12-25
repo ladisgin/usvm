@@ -1,14 +1,26 @@
 package org.usvm.openscad
 
-/** A terminal answer for the original full-dimensional probe only.
- * Equality covers a face but cannot create positive-volume overlap.
- * Neither conclusion supplies a strict interior/exterior neighbourhood
- * for a sub-probe or for another Boolean operation. */
+private val independent = OrderFacts()
+
+/** Dimensions of a validated, untransformed OpenSCAD cube. */
 internal class IdealBoxContact(
     private val sizes: VolumeAxes,
     private val centered: Boolean,
-    private val inputs: List<RealInput?>,
+    private val axes: List<*>,
 ) : IdealProbeContact {
+    // Compare the solids themselves, not their outer envelopes. With the
+    // same alignment each face moves outwards with size. For overlapping
+    // ranges, replay identity or bound the difference including roundoff.
+    fun fits(cutter: IdealBoxContact): Boolean = centered == cutter.centered && sizes.indices.all { i ->
+        if (sizes[i].upper <= cutter.sizes[i].lower) return@all true
+        val a = axes[i] as? AffineValue ?: return@all false
+        val b = cutter.axes[i] as? AffineValue ?: return@all false
+        a.motion != null && a.motion == b.motion ||
+            a.subtractForm(b).exactRange(independent).second.signum() <= 0
+    }
+
+    // A terminal answer for the original full-dimensional probe only.
+    // Equality covers a face but cannot create positive-volume overlap.
     override fun check(query: IntervalGeometryCheck.Probe, hints: IdealCapHints): Boolean? {
         val overlap = query.partialOverlap || query.required == BoxRelation.OUTSIDE
         val wantMaterial = query.required == BoxRelation.INSIDE
@@ -31,7 +43,7 @@ internal class IdealBoxContact(
             certain = false
             // Only a direct dimension has the same cut in input space.
             // The solver rechecks the complete tree on each side.
-            val input = inputs[i] ?: continue
+            val input = (axes[i] as? AffineValue)?.input ?: continue
             val cut = if (overlap) threshold else Math.nextDown(threshold)
             if (split == null && cut >= input.domain.lower && cut < input.domain.upper)
                 split = IntervalSplitHint(input.name, cut)

@@ -24,7 +24,27 @@ internal class VolumeMap(
     val prismInverse: ((IdealPrismFrame) -> IdealPrismFrame?)? = null,
     val planarAngle: RealInterval? = null,
     val placeColumn: ((RegularColumn) -> RegularColumn?)? = null,
-)
+    private val translation: List<*>? = null,
+) {
+    // Only pure translations carry the original arguments. Never
+    // identify two transforms by equality of their interval images.
+    val zeroTranslation: Boolean get() = translation?.all { number(it).let { x ->
+        x.lower == 0.0 && x.upper == 0.0
+    } } == true
+
+    fun sameTranslation(other: VolumeMap): Boolean {
+        val a = translation ?: return false
+        val b = other.translation ?: return false
+        return (0..2).all { i ->
+            val left = a.getOrElse(i) { 0 }
+            val right = b.getOrElse(i) { 0 }
+            val span = number(left)
+            val motion = (left as? AffineValue)?.motion
+            span.lower == span.upper && span == number(right) ||
+                motion != null && motion == (right as? AffineValue)?.motion
+        }
+    }
+}
 
 // The determinant is the product of the pivots. Each pivot must
 // stay away from zero throughout the input box.
@@ -73,6 +93,7 @@ internal fun volumeMap(node: BoundsNode, dim: Int): VolumeMap {
             { p -> List(dim) { (p[it] - shift[it]) / scale[it] } },
             translationZ, { it.inverse(scale, shift, rawShift) },
             placeColumn = if (rawShift != null && dim == 3) ({ it.translate(shift) }) else null,
+            translation = rawShift,
         )
     }
     fun arg(key: String) = geometryArguments(node.labels, node.values, listOf(key))[key]
@@ -265,8 +286,7 @@ internal fun volumePrimitive(node: BoundsNode, chargeFacet: (() -> Unit)? = null
             }
         )
         val moving = if (height == null) null else ::relation
-        val contact = if (chargeFacet == null) null else
-            IdealBoxContact(sizes, centered, axes.map { (it as? AffineValue)?.input })
+        val contact = IdealBoxContact(sizes, centered, axes)
         val outer = spans.map { RealInterval(it.first.lower, it.second.upper) }
         return VolumePrimitive(outer, stock, moving, contact = contact) { p -> relation(p, null) }
     }

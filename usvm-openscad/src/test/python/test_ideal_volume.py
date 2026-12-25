@@ -152,11 +152,14 @@ class IdealVolumeTests(unittest.TestCase):
                 self.analyze("difference(){cube(2);" + body + "}", (3, "inconclusive"))
 
     def test_no_box_for_total_removal_contact_or_unselected_material(self):
-        for body in (CUT, "intersection(){cube(4); translate([4,0,0]) cube(4);}",
-                     "cube(8); !difference(){cube(4); cube(4);}"):
+        for body in (CUT, "cube(8); !difference(){cube(4); cube(4);}"):
             with self.subTest(body=body):
-                analysis = self.analyze(body, (3, "inconclusive"))
-                self.assertNotIn("witnessBox", analysis.get("idealCsg", {}))
+                obs = self.analyze(body, (1, "ideal_violated"))["idealCsg"]
+                self.assertEqual("empty_operands", obs["emptyProof"])
+                self.assertNotIn("witnessBox", obs)
+        contact = "intersection(){cube(4); translate([4,0,0]) cube(4);}"
+        analysis = self.analyze(contact, (3, "inconclusive"))
+        self.assertNotIn("witnessBox", analysis.get("idealCsg", {}))
 
     def test_interrupted_execution_never_replays_or_certifies(self):
         analysis = self.analyze("cube(4); assert(false);", (3, "inconclusive"),
@@ -234,12 +237,15 @@ class IdealVolumeTests(unittest.TestCase):
             self.assertLess(math.hypot(dx, dy), 11)
 
     def test_sum_candidates_require_the_whole_tree_and_valid_summands(self):
+        # A contained cube cancels completely. The sphere alone remains.
+        source = "minkowski(){difference(){cube(4); cube(8);} sphere(1);}"
+        box = self.analyze(source, (0, "ideal_satisfied"))["idealCsg"]["witnessBox"]
+        self.assertTrue(all(-1 < lo < hi < 1 for lo, hi in zip(box["min"], box["max"], strict=True)))
         # The outer cut removes everything in the first model. In the
-        # second an empty summand may be skipped by OpenSCAD, but its
-        # envelope does not certify a point in that summand.
+        # second containment by a translated cutter is unproved.
         for body in (
             "difference(){minkowski(){cube(6); sphere(1);} translate([-2,-2,-2]) cube(10);}",
-            "minkowski(){difference(){cube(4); cube(8);} sphere(1);}",
+            "minkowski(){difference(){cube(4); translate([-1,-1,-1]) cube(8);} sphere(1);}",
         ):
             analysis = self.analyze(body, (3, "inconclusive"))
             self.assertNotIn("witnessBox", analysis.get("idealCsg", {}))

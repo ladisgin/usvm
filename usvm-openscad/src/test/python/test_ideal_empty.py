@@ -65,7 +65,7 @@ class IdealEmptyTests(unittest.TestCase):
     def test_absent_unsupported_and_interrupted_results_cannot_certify_emptiness(self):
         for source in ("module unused(){cube(1);}", "square(2);", "%cube(1);",
                        "cube([2,undef,-1]);", "scale([1,0,1]) cube(2);",
-                       "difference(){cube(2); cube(2);}"):
+                       "difference(){cube(2); rotate(45) cube(8,center=true);}"):
             with self.subTest(source=source):
                 result = self.analyze(source, (3, "inconclusive"))
                 self.assertNotIn("emptyProof", result.get("idealCsg", {}))

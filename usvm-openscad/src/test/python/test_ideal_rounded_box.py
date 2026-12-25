@@ -71,6 +71,10 @@ class IdealRoundedBoxTest(unittest.TestCase):
                 body = "s=" + shift + "; minkowski() {" + CYLINDER + "translate([s,0,s]) cube(16);}"
                 self.check(body, [4.5, 4.7], "contains_box", "inconclusive")
 
+    def test_empty_middle_operand_preserves_the_rounded_corner(self):
+        body = "minkowski() {" + SPHERE + "difference(){cube(2);cube(2);}" + STOCK + "}"
+        self.check(body, [4.5, 4.7], "contains_box", "ideal_satisfied")
+
     def test_reversed_operands_in_a_subtractive_mask(self):
         def cut(kernel):
             return "difference() {cube(16); minkowski() {" + STOCK + kernel + "}}"

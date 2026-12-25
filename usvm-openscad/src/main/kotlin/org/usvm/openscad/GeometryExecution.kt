@@ -92,8 +92,8 @@ internal class GeometryExecution(
     // Only the selected tree can trigger this diagnostic. Multiple
     // occurrences and interval subdivisions share the same warning.
     private var ignored3D = false
-    private val onIgnored3D: (() -> Unit)? =
-        if (legacyCgal && profileId != null) ({ ignored3D = true }) else null
+    private val idealCgal: IdealCgal2021? =
+        if (legacyCgal && profileId != null) IdealCgal2021 { ignored3D = true } else null
     private val handles = mutableMapOf<Node, Shape>()
     private val results = mutableMapOf<Query, Boolean>()
     // Terminal point checks can refute a spatial contract on a sub-box.
@@ -468,7 +468,7 @@ internal class GeometryExecution(
             onMissing = { if (it.dimension == null || contract.genus != null) throw ActiveMissingImport(it) }) { ++visits }
         return idealSpatialObservation(roots, contract, maxNodes,
             if (legacyCgal) assets else emptyMap(), defaultMirror, approvedFont = { approvedFont },
-            onIgnored3D = onIgnored3D, onDeferred = { deferredImports.add(it) }, onSplit = onSplit).also {
+            idealCgal = idealCgal, onDeferred = { deferredImports.add(it) }, onSplit = onSplit).also {
             onIdealTree?.invoke(roots, contract)
         }
     }

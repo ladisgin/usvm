@@ -3,6 +3,10 @@ package org.usvm.openscad
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 
+/** Only a confirmed OpenSCAD 2021.01 CGAL profile enables its
+ * dimension diagnostics and treatment of empty Minkowski operands. */
+internal class IdealCgal2021(val onIgnored3D: () -> Unit)
+
 internal data class IdealSpatialContract(
     val kind: String, val probe: IntervalGeometryCheck.Probe?, val genus: Int? = null, val dimension: Int = 3,
 )
@@ -52,7 +56,7 @@ internal fun idealSpatialObservation(
     roots: List<BoundsNode>, contract: IdealSpatialContract, maxNodes: Int,
     assets: Map<String, ByteArray> = emptyMap(), defaultMirror: Boolean = false,
     approvedFont: () -> String? = { null },
-    onIgnored3D: (() -> Unit)? = null,
+    idealCgal: IdealCgal2021? = null,
     onDeferred: (MissingImport) -> Unit = {},
     onSplit: (IntervalSplitHint) -> Unit = {},
 ): JsonObject {
@@ -100,7 +104,7 @@ internal fun idealSpatialObservation(
     } else if (probe != null && (contract.dimension == 2 || roots.any(::needsVolumeProof) ||
             roots.any(::hasShortFacets))) {
         idealVolumeProbe(roots, probe, maxNodes, assets, defaultMirror,
-            result = result, approvedFont = approvedFont, onIgnored3D = onIgnored3D, onDeferred = onDeferred,
+            result = result, approvedFont = approvedFont, idealCgal = idealCgal, onDeferred = onDeferred,
             onSplit = { preferredSplit = it })
     } else if (probe != null) {
         fun relationAt(box: GeometryBox) = unionRelations(roots.map { classify(it, box) })
@@ -123,7 +127,7 @@ internal fun idealSpatialObservation(
                 val refine = movingCap || canClip || canCheckFacet
                 if (stripResult != null || !refine || maxNodes - visits <= cost) stripResult else try {
                     idealVolumeProbe(roots, probe, maxNodes - visits, assets, defaultMirror,
-                        afterGuarded = true, onIgnored3D = onIgnored3D, onDeferred = onDeferred,
+                        afterGuarded = true, idealCgal = idealCgal, onDeferred = onDeferred,
                         onSplit = { preferredSplit = it })
                 } catch (_: DiagramBudgetExceeded) {
                     null
@@ -138,7 +142,7 @@ internal fun idealSpatialObservation(
         // polygonal prisms. Other trees can have an interior without being a pair.
         val present = if (contract.dimension == 3 && isPrismPair(roots)) idealPrismIntersection(roots, maxNodes, result)
             else idealVolume(roots, maxNodes, result, assets, defaultMirror, contract.dimension, approvedFont,
-                onIgnored3D = onIgnored3D, onDeferred = onDeferred)
+                idealCgal = idealCgal, onDeferred = onDeferred)
         present?.let { it == (contract.kind == "nonempty") }
     }
     if (passed == null) (preferredSplit ?: boxHints.split)?.let(onSplit)

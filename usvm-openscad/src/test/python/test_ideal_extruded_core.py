@@ -8,7 +8,7 @@ import unittest
 
 
 class IdealExtrudedCoreTest(unittest.TestCase):
-    def check(self, profile, kind, status):
+    def check(self, profile, kind, status, *, prefix=""):
         source = f"""
             h=2; $fn=16;
             module plate() {{
@@ -18,7 +18,7 @@ class IdealExtrudedCoreTest(unittest.TestCase):
                         {profile}
                     }}
             }}
-            minkowski() {{ plate(); sphere(r=1); }}
+            minkowski() {{ {prefix} plate(); sphere(r=1); }}
         """
         probe = dict(kind=kind, min=[-1.55, -.1, 1.45], max=[-1.45, .1, 1.55])
         with tempfile.TemporaryDirectory() as work:
@@ -55,3 +55,6 @@ class IdealExtrudedCoreTest(unittest.TestCase):
     def test_moving_circle_can_move_the_entire_plate(self):
         # h=2 covers the probe. At h=4 the centre of the disk is at X=6.
         self.check("translate([3*(h-2),0]) circle(r=.1);", "contains_box", "inconclusive")
+
+    def test_empty_first_operand_does_not_replace_the_plate_profile(self):
+        self.check("circle(r=.1);", "contains_box", "ideal_satisfied", prefix="cube(0);")

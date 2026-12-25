@@ -52,7 +52,7 @@ class IdealVolumeTest {
         assertTrue(surviving[0].lower > 1 && surviving[0].upper < 1.00001)
         uncertain(web(RealInterval(.999, 1.1)))
         uncertain(web(1.0))
-        uncertain(group("difference", cube(), cube()))
+        empty(group("difference", cube(), cube()))
         uncertain(group("intersection", cube(), shift(2, cube())))
         val overlap = witness(group("intersection", cube(), shift(1.999, cube())))
         assertTrue(overlap[0].lower > 1.999 && overlap[0].upper < 2)
@@ -66,7 +66,8 @@ class IdealVolumeTest {
         val protected = group("difference", opaque, shift(.5, cube()))
         val box = witness(group("difference", cube(), protected))
         assertTrue(box[0].lower > .5 && box[0].upper < 2)
-        uncertain(group("difference", cube(), protected, cube()))
+        empty(group("difference", cube(), protected, cube()))
+        uncertain(group("difference", cube(), protected, shift(-1, cube(4))))
         // Neither end of this hull intersects the stock, but their bridge covers it.
         uncertain(group("difference", cube(), group("hull", shift(-3, cube()), shift(3, cube()))))
     }
@@ -155,8 +156,56 @@ class IdealVolumeTest {
             val maybeSkipped = group("minkowski", cube(), empty)
             uncertain(group("difference", cube(), maybeSkipped))
         }
-        uncertain(group("minkowski", cancelled, cancelled))
+        empty(group("minkowski", cancelled, cancelled))
         uncertain(group("minkowski", *Array(9) { cube() }))
+    }
+
+    @Test
+    fun cubeContainmentRequiresCertifiedSizesAndAlignment() {
+        val range = RealInterval(1.0, 3.0)
+        val x = AffineValue.input("x", range)
+        val y = AffineValue.input("y", range)
+        fun cut(a: Any, b: Any) = group("difference", cube(a), cube(b))
+        empty(cut(range, 3))
+        empty(cut(listOf(x, 1, 2), listOf(x, 2, 2)))
+        empty(cut(2, listOf(2, 2, 2)))
+        uncertain(cut(range, range))
+        uncertain(cut(x, y))
+        uncertain(cut(listOf(x, y, 2), listOf(y, x, 2)))
+        empty(group("difference", shift(x, cube()), shift(x, cube(3))))
+        empty(group("difference", shift(0, cube()), cube()))
+        val flatShift = BoundsNode("translate", listOf("v"), listOf(listOf(x, 0)), listOf(cube()))
+        empty(group("difference", flatShift, shift(x, cube())))
+        uncertain(group("difference", shift(x, cube()), shift(y, cube())))
+        uncertain(group("difference", shift(range, cube()), shift(range, cube())))
+        val centered = BoundsNode("cube", listOf("size", "center"), listOf(2, true), emptyList())
+        witness(group("difference", centered, cube()))
+        empty(group("difference", centered, centered))
+        witness(group("difference", cube(), cut(2, 1)))
+        // A cutter covering only part of the stock leaves material.
+        witness(cut(2, listOf(2, 1, 2)))
+    }
+
+    @Test
+    fun singletonSumNeedsTheLegacyProfileAndAProvedEmptyOperand() {
+        fun legacy(body: BoundsNode) = idealSpatialObservation(listOf(body),
+            IdealSpatialContract("nonempty", null), 10000, idealCgal = IdealCgal2021 {})
+        val live = shift(7, cube())
+        val cancelled = shift(10, group("difference", cube(), cube()))
+        val sum = group("minkowski", cancelled, live, cube(0))
+        uncertain(sum)
+        assertEquals(observe(live), legacy(sum))
+        assertEquals("violated", legacy(group("difference", sum, live))["relation"].asString)
+        assertEquals("violated", legacy(group("minkowski", cancelled, cube(0)))["relation"].asString)
+        val pair = group("minkowski", live, shift(15, cube()))
+        assertEquals(observe(pair), legacy(group("minkowski", live, cancelled, shift(15, cube()))))
+        val contact = group("intersection", cube(), shift(2, cube()))
+        val flat = BoundsNode("scale", listOf("v"), listOf(listOf(0, 1, 1)), listOf(cube()))
+        for (other in listOf(contact, flat)) {
+            for (body in listOf(group("minkowski", live, other), group("minkowski", other, live))) {
+                assertEquals("undetermined", legacy(body)["relation"].asString)
+            }
+        }
     }
 
     @Test

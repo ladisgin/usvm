@@ -20,7 +20,23 @@ private class Solid(
     val planarOffset: BoundsNode? = null,
     val offsetProfile: Boolean = op == "offset" || dim == 2 && parts.any { it.offsetProfile },
     val missing: MissingImport? = parts.firstNotNullOfOrNull { it.missing },
-)
+) {
+    // Never use the stock of a perforated cutter as a solid cube. Retain
+    // the actual parts for diagnostics and the original witness search.
+    val cube: IdealBoxContact? = when {
+        empty -> null
+        op == "difference" && parts.isNotEmpty() && (1 until parts.size).all { parts[it].empty } -> parts[0].cube
+        op == "union" || map?.zeroTranslation == true -> parts.singleOrNull()?.cube
+        else -> primitive?.contact as? IdealBoxContact
+    }
+
+    fun coveredBy(cutter: Solid): Boolean {
+        if (cube != null) return cube.fits(cutter.cube ?: return false)
+        if (map == null || cutter.map == null || !map.sameTranslation(cutter.map)) return false
+        val stock = parts.singleOrNull()?.cube ?: return false
+        return stock.fits(cutter.parts.singleOrNull()?.cube ?: return false)
+    }
+}
 
 private fun envelope(parts: List<Solid>): VolumeAxes? {
     val boxes = parts.map { it.outer ?: return null }
@@ -37,7 +53,7 @@ private class VolumeProof(
     private var remaining: Int, assets: Map<String, ByteArray>, private val defaultMirror: Boolean,
     private val dimension: Int, private val probing: Boolean = false,
     private val approvedFont: () -> String?,
-    private val onIgnored3D: (() -> Unit)?,
+    private val idealCgal: IdealCgal2021?,
     private val onDeferred: (MissingImport) -> Unit,
 ) {
     private val imports = IdealSvgImports(assets, ::charge)
@@ -136,11 +152,11 @@ private class VolumeProof(
         // With ONE such child the empty result still participates in
         // Boolean operations. Several ignored children can instead
         // establish a 2D result, changing which later operands survive.
-        if (op == "offset" && onIgnored3D != null && children.any { it.dim == 3 } &&
+        if (op == "offset" && idealCgal != null && children.any { it.dim == 3 } &&
             children.none { it.missing != null }) {
             if (children.any { it.dim == 3 && !hasSpatialSource(it) })
                 rejectVolume("cannot establish spatial offset operand")
-            onIgnored3D()
+            idealCgal.onIgnored3D()
             if (children.size == 1 && dimension == 3) {
                 varyingGeometry = varyingBefore
                 return Solid(op, 3, null, empty = true)
@@ -152,14 +168,14 @@ private class VolumeProof(
             val base = envelope(planar.map { children[it] })
             return Solid(op, 2, idealProfileEnvelope(filtered, base, ::charge), planarOffset = filtered)
         }
-        val parts = children.filter { it.dim != 0 }
-        val dim = parts.firstOrNull()?.dim ?: 0
-        if (parts.any { it.dim != dim }) rejectVolume("mixed dimensions")
+        val present = children.filter { it.dim != 0 }
+        val dim = present.firstOrNull()?.dim ?: 0
+        if (present.any { it.dim != dim }) rejectVolume("mixed dimensions")
         // An unavailable operand has neither an enclosure nor a witness.
         // Preserve the known members of additive groups, including those
         // under a shared transform. Other operations may change which operand
         // is first or even present, so hide their entire result.
-        val missing = parts.firstNotNullOfOrNull { it.missing }
+        val missing = present.firstNotNullOfOrNull { it.missing }
         if (missing != null) {
             fun opaque(size: Int): Solid {
                 // No subdivision can expose motion inside a hidden operand.
@@ -175,6 +191,14 @@ private class VolumeProof(
                 else -> throw ActiveMissingImport(missing)
             }
         }
+        // OpenSCAD 2021.01 with CGAL skips empty bodies in a sum.
+        // A touching intersection or a singular map can still contribute
+        // a face, even when it has no interior. Keep the original indices
+        // for proofs that also inspect the extrusion's source profile.
+        val legacySum = op == "minkowski" && dim == 3 && idealCgal != null
+        val indices = if (legacySum) children.indices.filter { children[it].dim == 3 && !children[it].empty }
+            .takeIf { it.isNotEmpty() && it.size != children.size } else null
+        val parts = indices?.map(children::get) ?: present
         val box = envelope(parts)
         val svg = parts.singleOrNull()?.svg
         return when (op) {
@@ -203,6 +227,7 @@ private class VolumeProof(
             }
             "union", "hull", "intersection", "difference", "minkowski" -> {
                 if (n.labels.isNotEmpty()) rejectVolume("unexpected arguments on $op")
+                if (legacySum && parts.size == 1 && !parts.single().empty) return parts.single()
                 if (op == "intersection" && parts.size != children.size ||
                     op == "difference" && children.firstOrNull()?.dim == 0)
                     rejectVolume("absent Boolean operand")
@@ -224,19 +249,24 @@ private class VolumeProof(
                 val proof = when (op) {
                     "hull" -> idealVolumeHull(n, bound, ::charge)
                     "minkowski" -> if (bound != null && probing)
-                        roundedBox(children.map { it.operand }, bound, ::charge) else null
+                        roundedBox((if (legacySum) parts else children).map { it.operand }, bound, ::charge) else null
                     else -> null
                 }
                 if (op == "minkowski" && proof != null) hasRoundedBox = true
-                val innerSum = if (op == "minkowski" && probing && dim == 3 && bound != null && proof == null)
-                    roundedExtrusion(n, children) else null
+                val innerSum = if (op == "minkowski" && probing && dim == 3 && bound != null && proof == null) {
+                    if (indices == null) roundedExtrusion(n, children)
+                    else roundedExtrusion(n.copy(children = indices.map(n.children::get)), parts)
+                } else null
                 // An absent operand (dimension zero) can be skipped by the
                 // language. Only a typed empty body can annihilate a product.
                 val empty = when {
                     dim == 0 -> op == "union" && children.all { it.empty }
                     dim != 3 -> false
                     op == "intersection" -> parts.any { it.empty }
-                    op == "difference" -> parts.first().empty
+                    op == "difference" -> {
+                        val stock = parts.first()
+                        stock.empty || (1 until parts.size).any { stock.coveredBy(parts[it]) }
+                    }
                     else -> parts.all { it.empty }
                 }
                 Solid(op, dim, bound, parts, primitive = proof, empty = empty, svg = if (op == "union") svg else null,
@@ -959,12 +989,12 @@ internal fun idealVolumeProbe(
     assets: Map<String, ByteArray>, defaultMirror: Boolean, afterGuarded: Boolean = false,
     result: JsonObject? = null,
     approvedFont: () -> String? = { null },
-    onIgnored3D: (() -> Unit)? = null,
+    idealCgal: IdealCgal2021? = null,
     onDeferred: (MissingImport) -> Unit = {},
     onSplit: (IntervalSplitHint) -> Unit = {},
 ): Boolean? = try {
     val proof = VolumeProof(maxNodes, assets, defaultMirror, query.box.axes.size, probing = true,
-        approvedFont = approvedFont, onIgnored3D = onIgnored3D, onDeferred = onDeferred)
+        approvedFont = approvedFont, idealCgal = idealCgal, onDeferred = onDeferred)
     proof.probe(roots, query, afterGuarded, onSplit).also { if (result != null) proof.report(result) }
 } catch (_: ArithmeticException) {
     rejectVolume("cannot enclose transformed coordinates")
@@ -975,11 +1005,11 @@ internal fun idealVolumeProbe(
 internal fun idealVolume(
     roots: List<BoundsNode>, maxNodes: Int, result: JsonObject, assets: Map<String, ByteArray>, defaultMirror: Boolean,
     dimension: Int = 3, approvedFont: () -> String? = { null },
-    onIgnored3D: (() -> Unit)? = null, onDeferred: (MissingImport) -> Unit = {},
+    idealCgal: IdealCgal2021? = null, onDeferred: (MissingImport) -> Unit = {},
 ): Boolean? {
     return try {
         val proof = VolumeProof(maxNodes, assets, defaultMirror, dimension, approvedFont = approvedFont,
-            onIgnored3D = onIgnored3D, onDeferred = onDeferred)
+            idealCgal = idealCgal, onDeferred = onDeferred)
         proof.check(roots, result).also { proof.report(result) }
     } catch (_: ArithmeticException) {
         rejectVolume("cannot enclose transformed coordinates")
